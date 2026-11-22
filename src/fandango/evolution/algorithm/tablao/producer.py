@@ -142,6 +142,7 @@ class Producer:
         self._grammar = grammar
         self._plan = plan
         self._start = NonTerminal(start_symbol)
+        self._repetition_bounds = repetition_bounds(grammar)
         self._minimum = minimal_size(grammar.rules.get(self._start))
         # Generator (`:=`) outputs are refreshed from their resolved sources after the field
         # pass; the DERIVED/REFERENCE fields reading them (length/CRC) are then recomputed.
@@ -330,17 +331,72 @@ class Producer:
             self._generator_symbols,
             lambda: self._resolve_post_generator(ctx),
         )
+        self._settle_counts(ctx)
         solved = True
         if self._residual_solver is not None:
             solved = self._residual_solver.solve(ctx)
             if self._local_search:
                 self._after_search(ctx)
+            self._settle_counts(ctx)
         # A tree whose residual search failed, or that misses a domain constraint, carries
         # the mark, so that a candidate selection can prefer the others.
         if failed or (self._local_search and not (solved and all(
                 _holds(c, ctx.tree) for c in self._domain_constraints))):
             ctx.tree.unsolved = True
         return ctx.tree
+
+    def _settle_counts(self, ctx: GenerationContext, rounds: int = 4) -> None:
+        """Repair the computed counts and update the fields derived from them, in turn: a
+        count may itself be derived (a block count from a captured length), so each can
+        undo the other until both hold."""
+        for _ in range(rounds):
+            if not self._repetition_bounds or not self._repair_counts(ctx):
+                return
+            # Lengths, offsets and checksums read the repetitions whose counts changed.
+            self._after_search(ctx)
+
+    def _repair_counts(self, ctx: GenerationContext, rounds: int = 4) -> bool:
+        """Meet the computed repetition counts (`<blk>{f(<n>)}`) of a draw whose fields are
+        resolved, by the insertions and deletions each count constraint suggests (as
+        Fandango's own population repair does). These constraints read no field a resolver
+        could set, so no plan covers them. Returns whether the tree changed."""
+        changed = False
+        for _ in range(rounds):
+            progressed = False
+            for constraint in self._repetition_bounds:
+                # The draw changed trees in place, so a fitness cached under a tree's hash
+                # may belong to an earlier state of it.
+                constraint.cache.clear()
+                try:
+                    fitness = constraint.fitness(ctx.tree)
+                    if fitness.success or fitness.suggestion is None:
+                        continue
+                    # The field holding the count is already set, so a count of 0 deletes
+                    # every element (Fandango allows it once the other constraints hold).
+                    fitness.suggestion.rec_set_allow_repetition_full_delete(True)
+                    replacements = fitness.suggestion.get_replacements(ctx.tree, self._grammar)
+                except Exception:
+                    continue
+                if replacements:
+                    for _target, replacement in replacements:
+                        self._writable(replacement)
+                    ctx.tree = ctx.tree.replace_multiple(self._grammar, replacements)
+                    progressed = changed = True
+            if not progressed:
+                break
+        return changed
+
+    def _writable(self, tree: DerivationTree) -> None:
+        """Undo the read-only marks a count repair puts on the path to a fully deleted
+        repetition (they keep Fandango's mutations from regrowing it); left in place, they
+        keep the other counts of the same record from being repaired. A generator's output
+        stays read-only."""
+        stack = [tree]
+        while stack:
+            node = stack.pop()
+            node.read_only = False
+            if not self._grammar.is_use_generator(node):
+                stack.extend(node.children)
 
     def _after_search(self, ctx: GenerationContext) -> None:
         """Bring the recorded values and the derived fields up to date after a local search.
@@ -408,3 +464,19 @@ def _holds(constraint: Constraint, tree: DerivationTree) -> bool:
         return bool(constraint.check(tree))
     except Exception:
         return False
+
+
+def repetition_bounds(grammar: Grammar) -> tuple[Constraint, ...]:
+    """The constraints of the grammar's computed repetition counts, in rule order."""
+    from fandango.language.grammar.nodes.repetition import Repetition
+
+    found: dict[int, Constraint] = {}
+    for rule in grammar.rules.values():
+        stack = [rule]
+        while stack:
+            node = stack.pop()
+            bounds = getattr(node, "bounds_constraint", None) if isinstance(node, Repetition) else None
+            if bounds is not None:
+                found.setdefault(id(bounds), bounds)
+            stack.extend(node.children())
+    return tuple(found.values())

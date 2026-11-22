@@ -5,7 +5,7 @@
 #
 # restart=1000: ten independent runs of 1,000 samples (batch_0 .. batch_9).
 # restart=none: one run of 10,000 samples (batch_0).
-# Each run gets its own seed, so every batch is reproducible on its own.
+# ALGS=simple runs one generator only. Each run gets its own seed, so every batch is reproducible on its own.
 set -u
 SPECS=${1:?spec dir}
 OUT=${2:?out dir}
@@ -14,7 +14,7 @@ FANDANGO=${FANDANGO:-"$(dirname "$0")/../.venv/bin/fandango"}
 TIMEOUT=${TIMEOUT:-86400}
 
 jobs_list() {
-  for alg in simple tablao; do
+  for alg in ${ALGS:-simple tablao}; do
     for spec in "$SPECS"/*.fan; do
       for maxnodes in 200 1000; do
         for restart in 1000 none; do
@@ -50,7 +50,8 @@ run_one() {
   status=$?
   count=$(find "$dir" -name '*.pickle' | wc -l | tr -d ' ')
   echo "$alg,$name,$maxnodes,$restart,$b,$status,$count,$(( $(date +%s) - start ))" >> "$OUT/runs.csv"
-  [ "$status" = 0 ] && touch "$dir/DONE"
+  # Fandango exits 0 after some errors: a run counts only with all its samples.
+  [ "$status" = 0 ] && [ "$count" = "$n" ] && touch "$dir/DONE"
 }
 export -f run_one
 export OUT FANDANGO TIMEOUT

@@ -62,6 +62,10 @@ def refresh_generators(
 
     changed = False
     for gen_symbol in symbols:
+        if not grammar.generator_dependencies(gen_symbol):
+            # A generator that reads no field (`:= random.randint(...)`) encodes nothing:
+            # running it again draws a new value instead of re-deriving the same one.
+            continue
         # Re-find use-nodes after each replace: `tree.replace` is functional, so a node
         # captured before a rewrite is stale.
         index = 0

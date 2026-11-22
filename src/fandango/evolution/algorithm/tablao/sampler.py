@@ -703,6 +703,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
         self._population_size = max(1, population_size)
         # `tablao_options`: `PartitionSampler` keyword overrides (ablation arms only).
         self._sampler_args = (grammar, constraints, start_symbol, dict(tablao_options or {}))
+        self._hard = [c for c in constraints if isinstance(c, Constraint)]
+        self.rejected = 0
         self.reset()
 
     def reset(self) -> None:
@@ -718,9 +720,28 @@ class TablaoAlgorithm(GeneticAlgorithm):
         return self._sampler
 
     def generate(self, max_generations=None, mode=None):
-        """Yield novel outputs class by class (see class docstring)."""
-        if max_generations is None:
-            while True:
-                yield self._sampler.step()
-        else:
-            yield from self._sampler.generate(max_generations * self._population_size)
+        """Yield novel outputs class by class (see class docstring).
+
+        Only outputs that meet every hard constraint, computed repetition counts included,
+        are yielded, as Fandango's own algorithm yields only solutions; a class's best
+        candidate can miss one when its search fails. `rejected` counts those passed over.
+        """
+        draws = None if max_generations is None else max_generations * self._population_size
+        while draws is None or draws > 0:
+            tree = self._sampler.step()
+            if draws is not None:
+                draws -= 1
+            if all(_meets(c, tree) for c in self._hard):
+                yield tree
+            else:
+                self.rejected += 1
+
+
+def _meets(constraint: Constraint, tree: DerivationTree) -> bool:
+    # Trees are changed in place while they are built, so a fitness cached under a tree's
+    # hash may belong to an earlier state of it: the final check does not use the cache.
+    constraint.cache.clear()
+    try:
+        return constraint.check(tree)
+    except Exception:
+        return False
