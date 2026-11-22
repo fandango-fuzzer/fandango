@@ -82,6 +82,7 @@ def make_fandango_settings(
     """Create keyword settings for Fandango() constructor"""
     LOGGER.debug(f"Pre-sanitized settings: {args}")
     settings = initial_settings.copy() if initial_settings is not None else {}
+    _copy_setting(args, settings, "algorithm")
     _copy_setting(args, settings, "population_size")
     _copy_setting(args, settings, "mutation_rate")
     _copy_setting(args, settings, "crossover_rate")

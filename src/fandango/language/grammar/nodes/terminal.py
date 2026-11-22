@@ -1,3 +1,4 @@
+import functools
 import random
 import re
 from collections.abc import Sequence
@@ -16,6 +17,42 @@ from fandango.logger import LOGGER
 
 if TYPE_CHECKING:
     import fandango.language.grammar.node_visitors
+
+
+def _expand_classes(parsed: Any) -> list[Any]:
+    """A parsed pattern (an `re` parser `SubPattern`, which is not a `Sequence`, or a list of
+    its items) with each character class turned into an alternation of its
+    characters, in the order exrex lists them. exrex draws a class member with one `choice`
+    over that list, which it builds anew on every draw; drawing an alternative is one `choice`
+    over a list of the same length, so the draws and the result are the same."""
+    sre = exrex.sre_parse
+    expanded = []
+    for op, av in parsed:
+        if op == sre.IN:
+            members = exrex._in(av)  # type: ignore [no-untyped-call]
+            if all(isinstance(m, str) and len(m) == 1 for m in members):
+                op, av = sre.BRANCH, (None, [[(sre.LITERAL, ord(m))] for m in members])
+        elif op == sre.MAX_REPEAT or op == sre.MIN_REPEAT:
+            av = (av[0], av[1], _expand_classes(av[2]))
+        elif op == sre.BRANCH:
+            av = (av[0], [_expand_classes(alternative) for alternative in av[1]])
+        elif op == sre.SUBPATTERN:
+            av = (*av[:3], _expand_classes(av[3]))
+        elif op == sre.ASSERT:
+            av = (av[0], _expand_classes(av[1]))
+        expanded.append((op, av))
+    return expanded
+
+
+@functools.cache
+def _parsed_regex(pattern: str) -> list[Any]:
+    return _expand_classes(exrex.parse(pattern))  # type: ignore [no-untyped-call]
+
+
+def _getone(pattern: str) -> str:
+    """`exrex.getone(pattern)`, parsing each pattern only once (`_expand_classes`). Drawing a
+    string reads the parsed pattern without changing it."""
+    return exrex._randone(_parsed_regex(pattern), 20)  # type: ignore [no-untyped-call, no-any-return]
 
 
 class TerminalNode(Node):
@@ -66,7 +103,7 @@ class TerminalNode(Node):
                             f"Failed to generate a non-matching regex: {pattern}, falling back to matching regex"
                         )
 
-                    res = exrex.getone(pattern)  # type: ignore [no-untyped-call] # exrex doesn't provide types
+                    res = _getone(pattern)
                     assert isinstance(res, str)
                     return res
 

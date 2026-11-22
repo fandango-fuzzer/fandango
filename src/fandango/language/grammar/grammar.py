@@ -190,7 +190,7 @@ class Grammar(NodeVisitor[list[Node], list[Node]]):
             local_variables[id] = sources_[nonterminal.symbol]
 
         return list(sources_.values()), eval(
-            generator.call, self._global_variables, local_variables
+            compiled_expression(generator.call), self._global_variables, local_variables
         )
 
     def generator_dependencies(

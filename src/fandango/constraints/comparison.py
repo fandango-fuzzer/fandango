@@ -28,6 +28,8 @@ from fandango.language.tree import DerivationTree
 from fandango.logger import LOGGER, print_exception
 
 _MAX_FAILED_COMPARISON_FITNESS = 1 - 1e-4
+# Built once: subscripting a generic class on every fitness call is slow.
+_Combination = tuple[tuple[str, AnnotatedContainer[str]], ...]
 
 
 class EqualComparisonSuggestion(Suggestion):
@@ -157,9 +159,7 @@ class ComparisonConstraint(Constraint):
         for untyped_combination in self.combinations(tree, scope):
             # this only holds if all searches are wrapped in AnnotatedSearches
             # and here this is done in the constructor of this class
-            combination = cast(
-                tuple[tuple[str, AnnotatedContainer[str]], ...], untyped_combination
-            )
+            combination = cast(_Combination, untyped_combination)
             has_combinations = True
             # Update the local variables to initialize the placeholders with the values of the combination
             local_vars = self.local_variables.copy()

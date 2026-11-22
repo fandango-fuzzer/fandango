@@ -13,6 +13,7 @@ from fandango.language.tree_value import (
     STRING_TO_BYTES_ENCODING,
     TreeValue,
     TreeValueType,
+    _str_to_bytes,
 )
 
 if TYPE_CHECKING:
@@ -75,6 +76,15 @@ class ChildStep(PathStep):
         super().__init__(index)
 
 
+# A path of `PathStep`s as (step class, index) pairs: equal exactly when the steps are, and
+# hashed without calling Python code.
+_PathKey = tuple[tuple[type, int], ...]
+
+
+def _path_key(path: tuple[PathStep, ...]) -> _PathKey:
+    return tuple([(type(step), step.index) for step in path])
+
+
 def index_by_reference(lst: Iterable[T], target: T) -> Optional[int]:
     for i, item in enumerate(lst):
         if item is target:  # compare reference, not data
@@ -109,6 +119,22 @@ def forward_to_tree_value_methods(
         return cls
 
     return decorator
+
+
+# Nodes constructed so far in this process: a deterministic measure of tree-building work (the
+# partition sampler uses it in place of wall-clock time to decide whether a draw is cheap, so a
+# seed fixes the run on any machine). A module-level cell, not a
+# class attribute: writing a class attribute on every construction invalidates CPython's
+# attribute caches for the whole class and slowed every tree operation by about a third.
+_NODES_CREATED = [0]
+
+
+def nodes_created() -> int:
+    """How many `DerivationTree` nodes this process has constructed."""
+    return _NODES_CREATED[0]
+
+
+_SYMBOL_TYPES = (Terminal, NonTerminal, Slice)
 
 
 @forward_to_tree_value_methods(DIRECT_ACCESS_METHODS_BASE_TO_FIRST_ARG_TYPE)
@@ -373,12 +399,18 @@ class DerivationTree:
             symbol = NonTerminal(symbol)
         else:
             assert isinstance(symbol, NonTerminal)
+        name = symbol._name
         queue = deque([self])
         while queue:
             current = queue.popleft()
-            if current.symbol.is_non_terminal and current.symbol == symbol:
+            nt = current._symbol
+            # NonTerminal is the only nonterminal symbol type, and equal nonterminals have
+            # equal names.
+            if type(nt) is NonTerminal and (nt is symbol or nt._name == name):
                 yield current
-            queue.extend([*current._children, *current._sources])
+            queue.extend(current._children)
+            if current._sources:
+                queue.extend(current._sources)
 
     def find_all_trees(self, symbol: NonTerminal | str) -> list["DerivationTree"]:
         warnings.warn(

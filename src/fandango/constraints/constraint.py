@@ -74,7 +74,7 @@ class Constraint(GeneticBase, ABC):
         """
         Evaluate the tree in the context of local and global variables.
         """
-        return eval(expression, global_variables, local_variables)
+        return eval(compiled_expression(expression), global_variables, local_variables)
 
     @abstractmethod
     def format_as_spec(self) -> str:

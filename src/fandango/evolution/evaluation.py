@@ -5,6 +5,7 @@ from typing import Optional
 
 from cachetools import LRUCache
 
+from fandango.memo import BoundedMemo
 from fandango.constraints.constraint import Constraint
 from fandango.constraints.failing_tree import (
     ApplyAllSuggestions,

@@ -31,7 +31,6 @@ def parse_content(
     :return: A FandangoSpec object containing the parsed grammar, constraints, and code text.
     """
     cached_spec: Optional[CachedFandangoSpec] = None
-    use_cache = False
     if used_symbols is None:
         used_symbols = set()
 
@@ -53,9 +52,15 @@ def parse_content(
         if use_cache:
             cached_spec.persist(fan_contents, filename)
 
+    # A cached copy may come from a call with another file name or other settings; the
+    # specification is built from this call's.
     spec = cached_spec.to_spec(
         pyenv_globals=pyenv_globals,
         pyenv_locals=pyenv_locals,
+        filename=filename,
+        lazy=lazy,
+        max_repetitions=max_repetitions,
+        used_symbols=used_symbols,
     )
     if parties:
         slice_parties(spec.grammar, set(parties), ignore_receivers=True)

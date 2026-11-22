@@ -1,0 +1,714 @@
+"""
+The partition sampler: inputs drawn class by class from an inferred partition.
+
+`inference.infer_partition` divides a specification's valid inputs into classes. The
+sampler then emits inputs class by class:
+
+  * the classes that still yield new inputs take turns (round-robin), and a class that keeps
+    yielding duplicates is retired until every class is, so a degenerate class (PNG's indexed
+    colour with a one-entry palette) stops absorbing the budget;
+  * each output is the best of a few constructive draws of its class (`producer.Producer`): an
+    unseen serialization first, then new grammar features (productions and k-paths), or, with
+    adaptive random testing (`use_art`), the value distance from the class's latest outputs.
+
+Everything random goes through the global `random` module, as the resolvers do, so one
+`random.seed(...)` makes a run reproducible.
+
+Key entry points:
+    PartitionSampler(grammar, constraints).generate(count)  -> Iterator[DerivationTree]
+    TablaoAlgorithm                                         -- the `--algorithm tablao` adapter
+    tree_features(tree)                                     -- the novelty feature set
+"""
+
+from __future__ import annotations
+
+import random
+from collections.abc import Iterator
+
+from fandango.constraints.constraint import Constraint
+from fandango.constraints.soft import SoftValue
+from fandango.evolution.algorithm.base import GeneticAlgorithm
+from fandango.evolution.algorithm.tablao.analyzer import Mode
+from fandango.evolution.algorithm.tablao.diversity import profile_distance, value_profile
+from fandango.evolution.algorithm.tablao.inference import (
+    InferenceReport,
+    base_turns,
+    count_groups,
+    families,
+    infer_partition,
+    value_turns,
+)
+from fandango.evolution.algorithm.tablao.lift import lift
+from fandango.evolution.algorithm.tablao.plan import GenerationPlan
+from fandango.evolution.algorithm.tablao.producer import Producer
+from fandango.evolution.algorithm.tablao.repetition import residual_scope, stratify_counts
+from fandango.language.grammar.grammar import Grammar
+from fandango.language.symbols.non_terminal import NonTerminal
+from fandango.language.tree import DerivationTree, nodes_created
+
+# Candidate draws per output (at least 1).
+DEFAULT_MAX_CANDIDATES = 4
+# Consecutive duplicate outputs after which a class whose candidates also keep repeating is
+# retired.
+DEFAULT_PATIENCE = 2
+# Classes a step tries before it emits a duplicate.
+_DUPLICATE_TRIES = 4
+# EMA weight for the per-class feature-gain rate.
+_ALPHA = 0.1
+# A class retires only after `patience` duplicate outputs in a row AND `_RETIRE_WINDOW`
+# consecutive duplicate candidates (8 full steps): retirement is permanent, and noisier tests
+# (step failures, a rate EMA) retired large but biased classes (PNG grayscale, 256 values).
+_RETIRE_WINDOW = 32
+# Below this recent feature-gain rate a class is feature-saturated: candidates are no longer
+# searched for feature gains, only for an unseen serialization.
+_SATURATED = 0.1
+# Longest nonterminal path counted as a feature (as in the evaluation's k-path metric).
+_KPATH = 3
+# Extra draws a class makes when all its candidates belong to earlier classes.
+_EXCLUDED_RETRIES = 8
+# Extra draws a class makes when all its candidates are marked `unsolved` (`use_local_search`).
+_UNSOLVED_RETRIES = 8
+# Outputs of a class that no trial showed feasible (`inference.InputClass.proven`) that all
+# miss its mode, after which it retires. Each output is the best of up to
+# `DEFAULT_MAX_CANDIDATES + _UNSOLVED_RETRIES` draws, so this tries about a hundred.
+_UNPROVEN_PATIENCE = 8
+# Adaptive random testing inside a class (`use_art`): outputs of a class kept for the value
+# distance (the "forgetting" variant of Chan, Chen and Towey 2006 bounds the comparisons per
+# candidate), candidates per output when they are cheap, and the derivation-tree nodes per
+# candidate below which a draw counts as cheap. Four candidates find as many classes and
+# branches per input as the usual ten on the formats Tablao was first built on, at up to 2.4
+# times the outputs per second.
+_ART_MEMORY = 32
+_ART_CANDIDATES = 4
+_ART_CHEAP_NODES = 2000
+
+
+def _label(node: DerivationTree) -> str:
+    symbol = node.symbol
+    return symbol.name() if symbol.is_non_terminal else f"'{node!s}'"
+
+
+def tree_features(tree: DerivationTree, k: int = _KPATH) -> set[str]:
+    """The grammar features of one tree: instantiated productions and nonterminal k-paths.
+
+    A production is `A -> x y` over child nonterminal names and terminal values, so two trees
+    that differ only in a byte value have different features; an empty expansion is `A -> ε`
+    (an empty container is a distinct structure). A k-path is a chain of up to `k` nested
+    nonterminals. These are the grammar-coverage notions the evaluation's diversity metrics
+    also count.
+    """
+    features: set[str] = set()
+    # Trails and terminal labels repeat within a tree; each is formatted once.
+    paths: dict[tuple[str, ...], list[str]] = {}
+    labels: dict[int, str] = {}
+
+    def label(node: DerivationTree) -> str:
+        symbol = node.symbol
+        if symbol.is_non_terminal:
+            return symbol.name()
+        text = labels.get(id(symbol))
+        if text is None:
+            text = labels[id(symbol)] = _label(node)
+        return text
+
+    stack: list[tuple[DerivationTree, tuple[str, ...]]] = [(tree, ())]
+    while stack:
+        node, trail = stack.pop()
+        symbol = node.symbol
+        if symbol.is_non_terminal:
+            trail = (trail + (symbol.name(),))[-k:]
+            trail_paths = paths.get(trail)
+            if trail_paths is None:
+                trail_paths = paths[trail] = [
+                    "path:" + "/".join(trail[start:]) for start in range(len(trail))
+                ]
+            features.update(trail_paths)
+            features.add(
+                f"{symbol.name()} -> "
+                + (" ".join([label(c) for c in node.children]) if node.children else "ε")
+            )
+        stack.extend((child, trail) for child in node.children)
+    return features
+
+
+def _in_mode(tree: DerivationTree, mode: Mode) -> bool:
+    try:
+        return all(c.check(tree) for c in mode.constraints if isinstance(c, Constraint))
+    except Exception:
+        return False
+
+
+def natural_weights(grammar: Grammar, classes,
+                    grouped: dict[str, tuple[int, int, int]] | None = None) -> list[float]:
+    """The probability of each class under Fandango's grammar fuzzer, renormalized over the
+    classes that exist.
+
+    The fuzzer takes each alternative of a rule with equal probability, so a class that fixes
+    choices with k_1, ..., k_m alternatives has weight 1 / (k_1 * ... * k_m). A class of a
+    repeated choice has the share of fuzzed inputs in it instead (`InputClass.natural_share`),
+    as do its parts and the presence and family categories (`InputClass.shared`).
+    The constraint modes of one structure (classes with the same choices) share its weight
+    equally. A count group (`count_groups`) has the share of the alternatives it groups.
+    """
+    from fandango.language.symbols.non_terminal import NonTerminal
+
+    def alternatives(name: str) -> int:
+        rule = grammar.rules.get(NonTerminal(name))
+        return max(1, len(getattr(rule, "alternatives", ()) or ()))
+
+    modes: dict[tuple, int] = {}
+    for input_class in classes:
+        modes[input_class.choices] = modes.get(input_class.choices, 0) + 1
+    raw = []
+    for input_class in classes:
+        weight = input_class.natural_share / modes[input_class.choices]
+        repeated = {name for name, _index, _k, _kept in input_class.requirements}
+        repeated |= input_class.shared
+        for name, index in input_class.choices:
+            if name in repeated:
+                continue
+            if grouped and name in grouped:
+                position, members, before = grouped[name]
+                weight *= (members if index == position else 1) / before
+            else:
+                weight /= alternatives(name)
+        raw.append(weight)
+    total = sum(raw)
+    return [weight / total for weight in raw]
+
+
+def breadth_first(keys: list[tuple]) -> list[int]:
+    """The positions of classes in the order of a round: every alternative of the first
+    category takes a turn before any takes a second, and so on within each alternative's
+    classes. `keys[i]` is class i's choices (and constraint mode), outermost first; classes
+    that share a choice keep their order. In inference order, consecutive classes differ in
+    their innermost choice, so a round would vary one alternative's details before reaching
+    the next alternative."""
+    def order(indices: list[int], depth: int) -> list[int]:
+        groups: dict = {}
+        for i in indices:
+            groups.setdefault(keys[i][depth] if depth < len(keys[i]) else None, []).append(i)
+        if list(groups) == [None]:
+            return indices
+        lists = [members if key is None else order(members, depth + 1)
+                 for key, members in groups.items()]
+        merged: list[int] = []
+        for turn in range(max(len(members) for members in lists)):
+            merged.extend(members[turn] for members in lists if turn < len(members))
+        return merged
+
+    return order(list(range(len(keys))), 0)
+
+
+class _Class:
+    """One class's producer and allocation statistics."""
+
+    def __init__(
+        self,
+        grammar: Grammar,
+        plan: GenerationPlan,
+        start_symbol: str,
+        excluded: tuple[Mode, ...] = (),
+        earlier: tuple[int, ...] = (),
+        local_search: bool = False,
+        count_weights: bool = False,
+        requirement=None,
+        unproven: Mode | None = None,
+    ) -> None:
+        # The mode of a class that no trial draw showed feasible (`InputClass.proven`): its
+        # outputs are checked against it until one holds, and it retires after
+        # `_UNPROVEN_PATIENCE` outputs that all miss it.
+        self.unproven = unproven
+        self.requirement = requirement
+        self.misses = 0
+        # Modes of the earlier classes of the same structure, and those classes' positions: an
+        # input satisfying one of them belongs to the first such class (first match,
+        # `inference.py`), not to this one.
+        self.excluded = excluded
+        self.earlier = earlier
+        self.producer = Producer(grammar, plan, start_symbol=start_symbol,
+                                 local_search=local_search, count_weights=count_weights,
+                                 requirement=requirement)
+        self.visits = 0
+        self.duplicate_streak = 0
+        self.gain_rate = 1.0
+        self.duplicate_candidates = 0  # consecutive candidates that repeated an output
+        # Value profiles of the class's latest outputs (`use_art`).
+        self.profiles: list[dict] = []
+
+    def spread(self, profile: dict, recent: list[dict] = ()) -> float:
+        """The candidate's value distance to the nearest of the class's latest outputs, or
+        before the class's first output to the nearest of `recent`, the run's latest outputs of
+        every class (1.0 if there are none)."""
+        memory = self.profiles or recent
+        if not memory:
+            return 1.0
+        return min(profile_distance(profile, other) for other in memory)
+
+    def remember(self, profile: dict | None) -> None:
+        """Keep the value profile of an output of this class (the latest `_ART_MEMORY`)."""
+        if profile is None:
+            return
+        self.profiles.append(profile)
+        if len(self.profiles) > _ART_MEMORY:
+            del self.profiles[0]
+
+    def owner(self, tree: DerivationTree) -> int | None:
+        """The position of the earlier class `tree` belongs to, or None if it belongs here."""
+        for position, mode in zip(self.earlier, self.excluded):
+            if _in_mode(tree, mode):
+                return position
+        return None
+
+    @property
+    def checks_owner(self) -> bool:
+        """Whether a candidate can belong to another class."""
+        return bool(self.excluded)
+
+    @property
+    def feature_saturated(self) -> bool:
+        return self.gain_rate < _SATURATED
+
+    def observe_candidate(self, gained: bool, unseen: bool) -> None:
+        self.gain_rate = (1 - _ALPHA) * self.gain_rate + _ALPHA * (1.0 if gained else 0.0)
+        self.duplicate_candidates = 0 if unseen else self.duplicate_candidates + 1
+
+    def exhausted(self, patience: int) -> bool:
+        """Retired: `patience` duplicate outputs and `_RETIRE_WINDOW` duplicate candidates, or
+        `_UNPROVEN_PATIENCE` outputs of an unproven class that all missed its mode."""
+        if self.unproven is not None and self.misses >= _UNPROVEN_PATIENCE:
+            return True
+        return self.duplicate_streak >= patience and self.duplicate_candidates >= _RETIRE_WINDOW
+
+    def holds(self, tree: DerivationTree) -> bool:
+        """Whether `tree` is not known to miss a constraint: it is not marked `unsolved`, and
+        for an unproven class it is a member (the first that is proves the class)."""
+        if not getattr(tree, "unsolved", False) and (self.unproven is None or (
+                _in_mode(tree, self.unproven)
+                and (self.requirement is None or self.requirement(tree)))):
+            self.unproven = None
+            return True
+        if self.unproven is not None:
+            self.misses += 1
+        return False
+
+    def record_output(self, unseen: bool) -> None:
+        self.visits += 1
+        self.duplicate_streak = 0 if unseen else self.duplicate_streak + 1
+
+
+class PartitionSampler:
+    """The partition sampler: emits novel inputs class by class over an inferred partition.
+
+    Example:
+        gen = PartitionSampler(grammar, constraints)
+        for tree in gen.generate(1000):
+            emit(str(tree))
+    """
+
+    def __init__(
+        self,
+        grammar: Grammar,
+        constraints: list[Constraint | SoftValue],
+        *,
+        start_symbol: str = "<start>",
+        max_classes: int | None = None,
+        max_modes: int = 256,
+        use_turns: bool = True,
+        use_fold: bool = True,
+        use_local_search: bool = True,
+        use_art: bool = True,
+        use_count_weights: bool = True,
+        use_pairwise: bool = True,
+        use_repetitions: bool = True,
+        use_presence: bool = True,
+        use_optional: bool = True,
+        use_slots: bool = True,
+        use_forms: bool = True,
+        use_homogeneous: bool = True,
+        use_tokens: bool = True,
+        use_cases: bool = True,
+        use_members: bool = True,
+        use_lift: bool = True,
+        use_value_turns: bool = True,
+        use_families: bool = True,
+        use_values: bool = True,
+        use_counts: bool = True,
+        use_run_memory: bool = True,
+        use_blocked_turns: bool = True,
+        art_candidates: int = _ART_CANDIDATES,
+    ) -> None:
+        """Infer the classes of the specification and set up one producer per class.
+
+        The `use_*` options are all on by default; turning one off is an ablation.
+
+        Args:
+            grammar: The spec grammar.
+            constraints: The spec's constraints (hard + soft), as from `parse()`.
+            start_symbol: The grammar start symbol.
+            max_classes: Class budget for inference; by default `DEFAULT_MAX_CLASSES`, or
+                the class count of the specification's largest category if that is larger.
+            max_modes: Cap on the constraint modes inference separates; beyond it the
+                constraints stay one unsplit mode. With `max_classes=1` and `max_modes=1` the
+                whole specification is one class (Tablao without a partition).
+            use_turns: Let the classes take turns. Off (an ablation), each input's class is
+                drawn at random with the probability that Fandango's grammar fuzzer gives it
+                (`natural_weights`); classes, construction and candidate choice are unchanged.
+            use_fold: Partially evaluate constraint modes inside inferred classes
+                (`fold.py`).
+            use_local_search: Satisfy residual constraints by local search on the residual
+                subtrees (`resolvers/local.py`), in the trials and in generation, instead of
+                re-fuzzing them (`resolvers/residual.py`).
+            use_art: Choose among a step's candidates by their value distance from the class's
+                latest outputs (`diversity.py`) instead of by structural novelty, and draw every
+                candidate of a step while candidates are cheap instead of stopping at the first
+                novel one.
+            use_count_weights: Build a field of constrained length from an alternative chosen
+                in proportion to the strings of that length it derives, not uniformly
+                (`counting.py`).
+            use_pairwise: Choose the inferred classes of categories beyond the budget so that
+                every pair of their choices occurs in some class (`inference.py`).
+            use_repetitions: Draw the count of every bounded repetition of structured elements
+                uniformly from its bounds before its elements are built, in every class, where
+                no residual constraint reads it (`repetition.CountedRepetition`).
+            use_presence: Infer the deepest level of nesting an input reaches as a category
+                (`inference.presence_chains`).
+            use_optional: Infer whether an optional part of a repeated choice's first
+                occurrence is present, and which value an enumeration it holds once takes, as
+                categories (`inference._optional_parts`).
+            use_slots: Infer the richest level of structure that parallel slots of the input
+                hold as a category (`inference.slot_chains`).
+            use_forms: Infer whether an input takes a marked form that every level of its
+                nesting offers (a multi-line string, a line break inside an array) as a
+                category (`inference.form_chains`).
+            use_homogeneous: Split a repeated choice by the alternative that every occurrence
+                takes, with a class for the inputs that mix them, instead of by its first
+                occurrence, and split the choices inside a homogeneous class (`inference.py`).
+            use_tokens: Split repeated choices between lexical tokens only after the
+                structural ones, and hold back only those by the half-budget rule
+                (`inference.py`).
+            use_cases: Fold a subexpression over fields with a few literal values when it
+                takes one value on all of them, so that a helper function the analysis cannot
+                read still decides a class's feasibility (`fold.literal_values`).
+            use_members: Split a membership in a few literal values that folding leaves plain
+                inside a class (a mask that only one compression and bit count allow) into one
+                class per value, after the structural splits and within the budget
+                (`inference.py`).
+            use_value_turns: With turns (`use_turns`), give the small enumerations that a
+                class leaves unsplit their values in turn within the class, one per output of
+                the class, instead of leaving them to chance (`inference.value_turns`).
+            use_lift: Move constraints that enumerate one field's values into the field's rule
+                before inference (`lift.py`), so a choice written as a constraint has the
+                classes of one written as grammar alternatives.
+            use_families: Split a choice of numbered sibling copies (`<entry1>` to
+                `<entry4>`) by the alternative that every copy takes, with one class for the
+                mixes (`families` in `inference.py`), instead of the first copy's choice alone.
+            use_values: Rank a choice that selects a value rather than a structure (an
+                argument in 1, 2, 4 or 8 bytes, an optional space before '>', an array of one
+                to four items) with the literal enumerations, after the structural choices
+                (`inference.value_choices`).
+            use_counts: Group the alternatives of a choice that hold one element repeated 0, 1,
+                ..., m times behind a header of their count (arrays of up to four items, each
+                count with a header of its own) into one structure whose count is drawn inside it, so the choice splits
+                by structure (`inference.count_groups`).
+            use_run_memory: With `use_art`, measure a class's candidates before its first
+                output against the run's latest outputs of every class, instead of taking the
+                first.
+            use_blocked_turns: With value turns, let the categories the budget blocked take
+                turns within each class after its own draw: a choice held once takes each
+                alternative, a choice held several times or a family its least alternative at
+                every occurrence (`inference.base_turns`).
+            art_candidates: Candidates drawn per output with `use_art` while they are cheap.
+        """
+        # Lifted once here, so that the classes' repetition counts and the natural weights see
+        # the grammar and constraints inference saw.
+        lifted: list[str] = []
+        if use_lift:
+            grammar, constraints, lifted = lift(grammar, constraints)
+        grouped: dict[str, tuple[int, int, int]] = {}
+        if use_counts:
+            grammar, grouped = count_groups(grammar)
+        hard = [c for c in constraints if isinstance(c, Constraint)]
+        classes, self.inference = infer_partition(
+            grammar, constraints, start_symbol=start_symbol, max_classes=max_classes,
+            max_modes=max_modes, use_fold=use_fold, pairwise=use_pairwise,
+            local_search=use_local_search,
+            count_weights=use_count_weights, use_presence=use_presence,
+            use_optional=use_optional, use_slots=use_slots, use_forms=use_forms,
+            homogeneous=use_homogeneous, tokens=use_tokens, cases=use_cases,
+            members=use_members, use_lift=False, use_families=use_families,
+            values=use_values,
+        )
+        self.inference.lifted_symbols = lifted
+        self.inference.count_groups = sorted(grouped)
+        # With `use_repetitions` each class draws from a copy of its grammar whose repetition
+        # counts are drawn first, outside what its residual constraints read; classes with the
+        # same grammar and scope share the copy.
+        grammars: dict[tuple, Grammar] = {}
+        keys = [(id(i.grammar), residual_scope(i.grammar, i.plan)) if use_repetitions
+                else None for i in classes]
+        for i, key in zip(classes, keys):
+            if key is not None and key not in grammars:
+                grammars[key] = stratify_counts(i.grammar, hard, key[1])
+        self._classes = [
+            _Class(grammars.get(key, i.grammar), i.plan, start_symbol, i.excluded, i.earlier,
+                    local_search=use_local_search, count_weights=use_count_weights,
+                    requirement=i.requirement, unproven=None if i.proven else i.mode)
+            for i, key in zip(classes, keys)
+        ]
+        if use_turns and use_value_turns:
+            start = NonTerminal(start_symbol)
+            for input_class, class_ in zip(classes, self._classes):
+                class_.producer.value_turns = tuple(
+                    value_turns(class_.producer._grammar, start, input_class.plan))
+            if use_blocked_turns:
+                family_members = {NonTerminal(f"<family{index}>"): members for index, members
+                                  in enumerate(families(grammar, start))}
+                for input_class, class_ in zip(classes, self._classes):
+                    class_.producer.base_turns = tuple(base_turns(
+                        class_.producer._grammar, start, input_class.plan,
+                        list(self.inference.blocked_symbols), family_members,
+                        set(class_.producer.value_turns)))
+        self.labels = [i.label for i in classes]
+        # A round's order: breadth-first over the classes' choices (`breadth_first`).
+        turns = breadth_first([(*i.choices, ("mode", i.mode_index)) for i in classes])
+        self._turn = {id(self._classes[position]): rank for rank, position in enumerate(turns)}
+        if use_turns and use_value_turns:
+            # The classes of a round take different values of the enumerations they leave free
+            # after their first (`turn_values`).
+            for class_ in self._classes:
+                class_.producer.turn_offset = self._turn[id(class_)]
+        # Without turns: the probability of drawing each class.
+        self._weights = None if use_turns else natural_weights(grammar, classes, grouped)
+        # Index of the class that produced the latest output (for the evaluation's
+        # inferred-against-declared tables); it plays no part in generation.
+        self.last_class: int | None = None
+        self._max_candidates = DEFAULT_MAX_CANDIDATES
+        self._patience = DEFAULT_PATIENCE
+        self._art = use_art
+        self._art_candidates = max(self._max_candidates, art_candidates)
+        # Value profile of the candidate `_best_candidate` returned last (`use_art`), and the
+        # profiles of the run's latest outputs, against which a class's first candidates are
+        # measured before it has outputs of its own (adaptive random testing compares a
+        # candidate with the tests executed so far; a class's first round would otherwise
+        # take each class's first draw).
+        self._last_profile: dict | None = None
+        self._recent: list[dict] = []
+        self._run_memory = use_run_memory
+        self._seen: set[str] = set()
+        self._emitted: set[str] = set()
+
+    @property
+    def num_classes(self) -> int:
+        """The number of classes."""
+        return len(self._classes)
+
+    def class_outputs(self) -> list[int]:
+        """Outputs emitted so far by each class, in class order."""
+        return [class_.visits for class_ in self._classes]
+
+    def exhausted(self) -> list[bool]:
+        """Whether each class is currently retired for yielding only duplicates."""
+        return [class_.exhausted(self._patience) for class_ in self._classes]
+
+    def generate(self, count: int) -> Iterator[DerivationTree]:
+        """Yield `count` valid trees, each the most novel of its class's candidates."""
+        for _ in range(max(0, count)):
+            yield self.step()
+
+    def step(self) -> DerivationTree:
+        """Select a class, emit its best candidate, and update the allocator.
+
+        When the best candidate is a duplicate, up to `_DUPLICATE_TRIES` classes are tried in
+        turn and the first new output among them is emitted; only if none has one is the first
+        duplicate emitted. Every tried class has had its turn and counts its duplicate. An
+        output known to miss a constraint (marked `unsolved`, or of an unproven class and
+        outside its mode) is passed over as a duplicate is, and emitted only if no tried class
+        has one that is not.
+        """
+        tried: set[int] = set()
+        fallback: tuple[DerivationTree, str, set[str], int] | None = None
+        fallback_profile: tuple[_Class, dict | None] | None = None
+        fallback_holds = False
+        for _ in range(_DUPLICATE_TRIES):
+            class_ = self._select(tried)
+            if class_ is None:
+                break
+            tried.add(id(class_))
+            # The class's enumerations left free take the values of its next turn.
+            class_.producer.turn = class_.visits
+            tree, unseen, key, features, owner = self._best_candidate(class_)
+            holds = owner is not None or class_.holds(tree)
+            class_.record_output(unseen and holds)
+            position = self._classes.index(class_) if owner is None else owner
+            if unseen and holds:
+                self._remember(class_, self._last_profile)
+                return self._emit(tree, key, features, position)
+            if fallback is None or (holds and not fallback_holds):
+                fallback = (tree, key, features, position)
+                fallback_profile = (class_, self._last_profile)
+                fallback_holds = holds
+        assert fallback is not None
+        if fallback_profile is not None:
+            self._remember(*fallback_profile)
+        return self._emit(*fallback)
+
+    def _remember(self, class_: _Class, profile: dict | None) -> None:
+        """Keep an output's value profile in its class's memory and in the run's."""
+        class_.remember(profile)
+        if profile is not None and self._run_memory:
+            self._recent.append(profile)
+            if len(self._recent) > _ART_MEMORY:
+                del self._recent[0]
+
+    def _emit(self, tree: DerivationTree, key: str, features: set[str], position: int
+              ) -> DerivationTree:
+        self._emitted.add(key)
+        self._seen |= features
+        self.last_class = position
+        return tree
+
+    def _select(self, skip: set[int] = frozenset()) -> _Class | None:
+        """The least-served class among those not retired, in the order of a round
+        (`breadth_first`).
+
+        Classes that still yield new inputs share the budget equally, and a class that keeps
+        yielding duplicates retires, so a degenerate class stops absorbing the budget. Without
+        turns, a class is drawn at random with its natural weight instead.
+        """
+        if self._weights is not None:
+            choices = [(c, w) for c, w in zip(self._classes, self._weights) if id(c) not in skip]
+            if not choices:
+                return None
+            return random.choices([c for c, _w in choices], [w for _c, w in choices])[0]
+        active = [
+            class_ for class_ in self._classes if not class_.exhausted(self._patience)
+        ] or self._classes
+        active = [class_ for class_ in active if id(class_) not in skip]
+        if not active:
+            return None
+        return min(active, key=lambda class_: (class_.visits, self._turn[id(class_)]))
+
+    def _best_candidate(
+        self, class_: _Class
+    ) -> tuple[DerivationTree, bool, str, set[str], int | None]:
+        """The class's best candidate: (tree, unseen, key, features, owner).
+
+        A candidate that satisfies an earlier class's mode belongs to that class (`owner`)
+        and is not a member of this one; it is returned only if every draw, including
+        `_EXCLUDED_RETRIES` extra ones, belonged elsewhere. A candidate that is known to miss a
+        constraint (with local search the producer marks a tree `unsolved` when its residual
+        search failed or a domain constraint fails on it) ranks after every other, and while
+        every candidate drawn has failed, up to `_UNSOLVED_RETRIES` more are drawn.
+        """
+        best: tuple[bool, int, DerivationTree, str, set[str]] | None = None
+        # Whether `best` (without ART) is not marked `unsolved`, and whether any member
+        # candidate is not.
+        best_solved = False
+        solved_drawn = False
+        # With ART: (unseen, gain, spread, tree, key, features, profile) per member candidate.
+        pool: list[tuple] = []
+        foreign: tuple[DerivationTree, str, set[str], int] | None = None
+        draws = 0
+        step_work = 0
+        self._last_profile = None
+
+        def limit() -> int:
+            # With ART, candidates are drawn up to the larger set while they are cheap.
+            if self._art and draws and step_work < _ART_CHEAP_NODES * draws:
+                return self._art_candidates
+            return self._max_candidates
+
+        while draws < limit() or (
+            best is None and draws < self._max_candidates + _EXCLUDED_RETRIES
+        ) or (best is not None and not solved_drawn and draws < limit() + _UNSOLVED_RETRIES):
+            draws += 1
+            built = nodes_created()
+            tree = class_.producer.produce_one()
+            work = nodes_created() - built
+            step_work += work
+            key = str(tree)
+            owner = class_.owner(tree) if class_.checks_owner else None
+            if owner is not None:  # a member of an earlier class, not of this one
+                class_.observe_candidate(False, False)
+                if foreign is None:
+                    foreign = (tree, key, tree_features(tree), owner)
+                continue
+            unseen = key not in self._emitted
+            solved = not getattr(tree, "unsolved", False)
+            solved_drawn = solved_drawn or solved
+            features = tree_features(tree)
+            gain = sum(1 for feature in features if feature not in self._seen)
+            class_.observe_candidate(gain > 0, unseen)
+            if self._art:
+                profile = value_profile(tree)
+                pool.append((unseen, gain, class_.spread(profile, self._recent), tree, key,
+                             features, profile))
+                best = best or (unseen, 0, tree, key, features)
+                # An expensive draw that is new is taken at once; the value distance decides
+                # among cheap candidates, and among those that add nothing.
+                if solved and unseen and gain > 0 and step_work >= _ART_CHEAP_NODES * draws:
+                    break
+                continue
+            if best is None or (solved, unseen, gain) > (best_solved, best[0], best[1]):
+                best = (unseen, gain, tree, key, features)
+                best_solved = solved
+            if solved and unseen and (gain > 0 or class_.feature_saturated):
+                break
+        if best is None:
+            assert foreign is not None
+            tree, key, features, owner = foreign
+            return tree, False, key, features, owner
+        if pool:
+            # The candidate whose values are farthest from the class's latest outputs. Adding
+            # structural novelty to the score favoured the largest candidate (it has the most
+            # new features), which drew nested documents to the deepest level; the novelty
+            # still decides the early stop above. A
+            # candidate marked `unsolved` comes after every other, and an unseen one before a
+            # duplicate.
+            chosen = max(pool, key=lambda c: (not getattr(c[3], "unsolved", False), c[0], c[2]))
+            unseen, _gain, _spread, tree, key, features, self._last_profile = chosen
+            return tree, unseen, key, features, None
+        unseen, _gain, tree, key, features = best
+        return tree, unseen, key, features, None
+
+
+class TablaoAlgorithm(GeneticAlgorithm):
+    """GeneticAlgorithm adapter for the partition sampler, selected with
+    `--algorithm tablao`.
+
+    Standard GA keyword arguments are accepted and ignored. With `max_generations` set,
+    `generate()` yields `max_generations * population_size` outputs, else indefinitely.
+    """
+
+    def __init__(
+        self,
+        grammar: Grammar,
+        constraints: list[Constraint | SoftValue],
+        population_size: int = 100,
+        *,
+        start_symbol: str = "<start>",
+        random_seed: int | None = None,
+        tablao_options: dict | None = None,
+        **_ignored: object,
+    ) -> None:
+        if random_seed is not None:
+            random.seed(random_seed)
+        self._population_size = max(1, population_size)
+        # `tablao_options`: `PartitionSampler` keyword overrides (ablation arms only).
+        self._sampler = PartitionSampler(
+            grammar, constraints, start_symbol=start_symbol, **(tablao_options or {})
+        )
+
+    @property
+    def sampler(self) -> PartitionSampler:
+        """The underlying partition sampler."""
+        return self._sampler
+
+    def generate(self, max_generations=None, mode=None):
+        """Yield novel outputs class by class (see class docstring)."""
+        if max_generations is None:
+            while True:
+                yield self._sampler.step()
+        else:
+            yield from self._sampler.generate(max_generations * self._population_size)

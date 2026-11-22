@@ -1,0 +1,401 @@
+"""
+Execute a class's GenerationPlan to emit inputs.
+
+For each output the producer fuzzes a skeleton tree from the class's grammar, then walks the
+plan's fields in dependency order and lets each field's resolver fill it. Derived and
+reference fields read already-resolved upstream values, so the result is valid by construction
+except for residual constraints, which a search satisfies afterwards. Collection shapes
+(uniqueness, per-element derivations) use `CollectionResolver.apply`, which changes several
+occurrences of a field at once.
+"""
+
+from __future__ import annotations
+
+import math
+import random
+from collections.abc import Callable
+
+from fandango.constraints.constraint import Constraint
+from fandango.evolution.algorithm.tablao.classifier import FieldClass, FieldKind
+from fandango.evolution.algorithm.tablao.generators import (
+    generator_symbols,
+    refresh_generators,
+)
+from fandango.evolution.algorithm.tablao.plan import GenerationPlan
+from fandango.evolution.algorithm.tablao.resolvers.base import (
+    CollectionResolver,
+    GenerationContext,
+    Resolver,
+)
+from fandango.evolution.algorithm.tablao.resolvers.local import LocalSearchSolver
+from fandango.evolution.algorithm.tablao.resolvers.residual import ResidualSolver
+from fandango.evolution.algorithm.tablao.resolvers.select import resolver_for
+from fandango.language.grammar.grammar import Grammar
+from fandango.language.symbols.non_terminal import NonTerminal
+from fandango.language.tree import DerivationTree
+
+# Node budget for `grammar.fuzz`. The library default (50) is small enough that a grammar with
+# nested repetitions always collapses to its minimal structure (`Repetition.fuzz` stops at the
+# minimum count once the element's distance to completion exceeds the remaining budget), so the
+# producer fuzzes with a larger budget, varied per output so that skeletons span sizes.
+_FUZZ_MIN_NODES = 64
+_FUZZ_MAX_NODES = 400
+# The budget also grows with the size of the smallest derivation: a fixed budget below it (a
+# PAX archive takes 341 nodes at least) leaves no node for any choice, so every choice after the first structure takes its cheapest alternative (a PAX
+# member's USTAR member is always a directory or FIFO). Between these multiples of the smallest
+# size, each later choice still has room for its larger alternatives.
+_FUZZ_MIN_SCALE = 1.5
+_FUZZ_MAX_SCALE = 4.0
+
+
+def fuzz_budget(minimum: float = 0.0) -> int:
+    """A per-output `max_nodes` budget for `grammar.fuzz` of a derivation whose smallest tree
+    takes `minimum` nodes (`minimal_size`)."""
+    budget = random.randint(_FUZZ_MIN_NODES, _FUZZ_MAX_NODES)
+    if minimum > 0 and math.isfinite(minimum):
+        budget += int(minimum * random.uniform(_FUZZ_MIN_SCALE, _FUZZ_MAX_SCALE))
+    return budget
+
+
+def minimal_size(node) -> float:
+    """The nodes of the smallest derivation of a grammar node (its distance to completion), or
+    0 if the grammar does not know it."""
+    size = getattr(node, "distance_to_completion", 0.0)
+    return size if isinstance(size, (int, float)) and math.isfinite(size) else 0.0
+
+
+def turn_values(turn: int, sizes: list[int], offset: int = 0) -> list[int]:
+    """The value each enumeration of `sizes` values takes at a class's `turn`
+    (`Producer.value_turns`). Each takes each of its k values once in every k turns, and every
+    enumeration after the first shifts its order by one whenever those before it have taken all
+    their joint values, so that the joint values come in turn as well: with one counter for all,
+    two enumerations of two values each move in step and never take two of their four joint
+    values.
+
+    The enumerations after the first count from `offset`, the class's rank in a round, so the
+    classes of one round take different values of them: without it every class's first input
+    took the first value of each (a flag was off in every input of the first round). The first counts from 0 in every class, so each class's first inputs still take its
+    values in order (WAVE's channel count)."""
+    if offset and len(sizes) > 1:
+        return (turn_values(turn, sizes[:1])
+                + turn_values(turn + offset, sizes)[1:])
+    values: list[int] = []
+    period = 0  # the turns in which the enumerations so far take all their joint values
+    for size in sizes:
+        if not period:
+            values.append(turn % size)
+            period = size
+            continue
+        block = math.lcm(size, period)
+        values.append((turn + turn // block) % size)
+        period = block * size
+    return values
+
+
+class Producer:
+    """Executes one class's GenerationPlan to emit derivation trees: fuzz a skeleton, then
+    resolve the plan's fields in order. The resolvers do the per-field work."""
+
+    def __init__(
+        self,
+        grammar: Grammar,
+        plan: GenerationPlan,
+        *,
+        start_symbol: str = "<start>",
+        local_search: bool = False,
+        count_weights: bool = False,
+        requirement: Callable[[DerivationTree], bool] | None = None,
+    ) -> None:
+        """Initialize the producer.
+
+        Args:
+            grammar: The spec grammar.
+            plan: The class's compiled generation plan.
+            start_symbol: The grammar start symbol.
+            local_search: Satisfy residual constraints by local search (`resolvers/local.py`)
+                instead of `ResidualSolver`'s re-fuzzing, and recompute the derived and
+                reference fields after it.
+            count_weights: Build a field of constrained length from an alternative chosen in
+                proportion to the strings of that length it derives (`counting.py`) instead
+                of uniformly.
+            requirement: Whether a tree is a member of the class beyond its grammar and mode
+                (a class of a repeated choice, `inference.repeated_symbols`); a tree that is not
+                is drawn again, at most `_REQUIREMENT_TRIES` times. Its `first`, if any, lists
+                the repeated choices whose first occurrence the skeleton is given, each with
+                the index of the class's alternative, and its `within` the tests of that
+                occurrence's optional parts; its `presences` are the presence categories whose
+                level is grafted into the skeleton (`inference.Presence`).
+        """
+        self._count_weights = count_weights
+        self._requirement = requirement
+        # Enumerations that take their values in turn (`value_turns`), the turn, and the class's
+        # rank in a round (`turn_values`).
+        self.value_turns: tuple[NonTerminal, ...] = ()
+        self.turn = 0
+        self.turn_offset = 0
+        # Blocked categories that take turns after the class's own draw (`base_turns`), those
+        # the latest draw applied, and per category the outputs whose turn missed a constraint.
+        self.base_turns: tuple[tuple, ...] = ()
+        self._applied: list[tuple] = []
+        self._missed: dict[tuple, int] = {}
+        self._grammar = grammar
+        self._plan = plan
+        self._start = NonTerminal(start_symbol)
+        self._minimum = minimal_size(grammar.rules.get(self._start))
+        # Generator (`:=`) outputs are refreshed from their resolved sources after the field
+        # pass; the DERIVED/REFERENCE fields reading them (length/CRC) are then recomputed.
+        self._generator_symbols = generator_symbols(grammar)
+        # The per-element derivations are recomputed too: a checksum of each repeated chunk
+        # over a generator's output (PNG's compressed text) is otherwise computed before the
+        # output is refreshed.
+        recomputed = (FieldKind.DERIVED, FieldKind.REFERENCE, FieldKind.ELEMENT_DERIVE)
+        self._post_generator_fields = tuple(
+            f for f in plan.order if plan.field_classes[f].kind in recomputed
+        )
+        self._has_residual = bool(plan.residual_fields)
+        if self._has_residual:
+            residual_constraints: list[Constraint] = []
+            seen: set[int] = set()
+            for fc in plan.field_classes.values():
+                if fc.kind is FieldKind.RESIDUAL:
+                    for c in fc.constraints:
+                        if id(c) not in seen:
+                            seen.add(id(c))
+                            residual_constraints.append(c)
+            if local_search:
+                self._residual_solver: ResidualSolver | None = LocalSearchSolver(
+                    grammar, plan, tuple(residual_constraints)
+                )
+            else:
+                self._residual_solver = ResidualSolver(
+                    grammar, plan.residual_fields, tuple(residual_constraints)
+                )
+        else:
+            self._residual_solver = None
+        self._local_search = local_search
+        # With local search, the domain constraints are checked again on the finished
+        # tree: a field resolved early (a whole message whose map keys must differ) can be
+        # changed by the fields resolved after it, and rejection sampling may find no value.
+        # So are the length bounds: a bound that a free field decides can admit no length the
+        # field's grammar derives (a compressed stream of at least one byte, where the
+        # attributes drawn say directory, bound 0).
+        self._domain_constraints: tuple[Constraint, ...] = tuple(
+            c for f in plan.order
+            if plan.field_classes[f].kind in (FieldKind.DOMAIN, FieldKind.CARDINALITY)
+            for c in plan.field_classes[f].constraints
+        ) if local_search else ()
+
+    def produce_one(self) -> DerivationTree:
+        """Produce one derivation tree with the plan's fields resolved. Under a requirement,
+        the first tree that meets it, or the last one drawn, marked `unsolved`.
+
+        A blocked category whose turns gave `_BLOCKED_PATIENCE` trees that miss a constraint
+        leaves the class's turns (`base_turns`): its value then stays to chance, as without the
+        turns, instead of costing every later turn a failed search (XML's attribute and
+        tag-end choices, which its well-formedness constraints tie together)."""
+        tree = self._produce_required()
+        if self._applied and getattr(tree, "unsolved", False):
+            for turn in self._applied:
+                self._missed[turn] = self._missed.get(turn, 0) + 1
+            self.base_turns = tuple(turn for turn in self.base_turns
+                                    if self._missed.get(turn, 0) < _BLOCKED_PATIENCE)
+        return tree
+
+    def _produce_required(self) -> DerivationTree:
+        if self._requirement is None:
+            return self._produce()
+        for _ in range(_REQUIREMENT_TRIES):
+            tree = self._produce()
+            if self._requirement(tree):
+                return tree
+        tree.unsolved = True
+        return tree
+
+    def _mix(self, skeleton: DerivationTree, mixture: tuple) -> DerivationTree:
+        """The mixed class of a family category (`inference._requirement`): in a skeleton
+        whose members present all take one alternative, one of them, chosen at random, is
+        drawn again with another alternative."""
+        from fandango.evolution.algorithm.tablao.inference import _alternative_index
+
+        found = [(NonTerminal(name), alternatives, node)
+                 for name, alternatives in mixture
+                 for node in skeleton.find_all_nodes(NonTerminal(name), exclude_read_only=False)]
+        kinds = {_alternative_index(alternatives, node) for _s, alternatives, node in found}
+        if len(found) < 2 or len(kinds) != 1 or None in kinds:
+            return skeleton
+        symbol, alternatives, node = random.choice(found)
+        index = random.choice([i for i in range(len(alternatives)) if i not in kinds])
+        alternative = self._grammar.rules[symbol].alternatives[index]
+        occurrence = DerivationTree(symbol)
+        alternative.fuzz(occurrence, self._grammar, fuzz_budget(minimal_size(alternative)))
+        return skeleton.replace(self._grammar, node, occurrence)
+
+    def _produce(self) -> DerivationTree:
+        skeleton = self._grammar.fuzz(self._start, max_nodes=fuzz_budget(self._minimum))
+        presences = getattr(self._requirement, "presences", ())
+        for presence in presences:
+            # The class of a presence category: a skeleton without its level gets one grafted.
+            skeleton = presence.graft(skeleton, self._grammar)
+        for symbol, index in getattr(self._requirement, "first", ()):
+            # The class of a repeated choice: its first occurrence takes the class's alternative,
+            # fuzzed with the whole grammar, so that occurrences nested in it (a recursive
+            # choice) can still end.
+            nodes = skeleton.find_all_nodes(symbol, exclude_read_only=False)
+            if nodes:
+                # The class's optional parts of the occurrence (absent or present) are drawn
+                # again until they hold.
+                checks = getattr(self._requirement, "within", {}).get(symbol, ())
+                alternative = self._grammar.rules[symbol].alternatives[index]
+                for _ in range(_PART_TRIES):
+                    occurrence = DerivationTree(symbol)
+                    alternative.fuzz(occurrence, self._grammar,
+                                     fuzz_budget(minimal_size(alternative)))
+                    if all(check(occurrence) for check in checks):
+                        break
+                skeleton = skeleton.replace(self._grammar, nodes[0], occurrence)
+                for presence in presences:
+                    skeleton = presence.graft(skeleton, self._grammar)
+        sizes = [len(self._grammar.rules[symbol].alternatives) for symbol in self.value_turns]
+        values = turn_values(self.turn, sizes, self.turn_offset)
+        for symbol, value in zip(self.value_turns, values):
+            # An enumeration the class leaves free takes its next value (`value_turns`).
+            nodes = skeleton.find_all_nodes(symbol, exclude_read_only=False)
+            if nodes:
+                occurrence = DerivationTree(symbol)
+                self._grammar.rules[symbol].alternatives[value].fuzz(
+                    occurrence, self._grammar, fuzz_budget())
+                skeleton = skeleton.replace(self._grammar, nodes[0], occurrence)
+        # The blocked categories count after the enumerations on the same counter, without the
+        # round's offset, so that their joint values come in turn and every class's first input
+        # is its own draw (value 0).
+        blocked = turn_values(self.turn, sizes + [turn[3] for turn in self.base_turns])
+        self._applied = []
+        for turn, value in zip(self.base_turns, blocked[len(sizes):]):
+            # A blocked category takes its turn (`base_turns`).
+            kind, members, base, _size = turn
+            if value == 0:
+                continue
+            nodes = [node for member in members
+                     for node in skeleton.find_all_nodes(member, exclude_read_only=False)]
+            if not nodes:
+                continue
+            self._applied.append(turn)
+            picks = [(nodes[0], value - 1)] if kind == "once" else [(n, base) for n in nodes]
+            replacements = []
+            for node, index in picks:
+                occurrence = DerivationTree(node.symbol)
+                self._grammar.rules[node.symbol].alternatives[index].fuzz(
+                    occurrence, self._grammar, fuzz_budget())
+                replacements.append((node, occurrence))
+            skeleton = skeleton.replace_multiple(self._grammar, replacements)
+        for mixture in getattr(self._requirement, "mixtures", ()):
+            # After the value turns, which may give a family's members one alternative again.
+            skeleton = self._mix(skeleton, mixture)
+        ctx = GenerationContext(
+            self._grammar,
+            skeleton,
+            live_sources=self._plan.live_sources,
+        )
+        failed = False
+        for field in self._plan.order:
+            resolver = self._resolver_for(self._plan.field_classes[field])
+            if isinstance(resolver, CollectionResolver):
+                resolver.apply(ctx, field)
+                continue
+            try:
+                value = resolver.value(ctx, field)
+            except ArithmeticError:
+                # The specification computes the field by dividing by a value this tree makes
+                # zero (a widened WAVE's bit depth of 0): the tree misses that constraint, as
+                # after a failed search, instead of ending the run.
+                value, failed = None, True
+            if value is None:
+                current = ctx.value_of(field)
+                if current is not None:
+                    ctx.record(field, current)
+            else:
+                ctx.set_field(field, value)
+        refresh_generators(
+            self._grammar,
+            ctx,
+            self._generator_symbols,
+            lambda: self._resolve_post_generator(ctx),
+        )
+        solved = True
+        if self._residual_solver is not None:
+            solved = self._residual_solver.solve(ctx)
+            if self._local_search:
+                self._after_search(ctx)
+        # A tree whose residual search failed, or that misses a domain constraint, carries
+        # the mark, so that a candidate selection can prefer the others.
+        if failed or (self._local_search and not (solved and all(
+                _holds(c, ctx.tree) for c in self._domain_constraints))):
+            ctx.tree.unsolved = True
+        return ctx.tree
+
+    def _after_search(self, ctx: GenerationContext) -> None:
+        """Bring the recorded values and the derived fields up to date after a local search.
+
+        The search changes residual fields and the fields nested in them in place, so values
+        recorded before it are stale, and so are the generator outputs encoding them and the
+        lengths, offsets and checksums computed from them.
+        """
+        for field in list(ctx.resolved):
+            current = ctx.value_of(field)
+            if current is not None:
+                ctx.record(field, current)
+        try:
+            refresh_generators(self._grammar, ctx, self._generator_symbols)
+            self._resolve_post_generator(ctx)
+        except Exception:
+            return
+
+    def _resolve_post_generator(self, ctx: GenerationContext) -> None:
+        """Recompute the DERIVED, REFERENCE and ELEMENT_DERIVE fields after a generator output
+        was refreshed.
+
+        A recomputed field can lie in a generator's source (a field inside the data that a
+        generator compresses): setting it regenerates the output, and a field computed from
+        that output earlier in the pass (its length or checksum) is stale. The pass then repeats,
+        at most `_POST_GENERATOR_ROUNDS` times, until every recomputed field's constraints hold,
+        each time from the generators' current outputs.
+        """
+        for round_ in range(_POST_GENERATOR_ROUNDS):
+            if round_:
+                for symbol in self._generator_symbols:
+                    current = ctx.value_of(symbol.name())
+                    if current is not None:
+                        ctx.record(symbol.name(), current)
+            for field in self._post_generator_fields:
+                resolver = self._resolver_for(self._plan.field_classes[field])
+                if isinstance(resolver, CollectionResolver):
+                    resolver.apply(ctx, field)
+                    continue
+                value = resolver.value(ctx, field)
+                if value is not None:
+                    ctx.set_field(field, value)
+            if all(_holds(c, ctx.tree) for field in self._post_generator_fields
+                   for c in self._plan.field_classes[field].constraints):
+                return
+
+    def _resolver_for(self, field_class: FieldClass) -> Resolver:
+        """The resolver for a classified field (`resolvers/select.py`)."""
+        return resolver_for(field_class, weighted=self._count_weights)
+
+
+# Passes over the fields recomputed after a generator output changed (`_resolve_post_generator`).
+_POST_GENERATOR_ROUNDS = 3
+# Draws for a tree that meets the class's requirement (`Producer.produce_one`).
+_REQUIREMENT_TRIES = 4
+# Draws of a first occurrence until its optional parts are as the class requires.
+_PART_TRIES = 8
+# Trees missing a constraint after which a blocked category leaves a class's turns.
+_BLOCKED_PATIENCE = 2
+
+
+def _holds(constraint: Constraint, tree: DerivationTree) -> bool:
+    """Whether `constraint` holds on `tree`; a check that raises counts as failed."""
+    try:
+        return bool(constraint.check(tree))
+    except Exception:
+        return False

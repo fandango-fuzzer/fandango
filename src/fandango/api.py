@@ -7,7 +7,32 @@ from typing import IO, Any, Optional, cast
 
 from fandango.constraints.constraint import Constraint
 from fandango.constraints.soft import SoftValue
-from fandango.errors import FandangoFailedError, FandangoParseError
+from fandango.evolution.algorithm.base import GeneticAlgorithm
+from fandango.errors import FandangoFailedError, FandangoParseError, FandangoValueError
+
+# Names accepted by the `--algorithm` flag / `algorithm` setting.
+ALGORITHM_NAMES = ("simple", "tablao")
+
+
+def get_algorithm_class(name: str) -> type[GeneticAlgorithm]:
+    """Resolve an algorithm name to its class.
+
+    The partition sampler is imported lazily: it imports from the top-level `fandango`
+    package, so importing it eagerly here would create a circular import during `fandango`
+    initialization.
+    """
+    if name == "simple":
+        return DefaultAlgorithm
+    if name == "tablao":
+        from fandango.evolution.algorithm.tablao.sampler import (
+            TablaoAlgorithm,
+        )
+
+        return TablaoAlgorithm
+    raise FandangoValueError(
+        f"Unknown algorithm {name!r}; choose from {list(ALGORITHM_NAMES)}"
+    )
+
 from fandango.evolution.algorithm import (
     DefaultAlgorithm,
     GeneticAlgorithm,
@@ -276,9 +301,11 @@ class Fandango(FandangoBase):
                 )
                 constraints += cast(list[Constraint | SoftValue], extra_constraints)
 
+        algorithm = settings.pop("algorithm", "simple")
         match self._last_fuzzing_mode:
             case FuzzingMode.COMPLETE:
-                self.fandango = DefaultAlgorithm(
+                algorithm_class = get_algorithm_class(algorithm)
+                self.fandango = algorithm_class(
                     self.grammar, constraints, start_symbol=start_symbol, **settings
                 )
             case FuzzingMode.IO:
