@@ -123,6 +123,11 @@ _FAILED_DRAWS = 4
 # run-length classes, whose line widths only a helper function states, otherwise spent minutes
 # in 32 searches that all failed.
 _RESIDUAL_TRIALS = 8
+# Local-search steps of a trial draw. A probe only shows a class feasible; a class whose
+# draws are built but miss stays as unproven and the sampler retires it if it never yields a
+# valid input. A full search per probe (2,000 steps over every quantified constraint) made
+# inference take over 20 minutes on large binary formats (JPEG, PDF).
+_PROBE_SEARCH_STEPS = 200
 # Sample values per alternative parsed under the other alternatives (disjointness check).
 _PARSE_SAMPLES = 4
 # The product of alternatives bounds a split's class count before folding prunes the infeasible
@@ -2917,7 +2922,8 @@ def infer_partition(
                    for found in (presence_share, part_share, family_share)))
         for (index, mode, _folded), plan in zip(modes_alive, plans):
             producer = Producer(g, plan, start_symbol=start_symbol, local_search=local_search,
-                                count_weights=count_weights, requirement=member)
+                                count_weights=count_weights, requirement=member,
+                                search_steps=_PROBE_SEARCH_STEPS)
             valid: list[DerivationTree] = []
             # One valid trial shows a class feasible; more are kept only to find the overlaps
             # between the modes of one structure.

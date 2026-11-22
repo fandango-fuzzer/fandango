@@ -105,6 +105,7 @@ class Producer:
         local_search: bool = False,
         count_weights: bool = False,
         requirement: Callable[[DerivationTree], bool] | None = None,
+        search_steps: int | None = None,
     ) -> None:
         """Initialize the producer.
 
@@ -163,8 +164,10 @@ class Producer:
                             seen.add(id(c))
                             residual_constraints.append(c)
             if local_search:
+                # `search_steps` caps the search (inference probes classes with a short one).
                 self._residual_solver: ResidualSolver | None = LocalSearchSolver(
-                    grammar, plan, tuple(residual_constraints)
+                    grammar, plan, tuple(residual_constraints),
+                    **({} if search_steps is None else {"max_steps": search_steps}),
                 )
             else:
                 self._residual_solver = ResidualSolver(
