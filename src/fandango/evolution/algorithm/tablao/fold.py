@@ -193,9 +193,9 @@ def _node_literals(
 ) -> frozenset | None:
     """The strings `node` derives if they are at most `most` literals, else None."""
     if isinstance(node, TerminalNode):
-        if node.symbol.is_regex:
-            return None
         value = node.symbol._value
+        if node.symbol.is_regex or value.is_type(TreeValueType.TRAILING_BITS_ONLY):
+            return None  # a regex, or bits that are not a string until joined with others
         return frozenset({value.to_bytes() if value.is_type(TreeValueType.BYTES)
                           else value.to_string()})
     if isinstance(node, NonTerminalNode):

@@ -354,6 +354,9 @@ def _quantified_referenced(constraint: Constraint) -> frozenset[str]:
     XML open/close def-use) surface and can be routed to the residual solver.
     """
     names: set[str] = set()
+    # `forall <h> in <ph>` binds `<h>` to each `<ph>`; `<h>` need not be a grammar
+    # nonterminal, so a bound name stands for the nonterminals its quantifier searches.
+    aliases: dict[str, set[str]] = {}
     seen: set[int] = set()
     stack: list[Constraint] = [constraint]
     while stack:
@@ -362,11 +365,33 @@ def _quantified_referenced(constraint: Constraint) -> frozenset[str]:
             continue
         seen.add(id(node))
         names.update(nt.name() for nt in node.get_access_points())
+        bound, search = getattr(node, "bound", None), getattr(node, "search", None)
+        if bound is not None and search is not None:
+            bound_name = bound.name() if hasattr(bound, "name") else str(bound)
+            aliases.setdefault(bound_name, set()).update(
+                nt.name() for nt in search.get_access_points()
+            )
         statement = getattr(node, "statement", None)
         if statement is not None:
             stack.append(statement)
         stack.extend(getattr(node, "constraints", ()) or ())
-    return frozenset(names)
+    return frozenset(_resolve_aliases(names, aliases))
+
+
+def _resolve_aliases(names: set[str], aliases: dict[str, set[str]]) -> set[str]:
+    """Replace quantifier-bound names by the nonterminals they range over (transitively)."""
+    resolved: set[str] = set()
+    stack = list(names)
+    while stack:
+        name = stack.pop()
+        if name in resolved:
+            continue
+        targets = aliases.get(name)
+        if targets and name not in targets:
+            stack.extend(targets)
+        else:
+            resolved.add(name)
+    return resolved
 
 
 def _element_derive(constraint: Constraint) -> tuple[str, frozenset[str]] | None:
@@ -405,6 +430,12 @@ def _element_derive(constraint: Constraint) -> tuple[str, frozenset[str]] | None
         return None
 
     target = left[0] if left_inv else right[0]  # type: ignore[index]
+    bound = getattr(constraint, "bound", None)
+    bound_name = bound.name() if hasattr(bound, "name") else str(bound)
+    if target == bound_name:
+        # `forall <i> in <x>: bytes(<i>) == fix(<i>, ...)` rewrites the bound element as a
+        # whole: a per-binding repair, not a derivation from siblings.
+        return None
     other_searches = statement._right_searches if left_inv else statement._left_searches
     sources = {
         ap.name()
@@ -412,6 +443,10 @@ def _element_derive(constraint: Constraint) -> tuple[str, frozenset[str]] | None
         for ap in search_.get_access_points()
     }
     sources.discard(target)
+    if bound_name in sources:
+        # The expression reads the whole bound element (`fix_crc(<f>)`), which contains the
+        # target: not a derivation from siblings. The quantified path repairs it per binding.
+        return None
     return target, frozenset(sources)
 
 

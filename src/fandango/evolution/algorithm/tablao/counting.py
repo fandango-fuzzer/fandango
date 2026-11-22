@@ -86,6 +86,8 @@ def _terminal(node: TerminalNode, limit: int, as_bytes: bool) -> list[int] | Non
     table = [0] * (limit + 1)
     symbol = node.symbol
     value = symbol._value
+    if value.is_type(TreeValueType.TRAILING_BITS_ONLY):
+        return None  # a bit has no length in bytes or characters
     text = value.to_bytes() if value.is_type(TreeValueType.BYTES) else value.to_string()
     if not symbol.is_regex:
         size = len(text.encode()) if as_bytes and isinstance(text, str) else len(text)

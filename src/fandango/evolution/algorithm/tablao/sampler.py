@@ -44,6 +44,7 @@ from fandango.evolution.algorithm.tablao.producer import Producer
 from fandango.evolution.algorithm.tablao.repetition import residual_scope, stratify_counts
 from fandango.language.grammar.grammar import Grammar
 from fandango.language.symbols.non_terminal import NonTerminal
+from fandango.language.tree_value import TreeValueType
 from fandango.language.tree import DerivationTree, nodes_created
 
 # Candidate draws per output (at least 1).
@@ -85,7 +86,12 @@ _ART_CHEAP_NODES = 2000
 
 def _label(node: DerivationTree) -> str:
     symbol = node.symbol
-    return symbol.name() if symbol.is_non_terminal else f"'{node!s}'"
+    if symbol.is_non_terminal:
+        return symbol.name()
+    value = symbol._value
+    if value.is_type(TreeValueType.TRAILING_BITS_ONLY):
+        return "bits:" + "".join(map(str, value._trailing_bits))  # no string form alone
+    return f"'{node!s}'"
 
 
 def tree_features(tree: DerivationTree, k: int = _KPATH) -> set[str]:

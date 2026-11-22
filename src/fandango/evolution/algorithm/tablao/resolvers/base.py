@@ -75,6 +75,10 @@ class GenerationContext:
         node = self.node_of(field)
         if node is None:
             return None
+        if _unaligned(node):
+            # A bit field narrower than a byte has no string or byte form: keep the subtree,
+            # which `set_field` takes as it is.
+            return node.deepcopy(copy_parent=False)
         return bytes(node) if node.contains_bytes() else str(node)
 
     @property
@@ -116,7 +120,9 @@ class GenerationContext:
         """
         symbol = NonTerminal(field)
         tree_value = value if isinstance(value, DerivationTree) else None
-        if tree_value is not None:
+        if tree_value is not None and _unaligned(tree_value):
+            is_bytes = False
+        elif tree_value is not None:
             is_bytes = self.grammar.contains_bytes(start=symbol)
             value = bytes(tree_value) if is_bytes else str(tree_value)
         else:
@@ -125,6 +131,12 @@ class GenerationContext:
 
         def current(node: DerivationTree) -> str | bytes:
             return bytes(node) if is_bytes else str(node)
+
+        if tree_value is not None and _unaligned(tree_value):
+            # Compare bit fields by their bits; `value` stays the subtree.
+            bits = tree_value.to_bits()
+            value = tree_value
+            current = lambda node: value if node.to_bits() == bits else bits  # noqa: E731
 
         # Every occurrence needing the new value is replaced in ONE `replace_multiple` pass
         # (distinct `get_choices_path`s -> distinct targets), so a K-occurrence field costs a
@@ -234,3 +246,8 @@ class CollectionResolver(Resolver):
             field: The repeated nonterminal name being filled.
         """
         raise NotImplementedError
+
+
+def _unaligned(node: DerivationTree) -> bool:
+    """True for a subtree of bits that do not fill whole bytes (no string or byte form)."""
+    return node.contains_bits() and len(node.to_bits()) % 8 != 0

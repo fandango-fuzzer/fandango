@@ -314,7 +314,13 @@ class Producer:
                 if current is not None:
                     ctx.record(field, current)
             else:
-                ctx.set_field(field, value)
+                try:
+                    ctx.set_field(field, value)
+                except ValueError:
+                    # The computed value does not fit the field yet (a checksum helper that
+                    # returns b'' while the stream it reads is still invalid): the tree misses
+                    # that constraint, and the residual search may still repair it.
+                    failed = True
         refresh_generators(
             self._grammar,
             ctx,
