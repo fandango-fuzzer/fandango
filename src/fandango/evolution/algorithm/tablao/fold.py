@@ -252,7 +252,9 @@ def literal_values(
         if symbol not in grammar.rules or symbol in grammar.generators:
             continue
         values = _node_literals(grammar, grammar.rules[symbol], memo, frozenset({symbol}), most)
-        if values is not None and len(values) >= 2:
+        # A field whose alternatives mix text and byte literals is not folded: its values
+        # do not compare (and the field is not one category of like values).
+        if values is not None and len(values) >= 2 and len({type(v) for v in values}) == 1:
             found[symbol] = sorted(values)
     return found
 
