@@ -108,6 +108,50 @@ def _nested_names(grammar: Grammar, roots: frozenset[str]) -> frozenset[str]:
     return frozenset(found)
 
 
+# Every this many incremental measures of the distance, a full one (`_distance`).
+_FULL_EVERY = 16
+
+_CONTAINING: dict[int, dict[str, frozenset[str]]] = {}
+
+
+def _containing_names(grammar: Grammar, field: str) -> frozenset[str]:
+    """Names of the nonterminals whose subtrees can contain `field`, and `field`."""
+    memo = _CONTAINING.setdefault(id(grammar), {})
+    if not memo:
+        parents: dict[str, set[str]] = {}
+        for symbol, rule in grammar.rules.items():
+            stack = [rule]
+            while stack:
+                node = stack.pop()
+                if isinstance(node, NonTerminalNode):
+                    parents.setdefault(node.symbol.name(), set()).add(symbol.name())
+                else:
+                    stack.extend(node.children())
+        memo["__parents__"] = parents  # type: ignore[assignment]
+    found = memo.get(field)
+    if found is None:
+        parents = memo["__parents__"]  # type: ignore[assignment]
+        seen, stack = {field}, [field]
+        while stack:
+            for parent in parents.get(stack.pop(), ()):
+                if parent not in seen:
+                    seen.add(parent)
+                    stack.append(parent)
+        found = memo[field] = frozenset(seen)
+    return found
+
+
+def _constraint_names(constraint: Constraint) -> frozenset[str] | None:
+    """The field names a constraint reads (quantifier aliases resolved), or None when it
+    names none or navigates the tree itself (`.parent`): then any move can change it."""
+    from fandango.evolution.algorithm.tablao.dependencies import _quantified_referenced
+
+    if "parent" in constraint.format_as_spec():
+        return None
+    names = _quantified_referenced(constraint)
+    return names or None
+
+
 def _reads_by_name(constraint: Constraint) -> bool:
     """Whether a comparison or expression constraint reads every field by its name alone."""
     if not isinstance(constraint, (ComparisonConstraint, ExpressionConstraint)):
@@ -187,6 +231,13 @@ class LocalSearchSolver(ResidualSolver):
                     seen.add(id(constraint))
                     guards.append(constraint)
         self._objective: tuple[Constraint, ...] = tuple(constraints) + tuple(guards)
+        # Incremental distance: each objective constraint's last distance, and per field the
+        # constraints a move inside it can change (`_affected`).
+        self._grammar_for_names = grammar
+        self._parts: dict[int, float] | None = None
+        self._last_field: str | None = None
+        self._since_full = 0
+        self._affected_by: dict[str, tuple[Constraint, ...]] = {}
         # Nonterminals inside the residual fields whose subtree can hold another residual
         # field: a move on one of them replaces residual nodes.
         self._containers = frozenset(
@@ -290,6 +341,7 @@ class LocalSearchSolver(ResidualSolver):
             moved_roots = node.symbol.name() in self._containers
             if moved_roots:
                 self._locate(tree)
+                self._parts = None  # residual nodes were replaced: measure everything
             candidate = self._evaluate(tree, field)
             if candidate is not None and candidate[0] == 0.0 and self._satisfied(tree):
                 return True
@@ -312,7 +364,7 @@ class LocalSearchSolver(ResidualSolver):
         self._steps += 1
         if field is not None and not self._inside(tree, field):
             return None
-        return self._distance(tree), self._size()
+        return self._distance(tree, field), self._size()
 
     def _climb(
         self, tree: DerivationTree, node: DerivationTree, field: str, current: tuple[float, int]
@@ -401,15 +453,50 @@ class LocalSearchSolver(ResidualSolver):
     def _scope_for(self, constraint: Constraint) -> dict | None:
         return self._scope if id(constraint) in self._by_name else None
 
-    def _distance(self, tree: DerivationTree) -> float:
-        distance = math.fsum(
-            squash(constraint_distance(c, tree, self._scope_for(c))) for c in self._objective
-        )
-        # Constraints measured through Fandango's fitness cache every tree they see.
-        for constraint in self._objective:
+    def _distance(self, tree: DerivationTree, field: str | None = None) -> float:
+        """The sum of the squashed constraint distances.
+
+        After a move inside `field`, only the constraints that move can change are measured
+        again (`_affected`), with those of the previous move, which may have been undone
+        since. Every other move changes the tree inside the field it was evaluated for, or is
+        followed by a full measure (a restart, a move that replaces residual nodes). A spec
+        helper can still read past the names a constraint mentions (`<l>.parent`), so every
+        `_FULL_EVERY`-th measure is a full one; success is decided by `_satisfied` alone.
+        """
+        if field is None or self._parts is None or self._since_full >= _FULL_EVERY:
+            measured = self._objective
+            self._parts = {}
+            self._since_full = 0
+        else:
+            measured = self._affected(field)
+            if self._last_field is not None and self._last_field != field:
+                seen = {id(c) for c in measured}
+                measured = measured + tuple(
+                    c for c in self._affected(self._last_field) if id(c) not in seen)
+            self._since_full += 1
+        for constraint in measured:
+            self._parts[id(constraint)] = squash(
+                constraint_distance(constraint, tree, self._scope_for(constraint)))
+            # Constraints measured through Fandango's fitness cache every tree they see.
             if constraint.cache:
                 constraint.cache.clear()
-        return distance
+        self._last_field = field
+        return math.fsum(self._parts.values())
+
+    def _affected(self, field: str) -> tuple[Constraint, ...]:
+        """The objective constraints a change inside `field` can change: those that read a
+        name occurring inside the field, or a name whose subtree can contain the field, or
+        that name no field (or navigate with `.parent`) and are measured after every move."""
+        found = self._affected_by.get(field)
+        if found is None:
+            related = _nested_names(self._grammar_for_names, frozenset({field})) | \
+                _containing_names(self._grammar_for_names, field)
+            found = tuple(
+                c for c in self._objective
+                if (names := _constraint_names(c)) is None or names & related
+            )
+            self._affected_by[field] = found
+        return found
 
     def _restart(self, ctx: GenerationContext) -> None:
         """A fresh draw of every residual field, inside its own domain."""

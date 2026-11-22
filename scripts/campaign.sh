@@ -33,7 +33,8 @@ run_one() {
   name=$(basename "$spec" .fan)
   dir="$OUT/$alg/$name/nodes$maxnodes/restart$restart/batch_$b"
   [ -f "$dir/DONE" ] && return 0
-  rm -rf "$dir" && mkdir -p "$dir"
+  # Fandango wants an empty output directory, so the log sits beside it.
+  rm -rf "$dir" "$dir.log" && mkdir -p "$dir"
   seed=$((1000 + b))
   start=$(date +%s)
   PYTHONHASHSEED=$seed timeout "$TIMEOUT" "$FANDANGO" fuzz \
@@ -46,7 +47,7 @@ run_one() {
     --progress-bar off \
     --format pickle \
     --directory "$dir" \
-    > "$dir/logs" 2>&1
+    > "$dir.log" 2>&1
   status=$?
   count=$(find "$dir" -name '*.pickle' | wc -l | tr -d ' ')
   echo "$alg,$name,$maxnodes,$restart,$b,$status,$count,$(( $(date +%s) - start ))" >> "$OUT/runs.csv"
