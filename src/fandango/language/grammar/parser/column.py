@@ -1,4 +1,3 @@
-from collections import Counter
 from collections.abc import Iterator
 from typing import Optional
 
@@ -80,7 +79,3 @@ class Column:
 
     def __repr__(self) -> str:
         return f"Column({self.states})"
-
-
-def _item(state: ParseState) -> tuple:
-    return (state.nonterminal, state.position, state.symbols, state._dot)

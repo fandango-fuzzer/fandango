@@ -696,8 +696,14 @@ class TablaoAlgorithm(GeneticAlgorithm):
             random.seed(random_seed)
         self._population_size = max(1, population_size)
         # `tablao_options`: `PartitionSampler` keyword overrides (ablation arms only).
+        self._sampler_args = (grammar, constraints, start_symbol, dict(tablao_options or {}))
+        self.reset()
+
+    def reset(self) -> None:
+        """Start over: a fresh sampler with no classes visited and no outputs recorded."""
+        grammar, constraints, start_symbol, options = self._sampler_args
         self._sampler = PartitionSampler(
-            grammar, constraints, start_symbol=start_symbol, **(tablao_options or {})
+            grammar, constraints, start_symbol=start_symbol, **options
         )
 
     @property

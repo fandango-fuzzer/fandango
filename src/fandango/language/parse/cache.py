@@ -7,9 +7,7 @@ from xdg_base_dirs import xdg_cache_home
 
 
 def get_cache_dir() -> Path:
-    """Return the parser cache directory (`FANDANGO_CACHE_DIR` if set)"""
-    if os.environ.get("FANDANGO_CACHE_DIR"):
-        return Path(os.environ["FANDANGO_CACHE_DIR"])
+    """Return the parser cache directory"""
     cache_dir = xdg_cache_home() / "fandango"
     if platform.system() == "Darwin":
         cache_path = Path.home() / "Library" / "Caches"

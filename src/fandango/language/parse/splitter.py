@@ -62,8 +62,6 @@ class FandangoSplitter(FandangoParserVisitor):
         self.constraints: list[FandangoParser.ConstraintContext] = []
         self.grammar_settings: list[FandangoParser.Grammar_setting_contentContext] = []
         self.python_code: list[FandangoParser.PythonContext] = []
-        # Names of the files included while splitting, at any depth.
-        self.included: list[str] = []
 
     def visitFandango(self, ctx: FandangoParser.FandangoContext) -> None:
         self.productions = []
@@ -91,7 +89,6 @@ class FandangoSplitter(FandangoParserVisitor):
         )
         tree = parse_tree(filename, contents)
         inner.visit(tree)
-        self.included += [filename, *inner.included]
 
         self.productions = inner.productions + self.productions
         self.constraints = inner.constraints + self.constraints

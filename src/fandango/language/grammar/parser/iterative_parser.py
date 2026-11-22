@@ -21,9 +21,6 @@ from fandango.language.symbols.symbol import Symbol
 from fandango.language.tree import DerivationTree
 from fandango.language.tree_value import TreeValue, TreeValueType
 
-# Name prefixes of the nonterminals that begin a repetition (`place_repetition_shortcut`).
-_REPETITION_BEGINNERS = (f"<__{NodeType.PLUS}:", f"<__{NodeType.STAR}:")
-
 
 class IterativeParser:
     def __init__(

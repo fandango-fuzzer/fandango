@@ -71,10 +71,9 @@ class Parser:
         mode: ParsingMode = ParsingMode.COMPLETE,
         hookin_parent: Optional[DerivationTree] = None,
         include_controlflow: bool = False,
-        first_only: bool = False,
     ) -> Generator[DerivationTree, None, None]:
         """
-        Yield multiple parse alternatives, using a cache; with `first_only`, the first.
+        Yield multiple parse alternatives, using a cache.
         """
         starter_bit = -1
         if isinstance(word, DerivationTree):
@@ -156,13 +155,12 @@ class Parser:
         Return the first parse alternative,
         or `None` if no parse is possible
         """
-        tree_gen = self.parse_forest(
+        tree_gen = self.parse_multiple(
             word,
             start=start,
             mode=mode,
             hookin_parent=hookin_parent,
             include_controlflow=include_controlflow,
-            first_only=True,
         )
         return next(tree_gen, None)
 

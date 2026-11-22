@@ -1,11 +1,8 @@
 import ast
-import functools
 import hashlib
-import importlib.metadata
 import os
 import pickle
 import sys
-import tempfile
 import time
 import uuid
 import warnings
@@ -13,8 +10,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 import cachedir_tag
-from antlr4.Token import CommonToken, Token
-from antlr4.tree.Tree import ParseTree, TerminalNode
+from antlr4.tree.Tree import ParseTree
 
 import fandango
 from fandango.constraints import predicates
@@ -30,7 +26,7 @@ from fandango.language.parse.convert import (
 )
 from fandango.language.parse.splitter import FandangoSplitter
 from fandango.language.parser.FandangoParser import FandangoParser
-from fandango.logger import LOGGER
+from fandango.logger import LOGGER, print_exception
 
 
 class FandangoSpec:
@@ -148,59 +144,10 @@ class FandangoSpec:
         return s
 
 
-def _detach_token(token: Optional[Token]) -> None:
-    if token is None:
-        return
-    token.text = token.text  # read from the input stream while it is still attached
-    token.source = CommonToken.EMPTY_SOURCE
-
-
-def _detach(tree: ParseTree) -> None:
-    """Cut a parse tree loose from its parser, lexer and input stream so that it can be
-    pickled. Token texts are copied into the tokens first; the tree is otherwise unchanged."""
-    stack = [tree]
-    while stack:
-        node = stack.pop()
-        if isinstance(node, TerminalNode):
-            _detach_token(node.getSymbol())
-            continue
-        if hasattr(node, "parser"):  # a slot of the generated context classes
-            node.parser = None
-        _detach_token(node.start)
-        _detach_token(node.stop)
-        for value in getattr(node, "__dict__", {}).values():
-            if isinstance(value, Token):
-                _detach_token(value)
-        if node.children:
-            stack.extend(node.children)
-
-
-@functools.cache
-def _code_fingerprint() -> str:
-    """A hash of the code that produces a `CachedFandangoSpec`: the generated .fan parser, the
-    splitter and the Python code processor, and the ANTLR runtime the parse trees belong to."""
-    digest = hashlib.sha256()
-    parse_dir = Path(__file__).parent
-    sources = sorted((parse_dir.parent / "parser").glob("*.py")) + [
-        parse_dir / name
-        for name in ("convert.py", "parse_tree.py", "spec.py", "splitter.py")
-    ]
-    for source in sources:
-        digest.update(source.name.encode() + b"\0" + source.read_bytes())
-    try:
-        digest.update(importlib.metadata.version("antlr4-python3-runtime").encode())
-    except importlib.metadata.PackageNotFoundError:
-        pass
-    return digest.hexdigest()
-
-
 class CachedFandangoSpec:
     """
-    The part of parsing a specification that depends only on its text: the Python code, and
-    the parse trees of the productions, constraints and grammar settings. The ANTLR parse
-    takes nearly all of the time needed to load a specification, so this is what the cache
-    keeps. `to_spec()` runs the code and converts the trees anew on every load, from the
-    caller's settings, exactly as for a freshly parsed specification.
+    A FandangoSpec that is loaded from a cache.
+    It does not run the code again upon unpickling.
     """
 
     def __init__(
@@ -235,42 +182,17 @@ class CachedFandangoSpec:
         self.grammar_settings = splitter.grammar_settings
         self.productions = splitter.productions
         self.constraints = splitter.constraints
-        # Included files are read while splitting, and the cache key covers only this file's
-        # contents, so a specification with includes is not cached.
-        self.cacheable = not splitter.included
-        self._tree: Optional[ParseTree] = tree
-
-    def __getstate__(self) -> dict[str, Any]:
-        # The caller's symbol set and the root of the tree are not part of the cached state
-        # (the tree stays reachable from its contexts).
-        state = self.__dict__.copy()
-        del state["used_symbols"], state["_tree"]
-        return state
-
-    def __setstate__(self, state: dict[str, Any]) -> None:
-        self.__dict__.update(state)
-        self.used_symbols = set()
-        self._tree = None
 
     def to_spec(
         self,
         pyenv_globals: Optional[dict[str, Any]] = None,
         pyenv_locals: Optional[dict[str, Any]] = None,
-        *,
-        filename: Optional[str] = None,
-        lazy: Optional[bool] = None,
-        max_repetitions: Optional[int] = None,
-        used_symbols: Optional[set[str]] = None,
     ) -> FandangoSpec:
-        """Build the specification. The keyword arguments, if given, override the values
-        stored at parse time; a cached copy gets the current caller's values."""
         return FandangoSpec(
-            lazy=self.lazy if lazy is None else lazy,
-            filename=self.filename if filename is None else filename,
-            max_repetitions=(
-                self.max_repetitions if max_repetitions is None else max_repetitions
-            ),
-            used_symbols=self.used_symbols if used_symbols is None else used_symbols,
+            lazy=self.lazy,
+            filename=self.filename,
+            max_repetitions=self.max_repetitions,
+            used_symbols=self.used_symbols,
             pyenv_globals=pyenv_globals,
             pyenv_locals=pyenv_locals,
             code_text=self.code_text,
@@ -307,32 +229,21 @@ class CachedFandangoSpec:
                     assert isinstance(spec, CachedFandangoSpec)
                     return spec
             except Exception as exc:
-                LOGGER.warning(f"{filename}: ignoring cached spec {pickle_file}: {exc!r}")
+                print_exception(exc)
         return None
 
     def persist(self, fan_contents: str, filename: str) -> None:
-        if not self.cacheable or self._tree is None:
-            return
         pickle_file = self.get_pickle_file(fan_contents)
         LOGGER.info(f"{filename}: saving spec to cache {pickle_file}")
-        temporary = None
         try:
-            _detach(self._tree)
-            # Write to a temporary file and rename it, so that a process loading the same
-            # specification at the same time never reads a partial file.
-            descriptor, temporary = tempfile.mkstemp(
-                dir=pickle_file.parent, prefix=pickle_file.stem, suffix=".tmp"
-            )
-            with os.fdopen(descriptor, "wb") as fp:
-                pickle.dump(self, fp, protocol=pickle.HIGHEST_PROTOCOL)
-            os.replace(temporary, pickle_file)
-        except Exception as exc:
-            LOGGER.warning(f"{filename}: could not cache spec: {exc!r}")
-            if temporary is not None:
-                try:
-                    os.remove(temporary)
-                except OSError:
-                    pass
+            with open(pickle_file, "wb") as fp:
+                pickle.dump(self, fp)
+        except Exception as e:
+            print_exception(e)
+            try:
+                os.remove(pickle_file)  # might be inconsistent
+            except Exception:
+                pass
 
     @classmethod
     def get_pickle_file(cls, fan_contents: str) -> Path:
@@ -341,16 +252,7 @@ class CachedFandangoSpec:
             os.makedirs(cache_dir, mode=0o700, exist_ok=True)
             cachedir_tag.tag(cache_dir, application="Fandango")  # type: ignore[no-untyped-call] # cachedir_tag doesn't provide types
 
-        # Keep separate hashes for different Fandango and Python versions, and for different
-        # versions of the code that produces the cached object (several checkouts of the same
-        # Fandango version share the cache directory)
-        hash_contents = (
-            fan_contents
-            + fandango.version()
-            + "-"
-            + sys.version
-            + "-"
-            + _code_fingerprint()
-        )
+        # Keep separate hashes for different Fandango and Python versions
+        hash_contents = fan_contents + fandango.version() + "-" + sys.version
         hash = hashlib.sha256(hash_contents.encode()).hexdigest()
         return cache_dir / (hash + ".pickle")

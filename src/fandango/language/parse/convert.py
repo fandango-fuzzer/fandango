@@ -785,20 +785,6 @@ class SearchProcessor(FandangoParserVisitor):
         else:
             return self.visitLambdef(ctx.lambdef())
 
-    def visitExpr(self, ctx: FandangoParser.ExprContext):
-        # A conditional operand of a constraint comparison (`<a> == x if <b> else y`):
-        # the default child aggregation would drop the `if`/`else` keywords.
-        if ctx.IF():
-            then_ast, then_searches, then_map = self.visitInversion(ctx.inversion(0))
-            test_ast, test_searches, test_map = self.visitInversion(ctx.inversion(1))
-            else_ast, else_searches, else_map = self.visitInversion(ctx.inversion(2))
-            return (
-                ast.IfExp(test=test_ast, body=then_ast, orelse=else_ast),
-                then_searches + test_searches + else_searches,
-                {**then_map, **test_map, **else_map},
-            )
-        return self.visitChildren(ctx)
-
     def visitDisjunction(self, ctx: FandangoParser.DisjunctionContext):
         if ctx.OR():
             trees, searches, search_map = self.visitChildren(ctx)
