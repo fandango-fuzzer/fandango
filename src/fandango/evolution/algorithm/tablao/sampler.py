@@ -719,6 +719,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
         }
         self._free_cache: dict[int, bool] = {}
         _shrink_caches(constraints)
+        _quiet_evaluation_errors()
         self.rejected = 0
         self.reset()
 
@@ -853,6 +854,35 @@ def _shrink_caches(constraints) -> None:
             if isinstance(getattr(item, "cache", None), LRUCache):
                 item.cache = LRUCache(maxsize=_CACHE_ENTRIES)
             pending.extend(vars(item).values())
+
+
+def _quiet_evaluation_errors() -> None:
+    """Report each distinct constraint evaluation error once.
+
+    Tablao evaluates constraints on trees whose fields are still being set, where a
+    specification's helper fails routinely (an index past a chunk not yet drawn). Fandango
+    prints every failure with its notes, which took most of the sampling time on PNG.
+    """
+    from fandango import logger
+    from fandango.constraints import comparison, expression, soft
+
+    original = logger.print_exception
+    if getattr(original, "tablao_quiet", False):
+        return
+    reported: set = set()
+
+    def once(error: Exception, exception_note=None) -> None:
+        key = (type(error).__name__, str(error), exception_note)
+        if key in reported:
+            if logger.raise_on_logged_exceptions():
+                raise error
+            return
+        reported.add(key)
+        original(error, exception_note)
+
+    once.tablao_quiet = True  # type: ignore[attr-defined]
+    for module in (comparison, expression, soft):
+        module.print_exception = once
 
 
 def _subtrees(tree: DerivationTree) -> Iterator[DerivationTree]:
