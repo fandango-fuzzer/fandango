@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import math
 import random
+import time
 
 from fandango.constraints.comparison import ComparisonConstraint
 from fandango.constraints.constraint import Constraint
@@ -70,6 +71,9 @@ from fandango.language.tree import DerivationTree, nodes_created
 DEFAULT_MAX_STEPS = 2000
 DEFAULT_RESTART_AFTER = 200
 DEFAULT_MAX_NODES = 400_000
+# A wall-clock limit (time.monotonic()) for every search, or None; set by the caller.
+DEADLINE: list[float | None] = [None]
+
 # Node budget of a regrown subtree (Fandango's default for `Grammar.fuzz`).
 _REGROW_NODES = 50
 # The fields whose constraints the search keeps intact while it changes the residual fields.
@@ -305,7 +309,8 @@ class LocalSearchSolver(ResidualSolver):
             return True
         budget = nodes_created() + self._max_nodes
         stale = 0
-        while self._steps < self._max_steps and nodes_created() <= budget:
+        while (self._steps < self._max_steps and nodes_created() <= budget
+               and (DEADLINE[0] is None or time.monotonic() < DEADLINE[0])):
             if current is None or stale >= self._restart_after:
                 self._restart(ctx)
                 tree = ctx.tree

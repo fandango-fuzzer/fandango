@@ -708,6 +708,10 @@ class TablaoAlgorithm(GeneticAlgorithm):
         self._hard = [c for c in constraints if isinstance(c, Constraint)]
         options = dict(tablao_options or {})
         self._variants_per_output = options.pop("variants", _VARIANTS)
+        # With `portfolio` Fandango's own algorithm takes turns with the partition sampler.
+        self._portfolio = options.pop("portfolio", True)
+        self._ga_args = dict(population_size=population_size, start_symbol=start_symbol,
+                             **{k: v for k, v in _ignored.items() if k in _GA_KEYS})
         self._sampler_args = (grammar, constraints, start_symbol, options)
         from fandango.evolution.algorithm.tablao.producer import repetition_bounds
 
@@ -721,6 +725,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
         _shrink_caches(constraints)
         _quiet_evaluation_errors()
         self.rejected = 0
+        self.yields: dict[int, int] = {}
         self.reset()
 
     def reset(self) -> None:
@@ -736,31 +741,106 @@ class TablaoAlgorithm(GeneticAlgorithm):
         return self._sampler
 
     def generate(self, max_generations=None, mode=None):
-        """Yield novel outputs class by class (see class docstring).
+        """Yield novel outputs (see class docstring).
 
         Only outputs that meet every hard constraint, computed repetition counts included,
         are yielded, as Fandango's own algorithm yields only solutions; a class's best
         candidate can miss one when its search fails. `rejected` counts those passed over.
+
+        With `portfolio`, Fandango's genetic algorithm runs as a second source. Each source
+        gets a share of the time in proportion to the new grammar features (k-paths) its
+        outputs add per second, and never less than `_MIN_SHARE`: the partition sampler
+        reaches classes the genetic algorithm misses, and the genetic algorithm is faster
+        where the constraints are local. Every output, from either source, gets variants.
         """
         draws = None if max_generations is None else max_generations * self._population_size
-        while draws is None or draws > 0:
+        sources = [self._partition_outputs()]
+        if self._portfolio:
+            sources.append(self._genetic_outputs())
+        spent = [0.0] * len(sources)
+        gain = [0.0] * len(sources)
+        seen: set[str] = set()
+        while sources and (draws is None or draws > 0):
+            rates = [(g + 1.0) / (t + 1.0) for g, t in zip(gain, spent)]
+            shares = [max(_MIN_SHARE, r / sum(rates)) for r in rates]
+            pick = min(range(len(sources)), key=lambda i: spent[i] / shares[i])
             started = time.monotonic()
-            tree = self._sampler.step()
+            try:
+                tree = next(sources[pick])
+            except StopIteration:
+                del sources[pick], spent[pick], gain[pick]
+                continue
+            spent[pick] += time.monotonic() - started
             if draws is not None:
                 draws -= 1
-            if not all(_meets(c, tree) for c in self._hard):
-                self.rejected += 1
+            if tree is None:
                 continue
+            outputs = [tree]
             yield tree
             # Copies may take as long as the output did, so they never more than halve the
             # rate of new outputs, and fill the run where checking is cheap.
             budget = time.monotonic() - started
-            for variant in self._variants(tree, time.monotonic() + budget):
+            copying = time.monotonic()
+            for variant in self._variants(tree, copying + budget):
                 if draws is not None:
                     if draws <= 0:
                         return
                     draws -= 1
+                outputs.append(variant)
                 yield variant
+            spent[pick] += time.monotonic() - copying
+            self.yields[pick] = self.yields.get(pick, 0) + len(outputs)
+            if _TRACE:
+                import sys
+                print(f"tablao-portfolio yields={self.yields} spent={[round(t) for t in spent]}"
+                      f" gain={gain}", file=sys.stderr)
+            for output in outputs:
+                features = tree_features(output)
+                gain[pick] += len(features - seen)
+                seen |= features
+
+    def _partition_outputs(self) -> Iterator[DerivationTree | None]:
+        """The partition sampler's outputs that meet every hard constraint (None otherwise)."""
+        from fandango.evolution.algorithm.tablao.resolvers import local
+
+        cap = _STEP_CAP
+        while True:
+            started = time.monotonic()
+            if self._portfolio:
+                local.DEADLINE[0] = started + cap
+            try:
+                tree = self._sampler.step()
+            finally:
+                local.DEADLINE[0] = None
+            if not all(_meets(c, tree) for c in self._hard):
+                self.rejected += 1
+                # A search the cap cut short gets twice the time next turn.
+                if time.monotonic() - started >= cap:
+                    cap = min(2 * cap, _STEP_CAP_MAX)
+                yield None
+                continue
+            cap = max(_STEP_CAP, min(cap, 4 * (time.monotonic() - started)))
+            yield tree
+
+    def _genetic_outputs(self) -> Iterator[DerivationTree | None]:
+        """Fandango's genetic algorithm's novel solutions, gated like the sampler's."""
+        from fandango.evolution.algorithm.simple import SimpleGeneticAlgorithm
+
+        grammar, constraints = self._sampler_args[:2]
+        try:
+            genetic = SimpleGeneticAlgorithm(grammar, constraints, **self._ga_args)
+            emitted = self._sampler._emitted
+            for tree in genetic.generate():
+                key = str(tree)
+                if key in emitted or not all(_meets(c, tree) for c in self._gate):
+                    yield None
+                    continue
+                emitted.add(key)
+                yield tree
+        except Exception as error:  # the sampler goes on alone
+            from fandango.logger import LOGGER
+
+            LOGGER.warning(f"Tablao: genetic source stopped: {error!r}")
 
     def _variants(self, tree: DerivationTree, deadline: float) -> Iterator[DerivationTree]:
         """Copies of a valid output with a few free fields drawn anew.
@@ -820,6 +900,19 @@ class TablaoAlgorithm(GeneticAlgorithm):
         self._free_cache[id(node)] = free
         return free
 
+
+_TRACE = bool(__import__("os").environ.get("TABLAO_TRACE"))
+# In a portfolio, a sampler step's searches stop after this many seconds at first; the cap
+# doubles after each step it cut short (up to the maximum), so a hard class still gets solved,
+# while the genetic algorithm takes its turns in between.
+_STEP_CAP = 10.0
+_STEP_CAP_MAX = 600.0
+# Least share of the time each source of a portfolio gets.
+_MIN_SHARE = 0.2
+# Settings passed on to Fandango's genetic algorithm in a portfolio.
+_GA_KEYS = {"max_nodes", "max_repetitions", "max_repetition_rate", "max_nodes_rate",
+            "elitism_rate", "crossover_rate", "mutation_rate", "tournament_size",
+            "destruction_rate", "diversity_k", "diversity_weight", "best_effort"}
 
 # Copies drawn from each valid output, and failed copies in a row before moving on.
 _VARIANTS = 9
