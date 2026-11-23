@@ -133,6 +133,10 @@ _PROBE_SEARCH_STEPS = 32
 _UNPROVEN_DRAWS = 2
 # Sample values per alternative parsed under the other alternatives (disjointness check).
 _PARSE_SAMPLES = 4
+# Parsing a long value recompiles every computed-count repetition it meets, which costs seconds
+# per value on PNG-sized specs. The check reads short values only and stops after a budget.
+_PARSE_MAX_LEN = 256
+_PARSE_BUDGET = 20.0
 # The product of alternatives bounds a split's class count before folding prunes the infeasible
 # ones. A split whose bound is within this factor of the budget is tried, and its exact count
 # after pruning decides; TGA's pixel depth doubles a 16-class partition to 32 only once its
@@ -2006,17 +2010,22 @@ def _ambiguous(grammars: list[Grammar], symbol: NonTerminal) -> bool:
     re-parsing whole inputs (Fandango cannot re-parse every format, e.g. PNG's generator-linked
     IDAT).
     """
+    deadline = time.monotonic() + _PARSE_BUDGET
     for position, grammar in enumerate(grammars):
         values = []
         for _ in range(_PARSE_SAMPLES):
             try:
-                values.append(_serialize(grammar.fuzz(symbol)))
+                value = _serialize(grammar.fuzz(symbol))
             except Exception:
                 continue
+            if len(value) <= _PARSE_MAX_LEN:
+                values.append(value)
         for other, other_grammar in enumerate(grammars):
             if other == position:
                 continue
             for value in values:
+                if time.monotonic() > deadline:
+                    return False
                 try:
                     if other_grammar.parse(value, start=symbol) is not None:
                         return True

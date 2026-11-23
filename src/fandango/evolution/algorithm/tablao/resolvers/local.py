@@ -420,9 +420,21 @@ class LocalSearchSolver(ResidualSolver):
         Moves change the tree in place below these nodes, so the nodes stay valid until a
         restart or a move on a node that contains a residual field.
         """
-        self._roots = {
-            field: tree.find_all_nodes(NonTerminal(field)) for field in self._fields
-        }
+        # One walk over the tree buckets every symbol the search needs.
+        wanted = {NonTerminal(field) for field in self._fields} | set(self._named)
+        found: dict = {symbol: [] for symbol in wanted}
+        stack = [tree]
+        while stack:
+            node = stack.pop()
+            if not node.symbol.is_non_terminal:
+                continue
+            bucket = found.get(node.symbol)
+            if bucket is not None and not node.read_only:
+                bucket.append(node)
+            if node._sources:
+                stack.extend(reversed(node._sources))
+            stack.extend(reversed(node._children))
+        self._roots = {field: found[NonTerminal(field)] for field in self._fields}
         inside = {id(node) for nodes in self._roots.values() for node in nodes}
 
         def within(node: DerivationTree) -> bool:
@@ -435,7 +447,7 @@ class LocalSearchSolver(ResidualSolver):
 
         self._scope: dict[NonTerminal, DerivationTree] = {}
         for symbol in self._named:
-            nodes = tree.find_all_nodes(symbol)
+            nodes = found[symbol]
             if len(nodes) == 1 and not within(nodes[0]):
                 self._scope[symbol] = nodes[0]
 
