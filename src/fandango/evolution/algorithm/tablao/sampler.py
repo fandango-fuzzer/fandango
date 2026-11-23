@@ -23,6 +23,8 @@ Key entry points:
 from __future__ import annotations
 
 import random
+import re
+import time
 from collections.abc import Iterator
 
 from fandango.constraints.constraint import Constraint
@@ -704,6 +706,18 @@ class TablaoAlgorithm(GeneticAlgorithm):
         # `tablao_options`: `PartitionSampler` keyword overrides (ablation arms only).
         self._sampler_args = (grammar, constraints, start_symbol, dict(tablao_options or {}))
         self._hard = [c for c in constraints if isinstance(c, Constraint)]
+        options = dict(tablao_options or {})
+        self._variants_per_output = options.pop("variants", _VARIANTS)
+        self._sampler_args = (grammar, constraints, start_symbol, options)
+        from fandango.evolution.algorithm.tablao.producer import repetition_bounds
+
+        counts = repetition_bounds(grammar)
+        self._gate = self._hard + [c for c in counts if c not in self._hard]
+        # Symbols a constraint or a computed count names; a free field contains none.
+        self._named = {
+            match for c in self._gate for match in re.findall(r"<[^<>\s]+>", c.format_as_spec())
+        }
+        self._free_cache: dict[int, bool] = {}
         self.rejected = 0
         self.reset()
 
@@ -728,13 +742,107 @@ class TablaoAlgorithm(GeneticAlgorithm):
         """
         draws = None if max_generations is None else max_generations * self._population_size
         while draws is None or draws > 0:
+            started = time.monotonic()
             tree = self._sampler.step()
             if draws is not None:
                 draws -= 1
-            if all(_meets(c, tree) for c in self._hard):
-                yield tree
-            else:
+            if not all(_meets(c, tree) for c in self._hard):
                 self.rejected += 1
+                continue
+            yield tree
+            # Copies may take as long as the output did, so they never more than halve the
+            # rate of new outputs, and fill the run where checking is cheap.
+            budget = time.monotonic() - started
+            for variant in self._variants(tree, time.monotonic() + budget):
+                if draws is not None:
+                    if draws <= 0:
+                        return
+                    draws -= 1
+                yield variant
+
+    def _variants(self, tree: DerivationTree, deadline: float) -> Iterator[DerivationTree]:
+        """Copies of a valid output with a few free fields drawn anew.
+
+        A field is free when no constraint and no computed count names a symbol in its
+        subtree and it is not produced by a generator. The expensive residual search ran
+        once for `tree`; each copy costs one draw and one check of every constraint, and is
+        kept only if it meets them all (a helper function can still read a free field).
+        After `_VARIANT_MISSES` failed or repeated copies in a row, or at `deadline`, the output
+        is left.
+        """
+        if self._variants_per_output <= 0:
+            return
+        self._free_cache = {}  # ids are reused across trees
+        free = [node for node in _subtrees(tree) if self._free(node)]
+        if not free:
+            return
+        grammar = self._sampler_args[0]
+        emitted = self._sampler._emitted
+        misses = 0
+        made = 0
+        while (made < self._variants_per_output and misses < _VARIANT_MISSES
+               and time.monotonic() < deadline):
+            picks = random.sample(free, min(len(free), random.randint(1, 3)))
+            picks = [n for n in picks if not any(o is not n and _below(n, o) for o in picks)]
+            try:
+                replacements = [
+                    (node, grammar.fuzz(node.symbol, max_nodes=max(50, 2 * _count(node))))
+                    for node in picks
+                ]
+                variant = tree.replace_multiple(grammar, replacements)
+            except Exception:
+                misses += 1
+                continue
+            key = str(variant)
+            if key in emitted or not all(_meets(c, variant) for c in self._gate):
+                misses += 1
+                continue
+            emitted.add(key)
+            misses = 0
+            made += 1
+            yield variant
+
+    def _free(self, node: DerivationTree) -> bool:
+        if node.parent is None or not node.symbol.is_non_terminal:
+            return False
+        known = self._free_cache.get(id(node))
+        if known is not None:
+            return known
+        free = True
+        for inner in _subtrees(node):
+            if not inner.symbol.is_non_terminal:
+                continue
+            if inner.read_only or inner.sources or inner.symbol.name() in self._named:
+                free = False
+                break
+        self._free_cache[id(node)] = free
+        return free
+
+
+# Copies drawn from each valid output, and failed copies in a row before moving on.
+_VARIANTS = 9
+_VARIANT_MISSES = 5
+
+
+def _subtrees(tree: DerivationTree) -> Iterator[DerivationTree]:
+    stack = [tree]
+    while stack:
+        node = stack.pop()
+        yield node
+        stack.extend(node.children)
+
+
+def _count(tree: DerivationTree) -> int:
+    return sum(1 for _ in _subtrees(tree))
+
+
+def _below(node: DerivationTree, other: DerivationTree) -> bool:
+    parent = node.parent
+    while parent is not None:
+        if parent is other:
+            return True
+        parent = parent.parent
+    return False
 
 
 def _meets(constraint: Constraint, tree: DerivationTree) -> bool:
