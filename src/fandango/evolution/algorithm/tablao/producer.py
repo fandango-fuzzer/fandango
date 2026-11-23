@@ -378,6 +378,10 @@ class Producer:
                     replacements = fitness.suggestion.get_replacements(ctx.tree, self._grammar)
                 except Exception:
                     continue
+                # A count read from a random field can ask for millions of elements; on PDF
+                # one such repair took the process from 5 to 9 GB. The draw then fails.
+                if replacements and sum(r.size() for _t, r in replacements) > _MAX_REPAIR_NODES:
+                    continue
                 if replacements:
                     for _target, replacement in replacements:
                         self._writable(replacement)
@@ -465,6 +469,9 @@ def _holds(constraint: Constraint, tree: DerivationTree) -> bool:
         return bool(constraint.check(tree))
     except Exception:
         return False
+
+
+_MAX_REPAIR_NODES = 50_000
 
 
 def repetition_bounds(grammar: Grammar) -> tuple[Constraint, ...]:

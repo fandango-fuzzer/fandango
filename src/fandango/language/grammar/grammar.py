@@ -44,7 +44,19 @@ class Grammar(NodeVisitor[list[Node], list[Node]]):
         self.fuzzing_mode = fuzzing_mode
         self._local_variables = local_variables or {}
         self._global_variables = global_variables or {}
-        self._parser = Parser(self.rules)
+        self._parser_instance: Optional[Parser] = None
+
+    @property
+    def _parser(self) -> Parser:
+        # Built on first use: compiling the parser of a large grammar takes about a second
+        # and hundreds of megabytes, and most derived grammars are only fuzzed.
+        if self._parser_instance is None:
+            self._parser_instance = Parser(self.rules)
+        return self._parser_instance
+
+    @_parser.setter
+    def _parser(self, parser: Optional[Parser]) -> None:
+        self._parser_instance = parser
 
     @property
     def grammar_settings(self) -> Sequence[HasSettings]:
@@ -291,7 +303,7 @@ class Grammar(NodeVisitor[list[Node], list[Node]]):
             if symbol not in generators and symbol in self.generators:
                 del self.generators[symbol]
 
-        self._parser = Parser(self.rules)
+        self._parser = None  # rebuilt on next use
         self._local_variables.update(local_variables)
         self._global_variables.update(global_variables)
         if prime:
@@ -620,7 +632,7 @@ class Grammar(NodeVisitor[list[Node], list[Node]]):
         return self.generators.get(symbol, None)
 
     def update_parser(self) -> None:
-        self._parser = Parser(self.rules)
+        self._parser = None  # rebuilt on next use
 
     def prime(self) -> None:
         LOGGER.debug("Priming grammar")

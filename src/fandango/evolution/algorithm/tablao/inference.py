@@ -2001,6 +2001,26 @@ def _serialize(tree: DerivationTree) -> str | bytes:
     return tree.to_bytes() if tree.contains_bytes() else str(tree)
 
 
+def _reaches_computed_count(grammar: Grammar, symbol: NonTerminal) -> bool:
+    """Whether a derivation of `symbol` can contain a repetition with a computed count."""
+    seen: set[NonTerminal] = set()
+    pending = [symbol]
+    while pending:
+        current = pending.pop()
+        if current in seen or current not in grammar.rules:
+            continue
+        seen.add(current)
+        nodes: list[Node] = [grammar.rules[current]]
+        while nodes:
+            node = nodes.pop()
+            if isinstance(node, Repetition) and node.bounds_constraint is not None:
+                return True
+            if isinstance(node, NonTerminalNode):
+                pending.append(node.symbol)
+            nodes.extend(node.children())
+    return False
+
+
 def _ambiguous(grammars: list[Grammar], symbol: NonTerminal) -> bool:
     """Whether a value `symbol` derives under one alternative also derives under another.
 
@@ -2010,6 +2030,11 @@ def _ambiguous(grammars: list[Grammar], symbol: NonTerminal) -> bool:
     re-parsing whole inputs (Fandango cannot re-parse every format, e.g. PNG's generator-linked
     IDAT).
     """
+    # Parsing a repetition whose count is computed from other fields enumerates every
+    # count it can take, which reached 11 GB on PNG for a single short value. Without a
+    # parse, the alternatives count as distinct.
+    if any(_reaches_computed_count(grammar, symbol) for grammar in grammars):
+        return False
     deadline = time.monotonic() + _PARSE_BUDGET
     for position, grammar in enumerate(grammars):
         values = []

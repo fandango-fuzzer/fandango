@@ -718,6 +718,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
             match for c in self._gate for match in re.findall(r"<[^<>\s]+>", c.format_as_spec())
         }
         self._free_cache: dict[int, bool] = {}
+        _shrink_caches(constraints)
         self.rejected = 0
         self.reset()
 
@@ -822,6 +823,36 @@ class TablaoAlgorithm(GeneticAlgorithm):
 # Copies drawn from each valid output, and failed copies in a row before moving on.
 _VARIANTS = 9
 _VARIANT_MISSES = 5
+
+
+# Fitness cache entries per constraint. Fandango keeps 10,000, and each entry holds the
+# failing subtrees of a candidate, which keep the whole candidate alive: on PDF the caches of
+# its nested constraints grew past 7 GB. Tablao's search revisits few trees, so a small cache
+# loses little.
+_CACHE_ENTRIES = 64
+
+
+def _shrink_caches(constraints) -> None:
+    """Replace the fitness cache of every constraint, nested ones included."""
+    from cachetools import LRUCache
+
+    from fandango.constraints.base import GeneticBase
+
+    seen: set[int] = set()
+    pending = list(constraints)
+    while pending:
+        item = pending.pop()
+        if id(item) in seen:
+            continue
+        seen.add(id(item))
+        if isinstance(item, (list, tuple, set)):
+            pending.extend(item)
+        elif isinstance(item, dict):
+            pending.extend(item.values())
+        elif isinstance(item, GeneticBase):
+            if isinstance(getattr(item, "cache", None), LRUCache):
+                item.cache = LRUCache(maxsize=_CACHE_ENTRIES)
+            pending.extend(vars(item).values())
 
 
 def _subtrees(tree: DerivationTree) -> Iterator[DerivationTree]:
