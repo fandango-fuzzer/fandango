@@ -123,11 +123,14 @@ _FAILED_DRAWS = 4
 # run-length classes, whose line widths only a helper function states, otherwise spent minutes
 # in 32 searches that all failed.
 _RESIDUAL_TRIALS = 8
-# Local-search steps of a trial draw. A probe only shows a class feasible; a class whose
+# Search steps (local search or re-fuzzing) of a trial draw. A probe only shows a class feasible; a class whose
 # draws are built but miss stays as unproven and the sampler retires it if it never yields a
 # valid input. A full search per probe (2,000 steps over every quantified constraint) made
 # inference take over 20 minutes on large binary formats (JPEG, PDF).
-_PROBE_SEARCH_STEPS = 200
+_PROBE_SEARCH_STEPS = 32
+# A class with residual fields stops its trials after this many draws that were built but
+# miss its mode: it then stays as unproven, as it would after all of them.
+_UNPROVEN_DRAWS = 2
 # Sample values per alternative parsed under the other alternatives (disjointness check).
 _PARSE_SAMPLES = 4
 # The product of alternatives bounds a split's class count before folding prunes the infeasible
@@ -2945,6 +2948,8 @@ def infer_partition(
                     valid.append(tree)
                     if len(valid) >= keep:
                         break
+                elif plan.residual_fields and not valid and drawn - failed >= _UNPROVEN_DRAWS:
+                    break
                 elif class_mixtures and getattr(tree, "unsolved", False):
                     # The producer mixes a family's members itself (`Producer._mix`), so a
                     # mixed class whose first draws all miss the mix cannot hold one.

@@ -172,7 +172,8 @@ class Producer:
                 )
             else:
                 self._residual_solver = ResidualSolver(
-                    grammar, plan.residual_fields, tuple(residual_constraints)
+                    grammar, plan.residual_fields, tuple(residual_constraints),
+                    **({} if search_steps is None else {"max_steps": search_steps}),
                 )
         else:
             self._residual_solver = None
