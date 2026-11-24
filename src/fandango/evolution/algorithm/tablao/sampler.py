@@ -810,7 +810,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
             if _TRACE:
                 import sys
                 print(f"tablao-portfolio yields={self.yields} spent={[round(t) for t in spent]}"
-                      f" gain={gain} rejected={self.rejected}", file=sys.stderr)
+                      f" gain={gain} rejected={self.rejected} mb={_footprint_mb()}", file=sys.stderr)
             found = 0
             for output in outputs:
                 features = _edges(output)
@@ -824,6 +824,18 @@ class TablaoAlgorithm(GeneticAlgorithm):
             recent_spent[:] = [t * decay for t in recent_spent]
             recent_gain[pick] += found
             recent_spent[pick] += taken
+            # Fandango's algorithm can grow without bound on a large specification (computed
+            # counts it draws at random); past the memory budget the sampler goes on alone.
+            if len(sources) > 1 and _footprint_mb() > _MEMORY_MB:
+                from fandango.logger import LOGGER
+
+                LOGGER.warning("Tablao: memory budget reached, genetic source stopped")
+                sources[1].close()
+                del sources[1:], spent[1:], gain[1:], limits[1:]
+                del recent_gain[1:], recent_spent[1:]
+                import gc
+
+                gc.collect()
 
     def _partition_outputs(self) -> Iterator[DerivationTree | None]:
         """The partition sampler's outputs that meet every hard constraint (None otherwise)."""
@@ -966,6 +978,35 @@ def _edges(tree: DerivationTree) -> set[tuple[str, str]]:
                 edges.add((parent, child.symbol.name()))
                 pending.append(child)
     return edges
+
+
+# Memory (MB) past which a portfolio drops Fandango's algorithm.
+_MEMORY_MB = int(os.environ.get("TABLAO_MEMORY_MB", 6000))
+
+
+def _footprint_mb() -> int:
+    """This process's memory footprint in MB: on macOS the kernel's own measure, compressed
+    pages included (resident size leaves them out), else the resident size."""
+    import sys
+
+    try:
+        if sys.platform == "darwin":
+            import ctypes
+            import ctypes.util
+
+            lib = _footprint_mb.__dict__.get("lib")
+            if lib is None:
+                lib = ctypes.CDLL(ctypes.util.find_library("System"))
+                lib.mach_task_self.restype = ctypes.c_uint
+                _footprint_mb.lib = lib  # type: ignore[attr-defined]
+            info = (ctypes.c_uint64 * 64)()
+            count = ctypes.c_uint(128)
+            if lib.task_info(lib.mach_task_self(), 22, info, ctypes.byref(count)) == 0:
+                return int(info[18] >> 20)  # task_vm_info.phys_footprint
+        with open("/proc/self/statm") as statm:
+            return int(statm.read().split()[1]) * os.sysconf("SC_PAGE_SIZE") >> 20
+    except Exception:
+        return 0
 
 
 # Least share of the time each source of a portfolio gets.
