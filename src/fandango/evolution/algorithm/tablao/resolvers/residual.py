@@ -132,7 +132,11 @@ class ResidualSolver:
 
     def _suggestion_repair(self, ctx: GenerationContext) -> None:
         """Apply each constraint's own suggestion (constructive, fixes `==` shapes)."""
+        from fandango.evolution.algorithm.tablao.resolvers.local import _expired
+
         for _ in range(self._suggestion_rounds):
+            if _expired():
+                break
             if self._satisfied(ctx.tree):
                 return
             progressed = False

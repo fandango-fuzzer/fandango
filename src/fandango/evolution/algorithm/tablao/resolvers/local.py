@@ -74,6 +74,11 @@ DEFAULT_MAX_NODES = 400_000
 # A wall-clock limit (time.monotonic()) for every search, or None; set by the caller.
 DEADLINE: list[float | None] = [None]
 
+def _expired() -> bool:
+    """Whether the caller's wall-clock limit (`DEADLINE`) has passed."""
+    return DEADLINE[0] is not None and time.monotonic() >= DEADLINE[0]
+
+
 # Node budget of a regrown subtree (Fandango's default for `Grammar.fuzz`).
 _REGROW_NODES = 50
 # The fields whose constraints the search keeps intact while it changes the residual fields.
@@ -282,6 +287,8 @@ class LocalSearchSolver(ResidualSolver):
         """
         if not self._constraints:
             return True
+        if _expired():
+            return False
         self._enter_domains(ctx)
         if self._satisfied(ctx.tree):
             return True

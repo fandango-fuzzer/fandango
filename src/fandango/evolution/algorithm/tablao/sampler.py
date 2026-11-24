@@ -453,6 +453,10 @@ class PartitionSampler:
         )
         self.inference.lifted_symbols = lifted
         self.inference.count_groups = sorted(grouped)
+        # What `grow` needs to add classes during the run.
+        self._grow_base = (grammar, start_symbol, use_local_search, use_count_weights,
+                           classes[0].plan if classes else None)
+        self._grown: set[frozenset] = set()
         # With `use_repetitions` each class draws from a copy of its grammar whose repetition
         # counts are drawn first, outside what its residual constraints read; classes with the
         # same grammar and scope share the copy.
@@ -509,6 +513,109 @@ class PartitionSampler:
         self._run_memory = use_run_memory
         self._seen: set[str] = set()
         self._emitted: set[str] = set()
+
+    def grow(self, edges: set[tuple[str, str]]) -> bool:
+        """Add a class for grammar edges an output reached first (growing classes).
+
+        For each new edge from a nonterminal to one of its alternatives' direct nonterminals,
+        where exactly one alternative holds that nonterminal, the class's grammar fixes that
+        alternative. The class then takes turns like an inferred one: the sampler's solver
+        fills the region another source (Fandango's algorithm) only touched once. Returns
+        whether a class was added; at most `_MAX_GROWN` are.
+        """
+        grammar, start_symbol, local_search, count_weights, plan = self._grow_base
+        if plan is None or len(self._grown) >= _MAX_GROWN:
+            return False
+        choices = []
+        for parent, child in sorted(edges):
+            symbol = NonTerminal(parent)
+            rule = grammar.rules.get(symbol)
+            alternatives = getattr(rule, "alternatives", None)
+            if not alternatives or len(alternatives) < 2:
+                continue
+            holding = [index for index, alternative in enumerate(alternatives)
+                       if child in _direct_nonterminals(alternative)]
+            if len(holding) == 1:
+                choices.append((symbol, holding[0]))
+        key = frozenset((symbol.name(), index) for symbol, index in choices)
+        if not choices or key in self._grown:
+            return False
+        self._grown.add(key)
+        from fandango.evolution.algorithm.tablao.inference import specialize
+
+        grown = grammar
+        try:
+            for symbol, index in choices[:_GROWN_CHOICES]:
+                grown = specialize(grown, symbol, index)
+            class_ = _Class(grown, plan, start_symbol, local_search=local_search,
+                            count_weights=count_weights)
+        except Exception:
+            return False
+        self._classes.append(class_)
+        self._turn[id(class_)] = len(self._turn)
+        self.labels.append("grown:" + ",".join(f"{n}={i}" for n, i in sorted(key)))
+        return True
+
+    def grow_toward(self, seen: set[tuple[str, str]], count: int = 4) -> int:
+        """Add classes aimed at grammar edges no output has used yet (directed growth).
+
+        For an unused edge from A to B, the class's grammar takes, at every choice on a
+        shortest path from the start symbol to A, the alternative that leads on, and at A an
+        alternative holding B. Returns the number of classes added.
+        """
+        grammar, start_symbol, local_search, count_weights, plan = self._grow_base
+        if plan is None:
+            return 0
+        if not hasattr(self, "_graph"):
+            self._graph = _choice_graph(grammar)
+        graph = self._graph
+        # Shortest choice paths from the start symbol: node -> (parent, choice taken there).
+        paths: dict[str, tuple[str | None, int | None]] = {start_symbol: (None, None)}
+        frontier = [start_symbol]
+        while frontier:
+            following = []
+            for name in frontier:
+                for index, targets in graph.get(name, ()):
+                    for target in targets:
+                        if target not in paths:
+                            paths[target] = (name, index)
+                            following.append(target)
+            frontier = following
+        added = 0
+        candidates = [(a, i, b) for a in graph for i, targets in graph[a] for b in targets
+                      if (a, b) not in seen and a in paths]
+        random.shuffle(candidates)
+        from fandango.evolution.algorithm.tablao.inference import specialize
+
+        for a, index, b in candidates:
+            if added >= count or len(self._grown) >= _MAX_GROWN:
+                break
+            choices = {a: index}
+            node = a
+            while paths[node][0] is not None:
+                parent, via = paths[node]
+                if via is not None and parent not in choices:
+                    choices[parent] = via
+                node = parent
+            # Only choices among several alternatives fix anything.
+            fixed = [(n, i) for n, i in choices.items() if i is not None and i >= 0]
+            key = frozenset(fixed)
+            if not fixed or key in self._grown:
+                continue
+            self._grown.add(key)
+            grown = grammar
+            try:
+                for name, i in fixed:
+                    grown = specialize(grown, NonTerminal(name), i)
+                class_ = _Class(grown, plan, start_symbol, local_search=local_search,
+                                count_weights=count_weights)
+            except Exception:
+                continue
+            self._classes.append(class_)
+            self._turn[id(class_)] = len(self._turn)
+            self.labels.append(f"toward:{a}->{b}")
+            added += 1
+        return added
 
     @property
     def num_classes(self) -> int:
@@ -631,9 +738,11 @@ class PartitionSampler:
                 return self._art_candidates
             return self._max_candidates
 
-        while draws < limit() or (
+        from fandango.evolution.algorithm.tablao.resolvers import local as _local
+
+        while (draws == 0 or not _local._expired()) and (draws < limit() or (
             best is None and draws < self._max_candidates + _EXCLUDED_RETRIES
-        ) or (best is not None and not solved_drawn and draws < limit() + _UNSOLVED_RETRIES):
+        ) or (best is not None and not solved_drawn and draws < limit() + _UNSOLVED_RETRIES)):
             draws += 1
             built = nodes_created()
             tree = class_.producer.produce_one()
@@ -714,6 +823,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
         self._variants_per_output = options.pop("variants", _VARIANTS)
         # With `portfolio` Fandango's own algorithm takes turns with the partition sampler.
         self._portfolio = options.pop("portfolio", not os.environ.get("TABLAO_ALONE"))
+        # Add classes for the regions Fandango's algorithm reaches first (`PartitionSampler.grow`).
+        self._grow = options.pop("grow", not os.environ.get("TABLAO_NO_GROW"))
         self._ga_args = dict(population_size=population_size, start_symbol=start_symbol,
                              **{k: v for k, v in _ignored.items() if k in _GA_KEYS})
         self._sampler_args = (grammar, constraints, start_symbol, options)
@@ -767,6 +878,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
         seen: set[str] = set()
         limits = [nodes.MAX_REPETITIONS] * len(sources)
         recent_gain = [0.0] * len(sources)
+        next_growth = time.monotonic() + _GROW_EVERY
         recent_spent = [0.0] * len(sources)
         while sources and (draws is None or draws > 0):
             rates = [((g + 0.1) / (t + 5.0)) ** _SHARPNESS
@@ -791,6 +903,12 @@ class TablaoAlgorithm(GeneticAlgorithm):
             if draws is not None:
                 draws -= 1
             if tree is None:
+                # A turn without an output still takes its time from the source's share.
+                taken = time.monotonic() - started
+                decay = math.exp(-taken / _HORIZON)
+                recent_gain[:] = [g * decay for g in recent_gain]
+                recent_spent[:] = [t * decay for t in recent_spent]
+                recent_spent[pick] += taken
                 continue
             outputs = [tree]
             yield tree
@@ -810,12 +928,25 @@ class TablaoAlgorithm(GeneticAlgorithm):
             if _TRACE:
                 import sys
                 print(f"tablao-portfolio yields={self.yields} spent={[round(t) for t in spent]}"
-                      f" gain={gain} rejected={self.rejected} mb={_footprint_mb()}", file=sys.stderr)
+                      f" gain={gain} rejected={self.rejected} mb={_footprint_mb()} grown={len(self._sampler._grown)}", file=sys.stderr)
+            # Directed growth: every `_GROW_EVERY` seconds, classes aimed at unused edges.
+            if self._grow and time.monotonic() >= next_growth:
+                growing = time.monotonic()
+                self._sampler.grow_toward(seen)
+                # Building classes is the sampler's work: it counts toward its share.
+                spent[0] += time.monotonic() - growing
+                recent_spent[0] += time.monotonic() - growing
+                if _TRACE:
+                    import sys
+                    print(f"tablao-grow {time.monotonic() - growing:.1f}s", file=sys.stderr)
+                next_growth = time.monotonic() + _GROW_EVERY
             found = 0
             for output in outputs:
                 features = _edges(output)
-                found += len(features - seen)
+                new_edges = features - seen
+                found += len(new_edges)
                 seen |= features
+
             gain[pick] += found
             # Recent progress counts most: both tallies decay with the time that passed.
             taken = time.monotonic() - started
@@ -963,7 +1094,46 @@ _TRACE = bool(__import__("os").environ.get("TABLAO_TRACE"))
 # slowest successful step so far (up to the maximum), so the genetic algorithm takes its turns
 # in between.
 _STEP_CAP = 30.0
-_STEP_CAP_MAX = 600.0
+_STEP_CAP_MAX = 90.0
+# Classes `PartitionSampler.grow` may add, and the alternatives each may fix.
+_MAX_GROWN = 64
+_GROWN_CHOICES = 4
+# Seconds between rounds of directed growth (`PartitionSampler.grow_toward`).
+_GROW_EVERY = 60.0
+
+
+def _direct_nonterminals(node) -> set[str]:
+    """Names of the nonterminals a grammar node reaches without passing another nonterminal."""
+    found: set[str] = set()
+    pending = [node]
+    while pending:
+        current = pending.pop()
+        symbol = getattr(current, "symbol", None)
+        if symbol is not None and getattr(symbol, "is_non_terminal", False):
+            found.add(symbol.name())
+            continue
+        pending.extend(current.children() if callable(getattr(current, "children", None))
+                       else getattr(current, "children", None) or ())
+        inner = getattr(current, "node", None)
+        if inner is not None:
+            pending.append(inner)
+    return found
+
+
+def _choice_graph(grammar: Grammar) -> dict[str, list[tuple[int, set[str]]]]:
+    """For each nonterminal, the nonterminals each of its alternatives reaches directly, as
+    (alternative index, names); index -1 for a rule without alternatives."""
+    graph: dict[str, list[tuple[int, set[str]]]] = {}
+    for symbol, rule in grammar.rules.items():
+        alternatives = getattr(rule, "alternatives", None)
+        if alternatives and len(alternatives) > 1:
+            graph[symbol.name()] = [(i, _direct_nonterminals(a))
+                                    for i, a in enumerate(alternatives)]
+        else:
+            graph[symbol.name()] = [(-1, _direct_nonterminals(rule))]
+    return graph
+
+
 def _edges(tree: DerivationTree) -> set[tuple[str, str]]:
     """The grammar edges an output uses: pairs of a nonterminal and a nonterminal child."""
     edges = set()
