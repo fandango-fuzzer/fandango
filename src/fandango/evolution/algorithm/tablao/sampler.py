@@ -22,12 +22,15 @@ Key entry points:
 
 from __future__ import annotations
 
+import math
+import os
 import random
 import re
 import time
 from collections.abc import Iterator
 
 from fandango.constraints.constraint import Constraint
+from fandango.errors import FandangoGeneratorError
 from fandango.constraints.soft import SoftValue
 from fandango.evolution.algorithm.base import GeneticAlgorithm
 from fandango.evolution.algorithm.tablao.analyzer import Mode
@@ -44,6 +47,7 @@ from fandango.evolution.algorithm.tablao.lift import lift
 from fandango.evolution.algorithm.tablao.plan import GenerationPlan
 from fandango.evolution.algorithm.tablao.producer import Producer
 from fandango.evolution.algorithm.tablao.repetition import residual_scope, stratify_counts
+from fandango.language.grammar import nodes
 from fandango.language.grammar.grammar import Grammar
 from fandango.language.symbols.non_terminal import NonTerminal
 from fandango.language.tree_value import TreeValueType
@@ -709,7 +713,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
         options = dict(tablao_options or {})
         self._variants_per_output = options.pop("variants", _VARIANTS)
         # With `portfolio` Fandango's own algorithm takes turns with the partition sampler.
-        self._portfolio = options.pop("portfolio", True)
+        self._portfolio = options.pop("portfolio", not os.environ.get("TABLAO_ALONE"))
         self._ga_args = dict(population_size=population_size, start_symbol=start_symbol,
                              **{k: v for k, v in _ignored.items() if k in _GA_KEYS})
         self._sampler_args = (grammar, constraints, start_symbol, options)
@@ -748,7 +752,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
         candidate can miss one when its search fails. `rejected` counts those passed over.
 
         With `portfolio`, Fandango's genetic algorithm runs as a second source. Each source
-        gets a share of the time in proportion to the new grammar features (k-paths) its
+        gets a share of the time in proportion to the new grammar edges (parent and child
+        nonterminals) its
         outputs add per second, and never less than `_MIN_SHARE`: the partition sampler
         reaches classes the genetic algorithm misses, and the genetic algorithm is faster
         where the constraints are local. Every output, from either source, gets variants.
@@ -760,16 +765,28 @@ class TablaoAlgorithm(GeneticAlgorithm):
         spent = [0.0] * len(sources)
         gain = [0.0] * len(sources)
         seen: set[str] = set()
+        limits = [nodes.MAX_REPETITIONS] * len(sources)
+        recent_gain = [0.0] * len(sources)
+        recent_spent = [0.0] * len(sources)
         while sources and (draws is None or draws > 0):
-            rates = [(g + 1.0) / (t + 1.0) for g, t in zip(gain, spent)]
+            rates = [((g + 0.1) / (t + 5.0)) ** _SHARPNESS
+                     for g, t in zip(recent_gain, recent_spent)]
             shares = [max(_MIN_SHARE, r / sum(rates)) for r in rates]
-            pick = min(range(len(sources)), key=lambda i: spent[i] / shares[i])
+            pick = min(range(len(sources)), key=lambda i: recent_spent[i] / shares[i])
             started = time.monotonic()
+            # Fandango's algorithm raises the global repetition limit as it adapts; each
+            # source keeps its own, so the sampler's draws do not grow with it.
+            nodes.MAX_REPETITIONS = limits[pick]
             try:
                 tree = next(sources[pick])
             except StopIteration:
-                del sources[pick], spent[pick], gain[pick]
+                del sources[pick], spent[pick], gain[pick], limits[pick]
+                del recent_gain[pick], recent_spent[pick]
                 continue
+            finally:
+                if pick < len(limits):
+                    limits[pick] = nodes.MAX_REPETITIONS
+                nodes.MAX_REPETITIONS = limits[0] if limits else nodes.MAX_REPETITIONS
             spent[pick] += time.monotonic() - started
             if draws is not None:
                 draws -= 1
@@ -793,11 +810,20 @@ class TablaoAlgorithm(GeneticAlgorithm):
             if _TRACE:
                 import sys
                 print(f"tablao-portfolio yields={self.yields} spent={[round(t) for t in spent]}"
-                      f" gain={gain}", file=sys.stderr)
+                      f" gain={gain} rejected={self.rejected}", file=sys.stderr)
+            found = 0
             for output in outputs:
-                features = tree_features(output)
-                gain[pick] += len(features - seen)
+                features = _edges(output)
+                found += len(features - seen)
                 seen |= features
+            gain[pick] += found
+            # Recent progress counts most: both tallies decay with the time that passed.
+            taken = time.monotonic() - started
+            decay = math.exp(-taken / _HORIZON)
+            recent_gain[:] = [g * decay for g in recent_gain]
+            recent_spent[:] = [t * decay for t in recent_spent]
+            recent_gain[pick] += found
+            recent_spent[pick] += taken
 
     def _partition_outputs(self) -> Iterator[DerivationTree | None]:
         """The partition sampler's outputs that meet every hard constraint (None otherwise)."""
@@ -810,23 +836,36 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 local.DEADLINE[0] = started + cap
             try:
                 tree = self._sampler.step()
+            except FandangoGeneratorError:
+                # A generator's output that its own rule does not parse (WOFF2's brotli
+                # streams): this draw is lost, not the run.
+                self.rejected += 1
+                yield None
+                continue
             finally:
                 local.DEADLINE[0] = None
             if not all(_meets(c, tree) for c in self._hard):
                 self.rejected += 1
-                # A search the cap cut short gets twice the time next turn.
-                if time.monotonic() - started >= cap:
-                    cap = min(2 * cap, _STEP_CAP_MAX)
                 yield None
                 continue
-            cap = max(_STEP_CAP, min(cap, 4 * (time.monotonic() - started)))
+            # Keep room for the slowest successful steps seen so far.
+            cap = min(_STEP_CAP_MAX, max(cap, 3 * (time.monotonic() - started)))
             yield tree
 
     def _genetic_outputs(self) -> Iterator[DerivationTree | None]:
         """Fandango's genetic algorithm's novel solutions, gated like the sampler's."""
         from fandango.evolution.algorithm.simple import SimpleGeneticAlgorithm
 
+        import copy
+
         grammar, constraints = self._sampler_args[:2]
+        # Its own copy of the constraints, so its population does not evict the sampler's
+        # entries from the constraints' fitness caches.
+        try:
+            constraints = copy.deepcopy(constraints)
+        except Exception:
+            pass
+        _shrink_caches(constraints)
         try:
             genetic = SimpleGeneticAlgorithm(grammar, constraints, **self._ga_args)
             emitted = self._sampler._emitted
@@ -902,13 +941,33 @@ class TablaoAlgorithm(GeneticAlgorithm):
 
 
 _TRACE = bool(__import__("os").environ.get("TABLAO_TRACE"))
-# In a portfolio, a sampler step's searches stop after this many seconds at first; the cap
-# doubles after each step it cut short (up to the maximum), so a hard class still gets solved,
-# while the genetic algorithm takes its turns in between.
-_STEP_CAP = 10.0
+# In a portfolio, a sampler step's searches stop after this many seconds, or three times the
+# slowest successful step so far (up to the maximum), so the genetic algorithm takes its turns
+# in between.
+_STEP_CAP = 30.0
 _STEP_CAP_MAX = 600.0
+def _edges(tree: DerivationTree) -> set[tuple[str, str]]:
+    """The grammar edges an output uses: pairs of a nonterminal and a nonterminal child."""
+    edges = set()
+    pending = [tree]
+    while pending:
+        node = pending.pop()
+        if not node.symbol.is_non_terminal:
+            continue
+        parent = node.symbol.name()
+        for child in node.children:
+            if child.symbol.is_non_terminal:
+                edges.add((parent, child.symbol.name()))
+                pending.append(child)
+    return edges
+
+
 # Least share of the time each source of a portfolio gets.
-_MIN_SHARE = 0.2
+_MIN_SHARE = 0.1
+# Exponent on each source's rate of new edges (higher favours the faster source more), and the
+# time over which past progress fades, in seconds.
+_SHARPNESS = 3.0
+_HORIZON = 300.0
 # Settings passed on to Fandango's genetic algorithm in a portfolio.
 _GA_KEYS = {"max_nodes", "max_repetitions", "max_repetition_rate", "max_nodes_rate",
             "elitism_rate", "crossover_rate", "mutation_rate", "tournament_size",
