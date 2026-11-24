@@ -169,12 +169,14 @@ class FandangoBase(ABC):
         max_generations: Optional[int] = None,
         infinite: bool = False,
         mode: FuzzingMode = FuzzingMode.COMPLETE,
+        keep_solutions: bool = True,
         **settings: Any,
     ) -> list[DerivationTree]:
         """
         Create a Fandango population.
         :param extra_constraints: Additional constraints to apply
         :param solution_callback: What to do with each solution; receives the solution and a unique index
+        :param keep_solutions: Return the solutions (else only as many placeholders)
         :param settings: Additional settings for the evolution algorithm
         :return: A list of derivation trees
         """
@@ -450,12 +452,14 @@ class Fandango(FandangoBase):
         max_generations: Optional[int] = None,
         infinite: bool = False,
         mode: FuzzingMode = FuzzingMode.COMPLETE,
+        keep_solutions: bool = True,
         **settings: Any,
     ) -> list[DerivationTree]:
         """
         Create a Fandango population.
         :param extra_constraints: Additional constraints to apply
         :param solution_callback: What to do with each solution; receives the solution and a unique index
+        :param keep_solutions: Return the solutions (else only as many placeholders)
         :param settings: Additional settings for the evolution algorithm
         :return: A list of derivation trees
         """
@@ -481,9 +485,12 @@ class Fandango(FandangoBase):
         for s in generator:
             solution_callback(s, solution_i)
             solution_i += 1
-            # prevent memory buildup in infinite mode
-            if not infinite:
+            # prevent memory buildup in infinite mode, or when the caller does not need them
+            if not infinite and keep_solutions:
                 solutions.append(s)
+
+        if not keep_solutions:
+            solutions = [None] * solution_i  # type: ignore[list-item] # only counted
 
         padding = self._print_warnings_if_necessary_post_fuzz(
             desired_solutions, solutions, settings

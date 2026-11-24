@@ -868,6 +868,12 @@ class TablaoAlgorithm(GeneticAlgorithm):
         _shrink_caches(constraints)
         try:
             genetic = SimpleGeneticAlgorithm(grammar, constraints, **self._ga_args)
+            # Its fitness cache keeps 10,000 entries with their failing subtrees, which keep
+            # whole candidates alive (several GB on PDF); a few populations' worth suffices.
+            from cachetools import LRUCache
+
+            genetic.evaluator._fitness_cache = LRUCache(
+                maxsize=4 * self._ga_args["population_size"])
             emitted = self._sampler._emitted
             for tree in genetic.generate():
                 key = str(tree)

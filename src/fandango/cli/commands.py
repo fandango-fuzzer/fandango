@@ -202,6 +202,8 @@ def fuzz_command(args: argparse.Namespace) -> None:
         desired_solutions=desired_solutions,
         infinite=infinite,
         mode=FuzzingMode.COMPLETE,
+        # Outputs go to the callback; keeping every tree as well held 16 GB on large specs.
+        keep_solutions=bool(args.validate),
         **settings,
     )
 
