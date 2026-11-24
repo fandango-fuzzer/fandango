@@ -7,8 +7,20 @@ from typing import IO, Any, Optional, cast
 
 from fandango.constraints.constraint import Constraint
 from fandango.constraints.soft import SoftValue
-from fandango.evolution.algorithm.base import GeneticAlgorithm
 from fandango.errors import FandangoFailedError, FandangoParseError, FandangoValueError
+from fandango.evolution.algorithm import (
+    DefaultAlgorithm,
+    GeneticAlgorithm,
+    ProtocolAlgorithm,
+    SimpleGeneticAlgorithm,
+)
+from fandango.language.grammar import FuzzingMode, ParsingMode
+from fandango.language.grammar.grammar import Grammar
+from fandango.language.parse.parse import parse
+from fandango.language.tree import DerivationTree
+from fandango.logger import LOGGER, set_raise_on_logged_exceptions
+
+DEFAULT_MAX_GENERATIONS = 500
 
 # Names accepted by the `--algorithm` flag / `algorithm` setting.
 ALGORITHM_NAMES = ("simple", "tablao")
@@ -32,20 +44,6 @@ def get_algorithm_class(name: str) -> type[GeneticAlgorithm]:
     raise FandangoValueError(
         f"Unknown algorithm {name!r}; choose from {list(ALGORITHM_NAMES)}"
     )
-
-from fandango.evolution.algorithm import (
-    DefaultAlgorithm,
-    GeneticAlgorithm,
-    ProtocolAlgorithm,
-    SimpleGeneticAlgorithm,
-)
-from fandango.language.grammar import FuzzingMode, ParsingMode
-from fandango.language.grammar.grammar import Grammar
-from fandango.language.parse.parse import parse
-from fandango.language.tree import DerivationTree
-from fandango.logger import LOGGER, set_raise_on_logged_exceptions
-
-DEFAULT_MAX_GENERATIONS = 500
 
 
 class FandangoBase(ABC):
@@ -176,7 +174,7 @@ class FandangoBase(ABC):
         Create a Fandango population.
         :param extra_constraints: Additional constraints to apply
         :param solution_callback: What to do with each solution; receives the solution and a unique index
-        :param keep_solutions: Return the solutions (else only as many placeholders)
+        :param keep_solutions: Return the solutions (else none of them)
         :param settings: Additional settings for the evolution algorithm
         :return: A list of derivation trees
         """
@@ -405,16 +403,20 @@ class Fandango(FandangoBase):
         desired_solutions: Optional[int],
         solutions: list[DerivationTree],
         settings: dict[str, Any],
+        found: Optional[int] = None,
     ) -> list[DerivationTree]:
         """
         Print warnings if necessary after fuzzing.
         :param desired_solutions: The desired number of solutions
         :param solutions: The solutions found
         :param settings: The settings used for the fuzzing
+        :param found: How many solutions were found, if `solutions` does not hold them all
         :return: A list of derivation trees from the population to append to the solutions before returning; used for best-effort solving of constraints
         """
         assert self.fandango is not None
-        if desired_solutions is not None and len(solutions) < desired_solutions:
+        if found is None:
+            found = len(solutions)
+        if desired_solutions is not None and found < desired_solutions:
             assert isinstance(self.fandango, SimpleGeneticAlgorithm)
             warnings_are_errors = settings.get("warnings_are_errors", False)
             best_effort = settings.get("best_effort", False)
@@ -426,20 +428,18 @@ class Fandango(FandangoBase):
                 if warnings_are_errors:
                     raise FandangoFailedError("Failed to find a perfect solution")
                 elif best_effort:
-                    padding = self.fandango.population[
-                        : desired_solutions - len(solutions)
-                    ]
+                    padding = self.fandango.population[: desired_solutions - found]
                     return solutions + padding
 
             LOGGER.error(
-                f"Only found {len(solutions)} perfect solutions, instead of the required {desired_solutions}"
+                f"Only found {found} perfect solutions, instead of the required {desired_solutions}"
             )
             if warnings_are_errors:
                 raise FandangoFailedError(
                     "Failed to find the required number of perfect solutions"
                 )
             elif best_effort:
-                padding = self.fandango.population[: desired_solutions - len(solutions)]
+                padding = self.fandango.population[: desired_solutions - found]
                 return solutions + padding
         return []
 
@@ -459,7 +459,7 @@ class Fandango(FandangoBase):
         Create a Fandango population.
         :param extra_constraints: Additional constraints to apply
         :param solution_callback: What to do with each solution; receives the solution and a unique index
-        :param keep_solutions: Return the solutions (else only as many placeholders)
+        :param keep_solutions: Return the solutions (else none of them)
         :param settings: Additional settings for the evolution algorithm
         :return: A list of derivation trees
         """
@@ -489,11 +489,8 @@ class Fandango(FandangoBase):
             if not infinite and keep_solutions:
                 solutions.append(s)
 
-        if not keep_solutions:
-            solutions = [None] * solution_i  # type: ignore[list-item] # only counted
-
         padding = self._print_warnings_if_necessary_post_fuzz(
-            desired_solutions, solutions, settings
+            desired_solutions, solutions, settings, found=solution_i
         )
 
         solutions.extend(padding)
