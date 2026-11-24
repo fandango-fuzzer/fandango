@@ -859,6 +859,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
         _quiet_evaluation_errors()
         self.rejected = 0
         self.yields: dict[int, int] = {}
+        # What made the last output: "source N", a move's name, or "repeat".
+        self.made_by = ""
         self.reset()
 
     def reset(self) -> None:
@@ -951,6 +953,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
             edges, shape = _profile(tree)
             outputs = [(edges, shape not in shapes, "output")]
             shapes.add(shape)
+            self.made_by = f"source {pick}"
             yield tree
             # Copies may take as long as their source's outputs did, so they never more than
             # halve the rate of new outputs, and fill the run where checking is cheap.
@@ -1082,6 +1085,10 @@ class TablaoAlgorithm(GeneticAlgorithm):
             emitted = self._sampler._emitted
             for tree in genetic.generate():
                 key = str(tree)
+                # Fandango's algorithm can copy a part without renumbering its repetition
+                # instances; a computed count then checks both parts as one and passes on
+                # an output its grammar does not parse. Checked with instances kept apart.
+                tree = _separate_instances(tree)
                 if key in emitted or not all(_meets(c, tree) for c in self._gate):
                     yield None
                     continue
@@ -1138,6 +1145,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
         if own.lists:
             moves["resize"] = lambda: self._resize(tree, own)
         spares: list[tuple[DerivationTree, set[tuple[str, str]], int, bool]] = []
+        spare_moves: list[str] = []
         made = 0
         misses = 0
         while made < quota and misses < _VARIANT_MISSES and time.monotonic() < deadline:
@@ -1169,12 +1177,14 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 continue
             if shape in shapes:
                 spares.append((variant, edges, shape, False))
+                spare_moves.append(move)
                 misses += 1
                 continue
             shapes.add(shape)
             tally[0] += 1
             misses = 0
             made += 1
+            self.made_by = move
             yield variant, edges, shape, True
         # A repeated shape is worth `_REPEAT_WORTH` of a new one: copies that repeat one are
         # put out while one costs less than that share of what a new shape costs now. Now
@@ -1184,8 +1194,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 return
             quota = made + 1
             spares = []
-        for spare in spares[: quota - made]:
+        for spare, move in zip(spares[: quota - made], spare_moves):
             made += 1
+            self.made_by = f"{move} repeat"
             yield spare
         misses = 0
         tally = self._moves["values"]
@@ -1215,6 +1226,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
             shapes.add(shape)
             misses = 0
             made += 1
+            self.made_by = "values"
             yield variant, edges, shape, fresh
 
     def _move_cost(self, name: str) -> float:
@@ -1420,6 +1432,38 @@ def _fresh_copies(nodes: list[DerivationTree]) -> list[DerivationTree]:
                     for i, it, r in node.origin_repetitions
                 ]
     return copies
+
+
+def _separate_instances(tree: DerivationTree) -> DerivationTree:
+    """`tree`, or a copy in which every node's children have repetition instances of their
+    own if two nodes shared one."""
+    owners: dict[tuple[str, int], int] = {}
+    shared = False
+    pending = [tree]
+    while pending and not shared:
+        node = pending.pop()
+        for child in node.children:
+            if not child.symbol.is_non_terminal:
+                continue
+            pending.append(child)
+            for identifier, iteration, _ in child.origin_repetitions:
+                if owners.setdefault((identifier, iteration), id(node)) != id(node):
+                    shared = True
+    if not shared:
+        return tree
+    tree = tree.deepcopy(copy_parent=False)
+    pending = [tree]
+    while pending:
+        node = pending.pop()
+        renumbered: dict[tuple[str, int], int] = {}
+        for child in node.children:
+            pending.append(child)
+            if child.origin_repetitions:
+                child.origin_repetitions = [
+                    (i, renumbered.setdefault((i, it), next(_INSTANCES)), r)
+                    for i, it, r in child.origin_repetitions
+                ]
+    return tree
 
 
 def _resizable(grammar: Grammar) -> dict:
