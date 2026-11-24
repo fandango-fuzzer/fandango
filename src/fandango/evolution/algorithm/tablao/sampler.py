@@ -22,6 +22,8 @@ Key entry points:
 
 from __future__ import annotations
 
+import collections
+import itertools
 import math
 import os
 import random
@@ -837,6 +839,22 @@ class TablaoAlgorithm(GeneticAlgorithm):
             match for c in self._gate for match in re.findall(r"<[^<>\s]+>", c.format_as_spec())
         }
         self._free_cache: dict[int, bool] = {}
+        # Symbols whose derivation can take more than one shape, and the shapes put out.
+        self._shapely = _shapely(grammar)
+        self._shapes: set[int] = set()
+        # Repetitions a copy may resize, the parts of earlier outputs copies may take, and
+        # each move's tally: new valid shapes, tries, seconds.
+        self._repetitions = _resizable(grammar)
+        self._donors: collections.deque[_Parts] = collections.deque(maxlen=_DONORS)
+        self._moves = {name: [0.0, 0.0, 0.0]
+                       for name in ("redraw", "splice", "resize", "values")}
+        # Seconds a new shape costs now, over all outputs and through a new output of a
+        # source, and the time the current turn spent on copies with fresh values.
+        self._fresh_cost = math.inf
+        self._original_cost = math.inf
+        self._fill_spent = 0.0
+        # Every grammar edge an output can use: once all are used, only shapes are new.
+        self._all_edges = _reachable_edges(grammar, start_symbol)
         _shrink_caches(constraints)
         _quiet_evaluation_errors()
         self.rejected = 0
@@ -863,9 +881,10 @@ class TablaoAlgorithm(GeneticAlgorithm):
         candidate can miss one when its search fails. `rejected` counts those passed over.
 
         With `portfolio`, Fandango's genetic algorithm runs as a second source. Each source
-        gets a share of the time in proportion to the new grammar edges (parent and child
-        nonterminals) its
-        outputs add per second, and never less than `_MIN_SHARE`: the partition sampler
+        gets a share of the time in proportion to what its outputs add per second, and never
+        less than `_MIN_SHARE`: new grammar edges (parent and child nonterminals) first, and
+        new shapes, `_EDGE_WORTH` of which count as one edge, once edges are rare. The
+        partition sampler
         reaches classes the genetic algorithm misses, and the genetic algorithm is faster
         where the constraints are local. Every output, from either source, gets variants.
         """
@@ -876,13 +895,26 @@ class TablaoAlgorithm(GeneticAlgorithm):
         spent = [0.0] * len(sources)
         gain = [0.0] * len(sources)
         seen: set[str] = set()
+        shapes = self._shapes = set()
+        fresh_seconds = fresh_made = 0.0
+        source_seconds = source_fresh = 0.0
+        # Time each source's copies may still take: a source's outputs deposit the time they
+        # took, its copies draw on it (Fandango's algorithm puts out a generation at once).
+        credit = [0.0] * len(sources)
+        self.shape_tally: dict[tuple[int, str], list[int]] = {}
         limits = [nodes.MAX_REPETITIONS] * len(sources)
         recent_gain = [0.0] * len(sources)
+        recent_fresh = [0.0] * len(sources)
+        complete = False
         next_growth = time.monotonic() + _GROW_EVERY
         recent_spent = [0.0] * len(sources)
         while sources and (draws is None or draws > 0):
+            # While grammar edges are left, a new edge counts as `_EDGE_WORTH` new shapes;
+            # once every edge is used, new shapes alone share the time.
+            gains = recent_fresh if complete else [
+                g + f / _EDGE_WORTH for g, f in zip(recent_gain, recent_fresh)]
             rates = [((g + 0.1) / (t + 5.0)) ** _SHARPNESS
-                     for g, t in zip(recent_gain, recent_spent)]
+                     for g, t in zip(gains, recent_spent)]
             shares = [max(_MIN_SHARE, r / sum(rates)) for r in rates]
             pick = min(range(len(sources)), key=lambda i: recent_spent[i] / shares[i])
             started = time.monotonic()
@@ -893,13 +925,14 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 tree = next(sources[pick])
             except StopIteration:
                 del sources[pick], spent[pick], gain[pick], limits[pick]
-                del recent_gain[pick], recent_spent[pick]
+                del recent_gain[pick], recent_spent[pick], recent_fresh[pick], credit[pick]
                 continue
             finally:
                 if pick < len(limits):
                     limits[pick] = nodes.MAX_REPETITIONS
                 nodes.MAX_REPETITIONS = limits[0] if limits else nodes.MAX_REPETITIONS
             spent[pick] += time.monotonic() - started
+            credit[pick] = min(_CREDIT_MAX, credit[pick] + time.monotonic() - started)
             if draws is not None:
                 draws -= 1
             if tree is None:
@@ -907,28 +940,41 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 taken = time.monotonic() - started
                 decay = math.exp(-taken / _HORIZON)
                 recent_gain[:] = [g * decay for g in recent_gain]
+                recent_fresh[:] = [f * decay for f in recent_fresh]
                 recent_spent[:] = [t * decay for t in recent_spent]
                 recent_spent[pick] += taken
+                fresh_seconds = fresh_seconds * decay + taken
+                fresh_made *= decay
+                source_seconds = source_seconds * decay + taken
+                source_fresh *= decay
                 continue
-            outputs = [tree]
+            edges, shape = _profile(tree)
+            outputs = [(edges, shape not in shapes, "output")]
+            shapes.add(shape)
             yield tree
-            # Copies may take as long as the output did, so they never more than halve the
-            # rate of new outputs, and fill the run where checking is cheap.
+            # Copies may take as long as their source's outputs did, so they never more than
+            # halve the rate of new outputs, and fill the run where checking is cheap.
             budget = time.monotonic() - started
             copying = time.monotonic()
-            for variant in self._variants(tree, copying + budget):
+            self._fill_spent = 0.0
+            source_seconds += budget
+            source_fresh += outputs[0][1]
+            self._original_cost = (source_seconds / source_fresh if source_fresh > 0
+                                   else math.inf)
+            for variant, edges, shape, fresh in self._variants(tree, copying + credit[pick]):
                 if draws is not None:
                     if draws <= 0:
                         return
                     draws -= 1
-                outputs.append(variant)
+                outputs.append((edges, fresh, "copy"))
                 yield variant
             spent[pick] += time.monotonic() - copying
+            credit[pick] = max(0.0, credit[pick] - (time.monotonic() - copying))
             self.yields[pick] = self.yields.get(pick, 0) + len(outputs)
             if _TRACE:
                 import sys
                 print(f"tablao-portfolio yields={self.yields} spent={[round(t) for t in spent]}"
-                      f" gain={gain} rejected={self.rejected} mb={_footprint_mb()} grown={len(self._sampler._grown)}", file=sys.stderr)
+                      f" gain={gain} complete={complete} rejected={self.rejected} mb={_footprint_mb()} grown={len(self._sampler._grown)}", file=sys.stderr)
             # Directed growth: every `_GROW_EVERY` seconds, classes aimed at unused edges.
             if self._grow and time.monotonic() >= next_growth:
                 growing = time.monotonic()
@@ -941,11 +987,18 @@ class TablaoAlgorithm(GeneticAlgorithm):
                     print(f"tablao-grow {time.monotonic() - growing:.1f}s", file=sys.stderr)
                 next_growth = time.monotonic() + _GROW_EVERY
             found = 0
-            for output in outputs:
-                features = _edges(output)
-                new_edges = features - seen
-                found += len(new_edges)
-                seen |= features
+            for edges, fresh, kind in outputs:
+                found += len(edges - seen)
+                seen |= edges
+                tally = self.shape_tally.setdefault((pick, kind), [0, 0])
+                tally[0] += 1
+                tally[1] += fresh
+            if _TRACE:
+                import sys
+                print(f"tablao-shapes {self.shape_tally} distinct={len(shapes)} moves={self._moves}"
+                      f" fresh_cost={self._fresh_cost:.4f} original_cost={self._original_cost:.4f}"
+                      f" value_cost={self._move_cost('values'):.4f}",
+                      file=sys.stderr)
 
             gain[pick] += found
             # Recent progress counts most: both tallies decay with the time that passed.
@@ -953,8 +1006,17 @@ class TablaoAlgorithm(GeneticAlgorithm):
             decay = math.exp(-taken / _HORIZON)
             recent_gain[:] = [g * decay for g in recent_gain]
             recent_spent[:] = [t * decay for t in recent_spent]
+            recent_fresh[:] = [f * decay for f in recent_fresh]
             recent_gain[pick] += found
+            recent_fresh[pick] += sum(fresh for _, fresh, _ in outputs)
             recent_spent[pick] += taken
+            if found and not complete:
+                complete = self._all_edges <= seen
+            source_seconds *= decay
+            source_fresh *= decay
+            fresh_seconds = fresh_seconds * decay + taken - self._fill_spent
+            fresh_made = fresh_made * decay + sum(fresh for _, fresh, _ in outputs)
+            self._fresh_cost = fresh_seconds / fresh_made if fresh_made > 0 else math.inf
             # Fandango's algorithm can grow without bound on a large specification (computed
             # counts it draws at random); past the memory budget the sampler goes on alone.
             if len(sources) > 1 and _footprint_mb() > _MEMORY_MB:
@@ -963,7 +1025,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 LOGGER.warning("Tablao: memory budget reached, genetic source stopped")
                 sources[1].close()
                 del sources[1:], spent[1:], gain[1:], limits[1:]
-                del recent_gain[1:], recent_spent[1:]
+                del recent_gain[1:], recent_spent[1:], recent_fresh[1:], credit[1:]
                 import gc
 
                 gc.collect()
@@ -1030,47 +1092,198 @@ class TablaoAlgorithm(GeneticAlgorithm):
 
             LOGGER.warning(f"Tablao: genetic source stopped: {error!r}")
 
-    def _variants(self, tree: DerivationTree, deadline: float) -> Iterator[DerivationTree]:
-        """Copies of a valid output with a few free fields drawn anew.
+    def _variants(
+        self, tree: DerivationTree, deadline: float
+    ) -> Iterator[tuple[DerivationTree, set[tuple[str, str]], int, bool]]:
+        """Copies of a valid output, each with its grammar edges, its shape and whether that
+        shape is new.
 
-        A field is free when no constraint and no computed count names a symbol in its
-        subtree and it is not produced by a generator. The expensive residual search ran
-        once for `tree`; each copy costs one draw and one check of every constraint, and is
-        kept only if it meets them all (a helper function can still read a free field).
-        After `_VARIANT_MISSES` failed or repeated copies in a row, or at `deadline`, the output
-        is left.
+        The expensive residual search ran once for `tree`; a copy costs one move and one
+        check of every constraint, and is kept only if it meets them all. Copies with a
+        shape no output had come first, made by one of three moves:
+
+        - redraw: free fields whose derivation can vary are drawn anew. A field is free
+          when no constraint and no computed count names a symbol in its subtree and it is
+          not produced by a generator.
+        - splice: a part is replaced by a part with the same symbol from an earlier valid
+          output (or from elsewhere in this one), so parts the constraints tie together
+          move as a whole.
+        - resize: a repetition with fixed bounds gains an element taken from an earlier
+          output, or loses one.
+
+        Each move keeps count of the time it took and the new valid shapes it led to. A move
+        is tried while a new shape costs less through it than through a new output, and is
+        chosen in proportion to its new shapes per second. A valid copy that repeats a shape
+        is set aside; such copies, then copies with fresh values in free fields, fill what
+        is left of the `variants` copies while a repeat is cheap enough (`_REPEAT_WORTH`).
+        Each phase ends after `_VARIANT_MISSES` failed or repeated copies in a row, or at
+        `deadline`.
         """
-        if self._variants_per_output <= 0:
+        quota = self._variants_per_output
+        if quota <= 0:
             return
         self._free_cache = {}  # ids are reused across trees
         free = [node for node in _subtrees(tree) if self._free(node)]
-        if not free:
-            return
         grammar = self._sampler_args[0]
         emitted = self._sampler._emitted
-        misses = 0
+        shapes = self._shapes
+        own = _Parts(tree, self._shapely, self._repetitions)
+        self._donors.append(own)
+        moves = {}
+        varying = [node for node in free if node.symbol.name() in self._shapely]
+        if varying:
+            moves["redraw"] = lambda: self._redraw(tree, varying)
+        if own.nodes:
+            moves["splice"] = lambda: self._splice(tree, own)
+        if own.lists:
+            moves["resize"] = lambda: self._resize(tree, own)
+        spares: list[tuple[DerivationTree, set[tuple[str, str]], int, bool]] = []
         made = 0
-        while (made < self._variants_per_output and misses < _VARIANT_MISSES
-               and time.monotonic() < deadline):
-            picks = random.sample(free, min(len(free), random.randint(1, 3)))
-            picks = [n for n in picks if not any(o is not n and _below(n, o) for o in picks)]
+        misses = 0
+        while made < quota and misses < _VARIANT_MISSES and time.monotonic() < deadline:
+            # A move is worth trying while a new shape costs less through it than through a
+            # new output; now and then every move gets a try, so a move can come back.
+            trying = random.random() < _MOVE_RETRY
+            names = [n for n in moves if trying or self._move_cost(n) <= self._original_cost]
+            if not names:
+                break
+            move = random.choices(names, [1.0 / (self._move_cost(n) + 1e-6) for n in names])[0]
+            tally = self._moves[move]
+            began = time.monotonic()
             try:
-                replacements = [
-                    (node, grammar.fuzz(node.symbol, max_nodes=max(50, 2 * _count(node))))
-                    for node in picks
-                ]
-                variant = tree.replace_multiple(grammar, replacements)
+                variant = moves[move]()
+                key = None if variant is None else str(variant)
+                kept = (variant is not None and key not in emitted
+                        and all(_meets(c, variant) for c in self._gate))
             except Exception:
+                kept = False
+            if kept:
+                emitted.add(key)
+                edges, shape = _profile(variant)
+            tally[1] += 1
+            tally[2] += time.monotonic() - began
+            if tally[1] >= _MOVE_MEMORY:
+                tally[:] = [value / 2 for value in tally]
+            if not kept:
                 misses += 1
                 continue
-            key = str(variant)
-            if key in emitted or not all(_meets(c, variant) for c in self._gate):
+            if shape in shapes:
+                spares.append((variant, edges, shape, False))
                 misses += 1
                 continue
-            emitted.add(key)
+            shapes.add(shape)
+            tally[0] += 1
             misses = 0
             made += 1
-            yield variant
+            yield variant, edges, shape, True
+        # A repeated shape is worth `_REPEAT_WORTH` of a new one: copies that repeat one are
+        # put out while one costs less than that share of what a new shape costs now. Now
+        # and then one is made all the same, so that its cost stays known.
+        if self._move_cost("values") > _REPEAT_WORTH * self._fresh_cost:
+            if not free or random.random() >= _MOVE_RETRY:
+                return
+            quota = made + 1
+            spares = []
+        for spare in spares[: quota - made]:
+            made += 1
+            yield spare
+        misses = 0
+        tally = self._moves["values"]
+        while (free and made < quota and misses < _VARIANT_MISSES
+               and time.monotonic() < deadline):
+            began = time.monotonic()
+            try:
+                variant = self._redraw(tree, free)
+                key = str(variant)
+                kept = key not in emitted and all(_meets(c, variant) for c in self._gate)
+            except Exception:
+                kept = False
+            if kept:
+                emitted.add(key)
+                edges, shape = _profile(variant)
+            taken = time.monotonic() - began
+            self._fill_spent += taken
+            tally[1] += 1
+            tally[2] += taken
+            if tally[1] >= _MOVE_MEMORY:
+                tally[:] = [value / 2 for value in tally]
+            if not kept:
+                misses += 1
+                continue
+            tally[0] += 1
+            fresh = shape not in shapes
+            shapes.add(shape)
+            misses = 0
+            made += 1
+            yield variant, edges, shape, fresh
+
+    def _move_cost(self, name: str) -> float:
+        """Seconds a kept copy costs through the move `name`, so far: one with a new shape,
+        or any valid one for the copies with fresh values."""
+        found, _, seconds = self._moves[name]
+        return seconds / max(found, 0.5)
+
+    def _redraw(self, tree: DerivationTree, pool: list[DerivationTree]) -> DerivationTree:
+        """A copy of `tree` with one to three of the fields in `pool` drawn anew."""
+        grammar = self._sampler_args[0]
+        picks = random.sample(pool, min(len(pool), random.randint(1, 3)))
+        picks = [n for n in picks if not any(o is not n and _below(n, o) for o in picks)]
+        replacements = [
+            (node, grammar.fuzz(node.symbol, max_nodes=max(50, 2 * _count(node))))
+            for node in picks
+        ]
+        return tree.replace_multiple(grammar, replacements)
+
+    def _splice(self, tree: DerivationTree, own: "_Parts") -> DerivationTree | None:
+        """A copy of `tree` with one part replaced by a same-symbol part of an earlier output."""
+        node = random.choice(own.nodes)
+        name = node.symbol.name()
+        donors = [d for d in self._donors if name in d.by_name]
+        donor = random.choice(random.choice(donors).by_name[name])
+        if donor is node:
+            return None
+        return tree.replace_multiple(self._sampler_args[0], [(node, _fresh_copies([donor])[0])])
+
+    def _resize(self, tree: DerivationTree, own: "_Parts") -> DerivationTree | None:
+        """A copy of `tree` in which one repetition has one element more or one fewer."""
+        parent, identifier, iteration, rounds = random.choice(own.lists)
+        repetition = self._repetitions[identifier]
+        children = parent.children
+        last = max(rounds)
+        changed = parent.deepcopy(copy_children=True, copy_parent=False, copy_params=False)
+        kept = changed.children
+        grow = random.random() < 0.5
+        if grow and len(rounds) < repetition.max:
+            groups = [g for d in self._donors for g in d.groups.get(identifier, ())]
+            anchor = rounds[last][-1]
+            at = next(i for i, o in enumerate(anchor.origin_repetitions)
+                      if o[:2] == (identifier, iteration))
+            prefix = anchor.origin_repetitions[:at] + [(identifier, iteration, last + 1)]
+            group = random.choice(groups)
+            copies = _fresh_copies(group)
+            for copy_, original in zip(copies, group):
+                inner = next(i for i, o in enumerate(original.origin_repetitions)
+                             if o[0] == identifier)
+                copy_.origin_repetitions = prefix + copy_.origin_repetitions[inner + 1:]
+            position = next(i for i, c in enumerate(children) if c is anchor) + 1
+            changed.set_children(kept[:position] + copies + kept[position:])
+        elif not grow and len(rounds) > repetition.min:
+            gone = random.choice(list(rounds))
+            drop = {id(c) for c in rounds[gone]}
+            remaining = []
+            for original, copy_ in zip(children, kept):
+                if id(original) in drop:
+                    continue
+                copy_.origin_repetitions = [
+                    (i, it, r - 1) if (i, it) == (identifier, iteration) and r > gone
+                    else (i, it, r)
+                    for i, it, r in copy_.origin_repetitions
+                ]
+                remaining.append(copy_)
+            changed.set_children(remaining)
+        else:
+            return None
+        return tree.replace_multiple(self._sampler_args[0], [(parent, changed)])
 
     def _free(self, node: DerivationTree) -> bool:
         if node.parent is None or not node.symbol.is_non_terminal:
@@ -1134,20 +1347,159 @@ def _choice_graph(grammar: Grammar) -> dict[str, list[tuple[int, set[str]]]]:
     return graph
 
 
-def _edges(tree: DerivationTree) -> set[tuple[str, str]]:
-    """The grammar edges an output uses: pairs of a nonterminal and a nonterminal child."""
-    edges = set()
-    pending = [tree]
+def _reachable_edges(grammar: Grammar, start_symbol: str) -> set[tuple[str, str]]:
+    """Every pair of a nonterminal reachable from the start symbol and a nonterminal that
+    one of its alternatives holds."""
+    graph = _choice_graph(grammar)
+    edges: set[tuple[str, str]] = set()
+    reached = set()
+    pending = [start_symbol]
     while pending:
-        node = pending.pop()
-        if not node.symbol.is_non_terminal:
+        name = pending.pop()
+        if name in reached or name not in graph:
             continue
-        parent = node.symbol.name()
-        for child in node.children:
-            if child.symbol.is_non_terminal:
-                edges.add((parent, child.symbol.name()))
+        reached.add(name)
+        for _, names in graph[name]:
+            edges.update((name, child) for child in names)
+            pending.extend(names)
+    return {(parent, child) for parent, child in edges if child in graph}
+
+
+# Earlier outputs whose parts a copy may take.
+_DONORS = 16
+# Numbers for the repetition instances of copied parts: a computed count groups the
+# elements it counts by instance, so two parts of one output must not share one.
+_INSTANCES = itertools.count(1 << 40)
+
+
+class _Parts:
+    """The parts of a valid output that copies may move.
+
+    `nodes`: its nonterminal nodes that are not generated and whose derivation can vary
+    (`by_name`: by symbol). `lists`: (parent, repetition, instance, elements by index) for
+    each resizable repetition among a node's children; `groups`: those elements by
+    repetition.
+    """
+
+    def __init__(self, tree: DerivationTree, shapely: set[str], repetitions: dict) -> None:
+        self.nodes: list[DerivationTree] = []
+        self.by_name: dict[str, list[DerivationTree]] = {}
+        self.lists: list[tuple[DerivationTree, str, int, dict[int, list[DerivationTree]]]] = []
+        self.groups: dict[str, list[list[DerivationTree]]] = {}
+        pending = [tree]
+        while pending:
+            node = pending.pop()
+            if not node.symbol.is_non_terminal or node.read_only or node.sources:
+                continue
+            if node is not tree and node.symbol.name() in shapely:
+                self.nodes.append(node)
+                self.by_name.setdefault(node.symbol.name(), []).append(node)
+            found: dict[tuple[str, int], dict[int, list[DerivationTree]]] = {}
+            for child in node.children:
                 pending.append(child)
-    return edges
+                for identifier, iteration, index in child.origin_repetitions:
+                    if identifier in repetitions:
+                        found.setdefault((identifier, iteration), {}).setdefault(
+                            index, []).append(child)
+            for (identifier, iteration), rounds in found.items():
+                if any(c.read_only for group in rounds.values() for c in group):
+                    continue
+                self.lists.append((node, identifier, iteration, rounds))
+                self.groups.setdefault(identifier, []).extend(rounds.values())
+
+
+def _fresh_copies(nodes: list[DerivationTree]) -> list[DerivationTree]:
+    """Copies of sibling subtrees whose repetition instances are numbered anew."""
+    renumbered: dict[tuple[str, int], int] = {}
+    copies = [node.deepcopy(copy_parent=False) for node in nodes]
+    for copy_ in copies:
+        for node in _subtrees(copy_):
+            if node.origin_repetitions:
+                node.origin_repetitions = [
+                    (i, renumbered.setdefault((i, it), next(_INSTANCES)), r)
+                    for i, it, r in node.origin_repetitions
+                ]
+    return copies
+
+
+def _resizable(grammar: Grammar) -> dict:
+    """The repetitions with fixed bounds that allow more than one length, by identifier."""
+    from fandango.language.grammar.nodes.repetition import Repetition
+
+    found = {}
+    for rule in grammar.rules.values():
+        pending = [rule]
+        while pending:
+            current = pending.pop()
+            if (isinstance(current, Repetition) and current.bounds_constraint is None
+                    and current.internal_max != current.min):
+                found[current.id] = current
+            below = getattr(current, "children", None)
+            pending.extend(below() if callable(below) else below or ())
+            node = getattr(current, "node", None)
+            if node is not None and not callable(below):
+                pending.append(node)
+    return found
+
+
+def _shapely(grammar: Grammar) -> set[str]:
+    """The nonterminals whose derivations take more than one shape: a choice, an optional
+    part or a repetition of varying length is reachable from them."""
+    from fandango.language.grammar.nodes.repetition import Repetition
+
+    varies: set[str] = set()
+    children: dict[str, set[str]] = {}
+    for symbol, rule in grammar.rules.items():
+        name = symbol.name()
+        found = children[name] = set()
+        pending = [rule]
+        while pending:
+            current = pending.pop()
+            inner = getattr(current, "symbol", None)
+            if inner is not None and getattr(inner, "is_non_terminal", False):
+                found.add(inner.name())
+                continue
+            alternatives = getattr(current, "alternatives", None)
+            if alternatives and len(alternatives) > 1:
+                varies.add(name)
+            if isinstance(current, Repetition) and current.internal_max != current.min:
+                varies.add(name)
+            below = getattr(current, "children", None)
+            pending.extend(below() if callable(below) else below or ())
+            node = getattr(current, "node", None)
+            if node is not None and not callable(below):
+                pending.append(node)
+    changed = True
+    while changed:
+        changed = False
+        for name, found in children.items():
+            if name not in varies and found & varies:
+                varies.add(name)
+                changed = True
+    return varies
+
+
+def _profile(tree: DerivationTree) -> tuple[set[tuple[str, str]], int]:
+    """An output's grammar edges and its shape: the derivation with terminal values removed."""
+    edges = set()
+    parts = []
+    pending = [(tree, None)]
+    while pending:
+        node, parent = pending.pop()
+        if node is None:
+            parts.append(")")
+            continue
+        if not node.symbol.is_non_terminal:
+            parts.append("t")
+            continue
+        name = node.symbol.name()
+        if parent is not None:
+            edges.add((parent, name))
+        parts.append("(" + name)
+        pending.append((None, None))
+        for child in reversed(node.children):
+            pending.append((child, name))
+    return edges, hash("".join(parts))
 
 
 # Memory (MB) past which a portfolio drops Fandango's algorithm.
@@ -1189,6 +1541,17 @@ _HORIZON = 300.0
 _GA_KEYS = {"max_nodes", "max_repetitions", "max_repetition_rate", "max_nodes_rate",
             "elitism_rate", "crossover_rate", "mutation_rate", "tournament_size",
             "destruction_rate", "diversity_k", "diversity_weight", "best_effort"}
+
+# The most time (seconds) a source's copies may have saved up.
+_CREDIT_MAX = 60.0
+# What an output that repeats a shape is worth, as a share of one with a new shape.
+_REPEAT_WORTH = 0.1
+# How often a copy tries every move, whatever it has cost; tries after which a move's
+# tally is halved, so that it follows the recent past.
+_MOVE_RETRY = 0.05
+_MOVE_MEMORY = 400
+# New shapes that count as much as one new grammar edge when sources share the time.
+_EDGE_WORTH = 1000.0
 
 # Copies drawn from each valid output, and failed copies in a row before moving on.
 _VARIANTS = 9
