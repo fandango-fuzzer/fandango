@@ -1,5 +1,8 @@
 import itertools
+import os
 import warnings
+import weakref
+from collections import OrderedDict
 from collections import defaultdict
 from collections.abc import Generator, Iterator, Sequence
 from typing import Any, Optional, cast
@@ -27,6 +30,26 @@ from fandango.language.tree_value import TreeValueType
 from fandango.logger import LOGGER
 
 
+
+# Grammars whose compiled parser is kept, most recently used last. A program that derives
+# many grammars (Tablao keeps one per input class: hundreds on PDF) would otherwise keep a
+# parser of hundreds of megabytes for each; a dropped parser is compiled again on next use.
+_MAX_PARSERS = int(os.environ.get("FANDANGO_MAX_PARSERS", 32))
+_PARSERS: "OrderedDict[int, weakref.ref]" = OrderedDict()
+
+
+def _remember_parser(grammar: "Grammar") -> None:
+    key = id(grammar)
+    if key in _PARSERS and _PARSERS[key]() is grammar:
+        _PARSERS.move_to_end(key)
+        return
+    _PARSERS[key] = weakref.ref(grammar)
+    while len(_PARSERS) > _MAX_PARSERS:
+        _, ref = _PARSERS.popitem(last=False)
+        old = ref()
+        if old is not None:
+            old._parser_instance = None
+
 class Grammar(NodeVisitor[list[Node], list[Node]]):
     """Represent a grammar."""
 
@@ -52,6 +75,7 @@ class Grammar(NodeVisitor[list[Node], list[Node]]):
         # and hundreds of megabytes, and most derived grammars are only fuzzed.
         if self._parser_instance is None:
             self._parser_instance = Parser(self.rules)
+        _remember_parser(self)
         return self._parser_instance
 
     @_parser.setter
