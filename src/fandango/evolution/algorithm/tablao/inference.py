@@ -92,6 +92,7 @@ from fandango.evolution.algorithm.tablao.lift import lift
 from fandango.evolution.algorithm.tablao.plan import GenerationPlan
 from fandango.evolution.algorithm.tablao.planner import Planner
 from fandango.evolution.algorithm.tablao.producer import Producer
+from fandango.evolution.algorithm.tablao.reach import graph as _graph
 from fandango.language.grammar.grammar import Grammar
 from fandango.language.grammar.nodes.alternative import Alternative
 from fandango.language.grammar.nodes.concatenation import Concatenation
@@ -404,28 +405,25 @@ def _unbounded(grammar: Grammar) -> set[NonTerminal]:
     """The symbols on or below a recursive cycle (a symbol reachable from its own
     alternatives): an input can hold any number of them. `_symbol_profile` cuts a cycle where
     it re-enters, which leaves the symbols below the cycle's entry counted once."""
-    def direct(node: Node) -> set[NonTerminal]:
-        found, stack = set(), [node]
-        while stack:
-            item = stack.pop()
-            if isinstance(item, NonTerminalNode):
-                found.add(item.symbol)
-                continue
-            stack.extend(item.children())
-        return found
-
-    recursive = [symbol for symbol, node in grammar.rules.items()
-                 if any(symbol in _reachable_from(grammar, child)
-                        for child in direct(node) if child in grammar.rules)]
-    return set().union(*(_reachable_from(grammar, symbol) for symbol in recursive))
+    graph = _graph(grammar)
+    if graph.unbounded is None:
+        recursive = [symbol for symbol in grammar.rules
+                     if any(symbol in graph.reach(child) for child in graph.direct[symbol]
+                            if child in grammar.rules)]
+        graph.unbounded = frozenset().union(*(graph.reach(symbol) for symbol in recursive))
+    return set(graph.unbounded)
 
 
 def _occurrences(grammar: Grammar, start: NonTerminal) -> dict[NonTerminal, float]:
     """The most occurrences of each symbol an input can hold (infinite below recursion)."""
-    occurrences = {start: 1.0, **_symbol_profile(grammar, start, {}, frozenset())}
-    for symbol in _unbounded(grammar):
-        occurrences[symbol] = math.inf
-    return occurrences
+    graph = _graph(grammar)
+    occurrences = graph.occurrences.get(start)
+    if occurrences is None:
+        occurrences = {start: 1.0, **_symbol_profile(grammar, start, {}, frozenset())}
+        for symbol in _unbounded(grammar):
+            occurrences[symbol] = math.inf
+        graph.occurrences[start] = occurrences
+    return dict(occurrences)
 
 
 def splittable_symbols(grammar: Grammar, start: NonTerminal) -> list[NonTerminal]:
@@ -780,20 +778,7 @@ def _nested(grammar: Grammar, depth: dict, split: list[NonTerminal]) -> set[NonT
 
 def _reachable_from(grammar: Grammar, symbol: NonTerminal) -> set[NonTerminal]:
     """The nonterminals `symbol` derives, itself included."""
-    seen: set[NonTerminal] = set()
-    stack = [symbol]
-    while stack:
-        current = stack.pop()
-        if current in seen or current not in grammar.rules:
-            continue
-        seen.add(current)
-        nodes = [grammar.rules[current]]
-        while nodes:
-            node = nodes.pop()
-            if isinstance(node, NonTerminalNode):
-                stack.append(node.symbol)
-            nodes.extend(node.children())
-    return seen
+    return set(_graph(grammar).reach(symbol))
 
 
 def _alternative_index(alternatives: list[Node], node: DerivationTree) -> int | None:

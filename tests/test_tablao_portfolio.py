@@ -4,7 +4,8 @@ import random
 
 from fandango import Fandango
 from fandango.constraints.constraint import Constraint
-from fandango.evolution.algorithm.tablao.inference import ending, specialize
+from fandango.evolution.algorithm.tablao.inference import _unbounded, ending, specialize
+from fandango.evolution.algorithm.tablao.reach import graph
 from fandango.evolution.algorithm.tablao.sampler import (
     PartitionSampler,
     TablaoAlgorithm,
@@ -244,3 +245,19 @@ def test_copies_are_repaired_where_a_length_covers_them():
     mended = sum(algorithm._moves[name + " mended"][0]
                  for name in ("redraw", "splice", "resize"))
     assert mended > plain
+
+
+def test_graph_says_what_each_symbol_derives():
+    grammar, _, _ = _spec(NESTED)
+    names = lambda symbols: {s.name() for s in symbols}  # noqa: E731
+    found = graph(grammar)
+    assert graph(grammar) is found  # worked out once per grammar
+    assert names(found.reach(NonTerminal("<e>"))) == {"<e>", "<op>", "<n>", "<digit>"}
+    assert names(found.reach(NonTerminal("<n>"))) == {"<n>", "<digit>"}
+    assert names(found.reach(NonTerminal("<op>"))) == {"<op>"}
+    assert names(found.reach(NonTerminal("<start>"))) == {
+        "<start>", "<e>", "<op>", "<n>", "<digit>"}
+    assert found.reach(NonTerminal("<absent>")) == frozenset()
+    assert found.names(NonTerminal("<absent>")) == {"<absent>"}
+    # <e> leads back to itself: an input can hold any number of it and of what it derives.
+    assert names(_unbounded(grammar)) == {"<e>", "<op>", "<n>", "<digit>"}

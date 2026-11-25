@@ -57,6 +57,7 @@ from fandango.constraints.expression import ExpressionConstraint
 from fandango.evolution.algorithm.tablao.classifier import FieldKind
 from fandango.evolution.algorithm.tablao.distance import constraint_distance, squash
 from fandango.evolution.algorithm.tablao.plan import GenerationPlan
+from fandango.evolution.algorithm.tablao.reach import graph
 from fandango.evolution.algorithm.tablao.resolvers.base import GenerationContext
 from fandango.evolution.algorithm.tablao.resolvers.residual import ResidualSolver
 from fandango.language.grammar.grammar import Grammar
@@ -107,19 +108,14 @@ def _grammar_nodes(grammar: Grammar):
 def _nested_names(grammar: Grammar, roots: frozenset[str]) -> frozenset[str]:
     """Names of the nonterminals that can occur inside the subtrees of `roots`, and the roots."""
     found = set(roots)
-    stack = [grammar.rules[NonTerminal(name)] for name in roots if NonTerminal(name) in grammar.rules]
-    expanded = set(roots)
-    while stack:
-        node = stack.pop()
-        if isinstance(node, NonTerminalNode):
-            name = node.symbol.name()
-            found.add(name)
-            if name not in expanded and node.symbol in grammar.rules:
-                expanded.add(name)
-                stack.append(grammar.rules[node.symbol])
-            continue
-        stack.extend(node.children())
+    for name in roots:
+        found |= _names_below(grammar, name)
     return frozenset(found)
+
+
+def _names_below(grammar: Grammar, root: str) -> frozenset[str]:
+    """Names of the nonterminals that can occur inside a subtree of `root`, and `root`."""
+    return graph(grammar).names(NonTerminal(root))
 
 
 # Every this many incremental measures of the distance, a full one (`_distance`).
