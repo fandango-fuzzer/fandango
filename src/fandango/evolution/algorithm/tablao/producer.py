@@ -33,6 +33,7 @@ from fandango.evolution.algorithm.tablao.resolvers.base import (
     GenerationContext,
     Resolver,
 )
+from fandango.evolution.algorithm.tablao.resolvers.domain import DomainResolver
 from fandango.evolution.algorithm.tablao.resolvers.local import LocalSearchSolver
 from fandango.evolution.algorithm.tablao.resolvers.residual import ResidualSolver
 from fandango.evolution.algorithm.tablao.resolvers.select import resolver_for
@@ -148,6 +149,8 @@ class Producer:
         self._applied: list[tuple] = []
         self._missed: dict[tuple, int] = {}
         self.fruitless = 0
+        # Per field drawn by rejection: rounds without a value in a row, rounds with one.
+        self._rejections: dict[str, list[int]] = {}
         self._grammar = grammar
         self._plan = plan
         self._start = NonTerminal(start_symbol)
@@ -663,7 +666,10 @@ class Producer:
 
     def _resolver_for(self, field_class: FieldClass) -> Resolver:
         """The resolver for a classified field (`resolvers/select.py`)."""
-        return resolver_for(field_class, weighted=self._count_weights)
+        resolver = resolver_for(field_class, weighted=self._count_weights)
+        if isinstance(resolver, DomainResolver):
+            resolver.tally = self._rejections.setdefault(field_class.field, [0, 0])
+        return resolver
 
 
 # Nodes of a field above which a repair does not draw the field again (`Producer.mend`).

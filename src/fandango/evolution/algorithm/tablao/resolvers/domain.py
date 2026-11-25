@@ -38,6 +38,11 @@ DEFAULT_MAX_TRIES = 64
 _RANGE_WINDOW = 1024
 
 
+# Rounds of rejection sampling without a value, in a row and with none ever found, after
+# which a field gets one try a round (`DomainResolver._rejection_value`).
+_FRUITLESS_ROUNDS = 3
+
+
 class DomainResolver(Resolver):
     """Fills a domain-constrained field by direct sampling, then rejection fallback.
 
@@ -53,6 +58,9 @@ class DomainResolver(Resolver):
         """Initialize with the DOMAIN-classified field and a rejection-fallback budget."""
         self._fc = field_class
         self._max_tries = max_tries
+        # Set by a producer, which keeps it from draw to draw: the rounds of rejection
+        # sampling in a row that found no value for this field, and those that found one.
+        self.tally: list[int] | None = None
 
     def value(
         self, ctx: GenerationContext, field: str
@@ -270,10 +278,22 @@ class DomainResolver(Resolver):
         gigabytes per candidate.
         """
         symbol = NonTerminal(field)
-        for _ in range(self._max_tries):
+        tally = self.tally
+        tries = self._max_tries
+        if tally is not None and not tally[1] and tally[0] >= _FRUITLESS_ROUNDS:
+            # No draw of this field has ever held: a field that spans the tree, whose
+            # constraint reads sizes and offsets that are settled after the fields (ICC's
+            # whole profile, drawn 64 times in every draw of every class for nothing). One
+            # try a round keeps the door open.
+            tries = 1
+        for _ in range(tries):
             tree = ctx.grammar.fuzz(symbol)
             if self._candidate_ok(ctx, field, tree):
+                if tally is not None:
+                    tally[0], tally[1] = 0, tally[1] + 1
                 return tree
+        if tally is not None:
+            tally[0] += 1
         return None
 
     def _satisfies(self, tree) -> bool:
