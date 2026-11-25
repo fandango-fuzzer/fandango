@@ -2049,7 +2049,8 @@ def _ambiguous(grammars: list[Grammar], symbol: NonTerminal) -> bool:
     if any(_reaches_computed_count(grammar, symbol) for grammar in grammars):
         return False
     deadline = time.monotonic() + _PARSE_BUDGET
-    for position, grammar in enumerate(grammars):
+    samples = []
+    for grammar in grammars:
         values = []
         for _ in range(_PARSE_SAMPLES):
             try:
@@ -2058,7 +2059,13 @@ def _ambiguous(grammars: list[Grammar], symbol: NonTerminal) -> bool:
                 continue
             if len(value) <= _PARSE_MAX_LEN:
                 values.append(value)
-        for other, other_grammar in enumerate(grammars):
+        samples.append(values)
+    # One grammar after the other: a grammar's first parse compiles its parser, and only the
+    # parsers of the grammars used last are kept (`Grammar._parser`). Taking the grammars
+    # in turn for each value compiled a parser for nearly every parse where a symbol has
+    # more alternatives than parsers are kept.
+    for other, other_grammar in enumerate(grammars):
+        for position, values in enumerate(samples):
             if other == position:
                 continue
             for value in values:
