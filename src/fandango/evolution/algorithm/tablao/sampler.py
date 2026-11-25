@@ -58,6 +58,7 @@ from fandango.evolution.algorithm.tablao.producer import (
 from fandango.evolution.algorithm.tablao.repetition import (
     count_slots,
     empty_slots,
+    repetitions_present,
     residual_scope,
     slot_bound,
     stratify_counts,
@@ -97,6 +98,8 @@ _UNSOLVED_RETRIES = 8
 # `DEFAULT_MAX_CANDIDATES + _UNSOLVED_RETRIES` draws, so this tries about a hundred.
 _UNPROVEN_PATIENCE = 8
 _UNPROVEN_REDRAWS = 128
+# Seconds the first searches of a class added on a guess get at least.
+_GROWN_FLOOR = 2.0
 # Adaptive random testing inside a class (`use_art`): outputs of a class kept for the value
 # distance (the "forgetting" variant of Chan, Chen and Towey 2006 bounds the comparisons per
 # candidate), candidates per output when they are cheap, and the derivation-tree nodes per
@@ -252,6 +255,8 @@ class _Class:
         self.unproven = unproven
         self.requirement = requirement
         self.misses = 0
+        # Whether the class was added during the run, on a guess (`PartitionSampler.grow`).
+        self.grown = False
         # Modes of the earlier classes of the same structure, and those classes' positions: an
         # input satisfying one of them belongs to the first such class (first match,
         # `inference.py`), not to this one.
@@ -537,6 +542,8 @@ class PartitionSampler:
         # Index of the class that produced the latest output (for the evaluation's
         # inferred-against-declared tables); it plays no part in generation.
         self.last_class: int | None = None
+        # Seconds a step that ends in a valid output takes, lately (set by the caller).
+        self.typical_step = 0.0
         self._max_candidates = DEFAULT_MAX_CANDIDATES
         self._patience = DEFAULT_PATIENCE
         self._art = use_art
@@ -629,6 +636,7 @@ class PartitionSampler:
         except Exception:
             self._barred.add(key)
             return None
+        class_.grown = True
         self._grown.add(key)
         return class_
 
@@ -736,13 +744,19 @@ class PartitionSampler:
             tried.add(id(class_))
             # The class's enumerations left free take the values of its next turn.
             class_.producer.turn = class_.visits
-            # A class that no output has shown to have a member, and whose first search
-            # failed, gets a third of the time from then on: one without any member (its
-            # constraints are opaque calls) would take a full search at every turn until it
-            # retires.
+            # A class that no output has shown to have a member gets less time: one without
+            # any member (its constraints are opaque calls) would take a full search at
+            # every turn until it retires. An inferred class gets a third once its first
+            # search has failed. A class added on a guess (`grow_toward`) gets three typical
+            # steps from the start: one such search took 57 of the 330 seconds of a PHP run.
             deadline = _local.DEADLINE[0]
-            if deadline is not None and class_.unproven is not None and class_.misses:
-                _local.DEADLINE[0] = deadline - (deadline - time.monotonic()) * 2 / 3
+            if deadline is not None and class_.unproven is not None:
+                left = deadline - time.monotonic()
+                if class_.grown and self.typical_step:
+                    left = min(left, max(_GROWN_FLOOR, 3 * self.typical_step))
+                elif class_.grown or class_.misses:
+                    left /= 3
+                _local.DEADLINE[0] = time.monotonic() + left
             try:
                 tree, unseen, key, features, owner = self._best_candidate(class_)
             finally:
@@ -925,6 +939,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
         counts = repetition_bounds(grammar)
         self._gate: list[Constraint | _EmptyCounts] = [
             *self._hard, *(c for c in counts if c not in self._hard)]
+        # The repetition each computed count of the gate counts (`_passes`).
+        self._counted = {id(c): c.repetition_id for c in counts}
         # Symbols a constraint or a computed count names; a free field contains none.
         self._named = {
             match for c in self._gate for match in re.findall(r"<[^<>\s]+>", c.format_as_spec())
@@ -1058,11 +1074,16 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 for g, f, t, b in zip(recent_gain, recent_fresh, recent_spent, barren)]
             rates = [((g + 0.1) / (t + 5.0)) ** _SHARPNESS
                      for g, t in zip(gains, recent_spent)]
-            shares = [max(_MIN_SHARE, r / sum(rates)) for r in rates]
-            # Grafting takes turns only while it has an unused edge to aim at.
+            # Grafting takes turns only while it has an unused edge to aim at. The time is
+            # shared among the sources that take turns: counted in while it waits, grafting
+            # (with the best rate, from its last finds) would leave each of the others the
+            # least share, the slow one as much as the fast one.
             ready = [i for i in range(len(sources)) if kinds[i] != "graft" or (
-                not complete and self._graft_target() is not None)]
-            pick = min(ready or range(len(sources)), key=lambda i: recent_spent[i] / shares[i])
+                not complete and self._graft_target() is not None)] or list(
+                    range(len(sources)))
+            total = sum(rates[i] for i in ready)
+            shares = [max(_MIN_SHARE, r / total) for r in rates]
+            pick = min(ready, key=lambda i: recent_spent[i] / shares[i])
             started = time.monotonic()
             # Seconds the caller takes with this turn's outputs (writing them, running a
             # test on them): no source's time, and the same for a repeat as for a new shape.
@@ -1240,7 +1261,10 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 yield None
                 continue
             # Keep room for the slowest successful steps seen so far.
-            cap = min(_STEP_CAP_MAX, max(cap, 3 * (time.monotonic() - started)))
+            taken = time.monotonic() - started
+            cap = min(_STEP_CAP_MAX, max(cap, 3 * taken))
+            typical = self._sampler.typical_step
+            self._sampler.typical_step = 0.8 * typical + 0.2 * taken if typical else taken
             # The first output of a class stands for it; a later one is one more member.
             self._stands = self._sampler.last_class not in self._classes_out
             self._classes_out.add(self._sampler.last_class)
@@ -1280,9 +1304,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
                         # one and passes on an output its grammar does not parse. Checked
                         # with instances kept apart.
                         tree = _separate_instances(tree)
-                        if key in emitted or not all(
-                            _meets(c, tree) for c in self._gate
-                        ):
+                        if key in emitted or not self._passes(tree):
                             yield None
                             continue
                         emitted.add(key)
@@ -1313,6 +1335,23 @@ class TablaoAlgorithm(GeneticAlgorithm):
 
             LOGGER.warning(
                 f"Tablao: genetic source stopped: {error!r} (errors: {self.genetic_errors})")
+
+    def _passes(self, tree: DerivationTree) -> bool:
+        """Whether `tree` meets every constraint of the gate.
+
+        A computed count whose repetition has no element in the tree holds as far as
+        Fandango's check goes (a repetition without elements is `_EmptyCounts`' part), and
+        that check walks the whole tree to find none: such counts are passed over, after
+        one walk for all of them.
+        """
+        present = repetitions_present(tree)
+        for constraint in self._gate:
+            counted = self._counted.get(id(constraint))
+            if counted is not None and counted not in present:
+                continue
+            if not _meets(constraint, tree):
+                return False
+        return True
 
     def _graft_outputs(self) -> Iterator[DerivationTree | None]:
         """Outputs that use a grammar edge no output has used, made by grafting.
@@ -1418,8 +1457,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
             variant = _separate_instances(mender.mend(variant))
         finally:
             local.DEADLINE[0] = None
-        if str(variant) in self._sampler._emitted or not all(
-                _meets(c, variant) for c in self._gate):
+        if str(variant) in self._sampler._emitted or not self._passes(variant):
             return None
         # The repair may have taken the new part out again.
         return variant if edge in _profile(variant)[0] else None
@@ -1497,7 +1535,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 variant = moves[move]()
                 key = None if variant is None else str(variant)
                 kept = (variant is not None and key not in emitted
-                        and all(_meets(c, variant) for c in self._gate))
+                        and self._passes(variant))
             except Exception:
                 kept = False
             if kept:
@@ -1544,7 +1582,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
             try:
                 variant = self._redraw(tree, free)
                 key = str(variant)
-                kept = key not in emitted and all(_meets(c, variant) for c in self._gate)
+                kept = key not in emitted and self._passes(variant)
             except Exception:
                 kept = False
             if kept:

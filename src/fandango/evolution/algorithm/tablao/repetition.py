@@ -241,6 +241,25 @@ def empty_slots(tree: DerivationTree, slots: dict[str, list[tuple[Repetition, li
             yield node, at, item
 
 
+def repetitions_present(tree: DerivationTree) -> set[str]:
+    """The ids of the repetitions that have an element in `tree` (or in a generator's
+    sources), found in one pass. A computed count whose repetition is not among them has
+    nothing to check, and `DerivationTree.find_by_origin` walks the whole tree to say so:
+    with some hundred counts (ICC) that walk was most of what settling them cost."""
+    present: set[str] = set()
+    stack = [tree]
+    while stack:
+        node = stack.pop()
+        if not node.symbol.is_non_terminal:
+            continue
+        for identifier, _, _ in node.origin_repetitions:
+            present.add(identifier)
+        stack.extend(node._children)
+        if node._sources:
+            stack.extend(node._sources)
+    return present
+
+
 def slot_bound(node: DerivationTree, at: int, item: Repetition, upper: bool = False):
     """The least (or with `upper` the greatest) count of `item` at child index `at` of `node`
     (`empty_slots`), read from what stands before that place, and the node it was read from."""

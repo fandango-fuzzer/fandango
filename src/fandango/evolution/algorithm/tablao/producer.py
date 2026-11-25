@@ -25,6 +25,7 @@ from fandango.evolution.algorithm.tablao.plan import GenerationPlan
 from fandango.evolution.algorithm.tablao.repetition import (
     count_slots,
     empty_slots,
+    repetitions_present,
     slot_bound,
 )
 from fandango.evolution.algorithm.tablao.resolvers.base import (
@@ -418,14 +419,29 @@ class Producer:
         changed = False
         for _ in range(rounds):
             progressed = False
+            # Which repetitions have elements in the tree and where one has none, for all
+            # the counts in one pass; read again after a repair, which changes the tree.
+            index = None
             for constraint in self._repetition_bounds:
+                if index is None:
+                    empties: dict[int, list] = {}
+                    for slot in empty_slots(ctx.tree, self._count_slots):
+                        empties.setdefault(id(slot[2].bounds_constraint), []).append(slot)
+                    index = (repetitions_present(ctx.tree), empties)
+                unfilled = index[1].get(id(constraint))
+                has_elements = constraint.repetition_id in index[0]
+                if not unfilled and not has_elements:
+                    continue  # no element and no place for one: nothing to count
                 # The draw changed trees in place, so a fitness cached under a tree's hash
                 # may belong to an earlier state of it.
                 constraint.cache.clear()
                 # Fandango sees a repetition through its elements: one without any is
                 # filled here.
-                if self._fit_counts(ctx, constraint, empty=True):
-                    progressed = changed = True
+                if unfilled and self._fit_counts(ctx, constraint, empty=True, slots=unfilled):
+                    progressed = changed = has_elements = True
+                    index = None
+                if not has_elements:
+                    continue
                 try:
                     fitness = constraint.fitness(ctx.tree)
                     if fitness.success or fitness.suggestion is None:
@@ -445,14 +461,17 @@ class Producer:
                         self._writable(replacement)
                     ctx.tree = ctx.tree.replace_multiple(self._grammar, replacements)
                     progressed = changed = True
+                    index = None
                 elif self._fit_counts(ctx, constraint, empty=False):
                     # Fandango's repair refused: the counts ask for more than a tree holds.
                     progressed = changed = True
+                    index = None
             if not progressed:
                 break
         return changed
 
-    def _fit_counts(self, ctx: GenerationContext, constraint, empty: bool) -> bool:
+    def _fit_counts(self, ctx: GenerationContext, constraint, empty: bool,
+                    slots: list | None = None) -> bool:
         """Meet the computed counts that Fandango's repair leaves as they are.
 
         Fandango draws a few elements for a repetition with a computed count (`<byte>{f(<len>)}`)
@@ -463,7 +482,8 @@ class Producer:
         random bytes asks for 32,768 on average) is refused: the field the count is read from
         is then drawn again, if no constraint decides it, until its count fits the nodes the
         tree has left. Without `empty` only the second case is looked at, for the repetitions
-        that have elements. Returns whether the tree changed.
+        that have elements. `slots` are the places without an element where the caller has
+        found them already (`empty_slots`). Returns whether the tree changed.
         """
         tree = ctx.tree
         room = float(nodes.MAX_SAFE_NODES - tree.size())
@@ -472,7 +492,8 @@ class Producer:
         # Counts that do not fit: (field read, elements present, node below which it must not lie).
         large: list[tuple[DerivationTree | None, int, DerivationTree]] = []
         if empty:
-            for holder, at, item in empty_slots(tree, self._count_slots):
+            found = slots if slots is not None else empty_slots(tree, self._count_slots)
+            for holder, at, item in found:
                 if item.bounds_constraint is not constraint or at > len(holder.children):
                     continue
                 if holder.read_only:
