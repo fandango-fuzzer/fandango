@@ -49,6 +49,7 @@ from __future__ import annotations
 import math
 import random
 import time
+from collections.abc import Callable
 
 from fandango.constraints.comparison import ComparisonConstraint
 from fandango.constraints.constraint import Constraint
@@ -227,6 +228,9 @@ class LocalSearchSolver(ResidualSolver):
         super().__init__(grammar, plan.residual_fields, constraints)
         self._max_steps = max_steps
         self._restart_after = max(1, restart_after)
+        # Called with the context after every restart: the producer settles the computed
+        # counts of the fresh draw, as it does for a first draw.
+        self.after_restart: Callable[[GenerationContext], object] | None = None
         self._max_nodes = max_nodes
         nested = _nested_names(grammar, plan.residual_fields)
         seen = {id(c) for c in constraints}
@@ -526,16 +530,18 @@ class LocalSearchSolver(ResidualSolver):
         """A fresh draw of every residual field, inside its own domain."""
         ctx.tree = self._refuzz_all(ctx.tree)
         self._enter_domains(ctx)
+        if self.after_restart is not None:
+            self.after_restart(ctx)
 
     # --- moves --------------------------------------------------------------------
 
-    def _sites(self) -> list[tuple[DerivationTree, str]]:
-        """The nonterminal nodes inside the residual fields that a move may change, each with
-        the residual field it lies in."""
+    def _sites(self, fields=None) -> list[tuple[DerivationTree, str]]:
+        """The nonterminal nodes inside the residual fields (or those of `fields`) that a
+        move may change, each with the residual field it lies in."""
         sites: list[tuple[DerivationTree, str]] = []
         seen: set[int] = set()
         generators = self._grammar.generators
-        for field in self._fields:
+        for field in self._fields if fields is None else fields:
             stack = list(reversed(self._roots[field]))
             while stack:
                 node = stack.pop()
@@ -549,10 +555,27 @@ class LocalSearchSolver(ResidualSolver):
         return sites
 
     def _choose(self) -> tuple[str, DerivationTree, str] | None:
-        """A random move: (kind, node, the residual field the node lies in), or None."""
+        """A random move: (kind, node, the residual field the node lies in), or None.
+
+        The move is made inside a field that a constraint still missed can depend on (as
+        WalkSAT flips a variable of an unsatisfied clause): a change anywhere else cannot
+        bring the tree closer. Half the moves take one of those fields at random and then a
+        node inside it, so that a field of a few nodes (a header's check bits) gets its moves
+        next to one of thousands (the data the same constraints read).
+        """
         sites = self._sites()
         if not sites:
             return None
+        missed = {key for key, part in (self._parts or {}).items() if part > 0.0}
+        if missed:
+            fields = [field for field in self._fields
+                      if any(id(c) in missed for c in self._affected(field))]
+            if fields and len(fields) < len(self._fields) or len(fields) > 1:
+                if random.random() < 0.5:
+                    fields = [random.choice(fields)]
+                focused = self._sites(fields)
+                if focused:
+                    sites = focused
         steps = [site for site in sites if self._steppable(site[0])]
         repeats = [site for site in sites if self._repetition_groups(site[0])]
         kinds = ["regrow"] + (["repeat"] if repeats else []) + (["step"] if steps else [])

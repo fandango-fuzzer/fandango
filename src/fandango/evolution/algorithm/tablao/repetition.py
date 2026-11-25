@@ -20,12 +20,14 @@ remain data.
 Key entry points:
     stratify_counts(grammar, constraints, residual) -- a grammar whose counts are drawn first
     residual_scope(grammar, plan)                   -- what a class's residual constraints read
+    count_slots(grammar), empty_slots(tree, slots)  -- computed counts of empty repetitions
 """
 
 from __future__ import annotations
 
 import copy
 import random
+from collections.abc import Iterator
 
 from fandango.evolution.algorithm.tablao.counting import _single_character
 from fandango.language.grammar.grammar import Grammar
@@ -35,6 +37,8 @@ from fandango.language.grammar.nodes.node import Node
 from fandango.language.grammar.nodes.non_terminal import NonTerminalNode
 from fandango.language.grammar.nodes.repetition import Repetition
 from fandango.language.grammar.nodes.terminal import TerminalNode
+from fandango.language.symbols.non_terminal import NonTerminal
+from fandango.language.tree import DerivationTree
 
 # Largest repetition bound whose counts are a category.
 MAX_COUNT = 16
@@ -188,3 +192,61 @@ def stratify_counts(grammar: Grammar, constraints=(), residual: frozenset[str] =
     stratified.generators = dict(grammar.generators)
     stratified.prime()
     return stratified
+
+
+def count_slots(grammar: Grammar) -> dict[str, list[tuple[Repetition, list[Node]]]]:
+    """Per nonterminal whose rule is one sequence: its repetitions with a computed count,
+    each with the items that stand before it in the sequence.
+
+    Fandango finds a repetition in a tree through its elements, so it neither checks nor
+    repairs a computed count where the repetition has none. In these rules the place of the
+    missing elements can be told from the items before it (`empty_slots`).
+    """
+    slots: dict[str, list[tuple[Repetition, list[Node]]]] = {}
+    for symbol, rule in grammar.rules.items():
+        items = list(rule.children()) if isinstance(rule, Concatenation) else [rule]
+        for at, item in enumerate(items):
+            if not isinstance(item, Repetition) or item.bounds_constraint is None:
+                continue
+            before = items[:at]
+            # One child each, or the children that carry a repetition's id.
+            if all(isinstance(b, (NonTerminalNode, TerminalNode, Repetition)) for b in before):
+                slots.setdefault(symbol.name(), []).append((item, before))
+    return slots
+
+
+def empty_slots(tree: DerivationTree, slots: dict[str, list[tuple[Repetition, list[Node]]]]
+                ) -> Iterator[tuple[DerivationTree, int, Repetition]]:
+    """The places in `tree` where a repetition with a computed count has no element: the
+    node, the index among its children where the elements would stand, and the repetition.
+    The index is past the node's children if the node lacks an item of its rule."""
+    stack = [tree]
+    while stack:
+        node = stack.pop()
+        children = node.children
+        stack.extend(children)
+        if not isinstance(node.symbol, NonTerminal):
+            continue
+        for item, before in slots.get(node.symbol.name(), ()):
+            if any(i == item.id for child in children for i, _, _ in child.origin_repetitions):
+                continue  # it has elements: Fandango's check covers it
+            at = 0
+            for earlier in before:
+                if isinstance(earlier, Repetition):
+                    while at < len(children) and any(
+                            i == earlier.id for i, _, _ in children[at].origin_repetitions):
+                        at += 1
+                else:
+                    at += 1
+            yield node, at, item
+
+
+def slot_bound(node: DerivationTree, at: int, item: Repetition, upper: bool = False):
+    """The least (or with `upper` the greatest) count of `item` at child index `at` of `node`
+    (`empty_slots`), read from what stands before that place, and the node it was read from."""
+    bounds = item.bounds_constraint
+    assert bounds is not None
+    read = bounds.max if upper else bounds.min
+    if at:
+        return read(node.children[at - 1], context_includes_end=True)
+    return read(node, context_includes_end=False)

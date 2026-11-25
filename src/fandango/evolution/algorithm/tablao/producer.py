@@ -22,6 +22,11 @@ from fandango.evolution.algorithm.tablao.generators import (
     refresh_generators,
 )
 from fandango.evolution.algorithm.tablao.plan import GenerationPlan
+from fandango.evolution.algorithm.tablao.repetition import (
+    count_slots,
+    empty_slots,
+    slot_bound,
+)
 from fandango.evolution.algorithm.tablao.resolvers.base import (
     CollectionResolver,
     GenerationContext,
@@ -30,7 +35,9 @@ from fandango.evolution.algorithm.tablao.resolvers.base import (
 from fandango.evolution.algorithm.tablao.resolvers.local import LocalSearchSolver
 from fandango.evolution.algorithm.tablao.resolvers.residual import ResidualSolver
 from fandango.evolution.algorithm.tablao.resolvers.select import resolver_for
+from fandango.language.grammar import nodes
 from fandango.language.grammar.grammar import Grammar
+from fandango.language.grammar.nodes.repetition import Repetition
 from fandango.language.symbols.non_terminal import NonTerminal
 from fandango.language.tree import DerivationTree
 
@@ -143,6 +150,10 @@ class Producer:
         self._plan = plan
         self._start = NonTerminal(start_symbol)
         self._repetition_bounds = repetition_bounds(grammar)
+        # Where a computed count's elements stand when the repetition has none, and the
+        # counts whose field no draw could make fit (`_fit_counts`).
+        self._count_slots = count_slots(grammar)
+        self._unfit: dict[int, int] = {}
         self._minimum = minimal_size(grammar.rules.get(self._start))
         # Generator (`:=`) outputs are refreshed from their resolved sources after the field
         # pass; the DERIVED/REFERENCE fields reading them (length/CRC) are then recomputed.
@@ -170,6 +181,8 @@ class Producer:
                     grammar, plan, tuple(residual_constraints),
                     **({} if search_steps is None else {"max_steps": search_steps}),
                 )
+                if self._repetition_bounds:
+                    self._residual_solver.after_restart = self._settle_counts
             else:
                 self._residual_solver = ResidualSolver(
                     grammar, plan.residual_fields, tuple(residual_constraints),
@@ -339,6 +352,10 @@ class Producer:
             if self._local_search:
                 self._after_search(ctx)
             self._settle_counts(ctx)
+        # A field whose value did not fit before the counts were settled (a checksum of a
+        # stream that was not yet valid) has been computed again since.
+        if failed and all(_holds(c, ctx.tree) for c in self._plan.constraints):
+            failed = False
         # A tree whose residual search failed, or that misses a domain constraint, carries
         # the mark, so that a candidate selection can prefer the others.
         if failed or (self._local_search and not (solved and all(
@@ -368,6 +385,10 @@ class Producer:
                 # The draw changed trees in place, so a fitness cached under a tree's hash
                 # may belong to an earlier state of it.
                 constraint.cache.clear()
+                # Fandango sees a repetition through its elements: one without any is
+                # filled here.
+                if self._fit_counts(ctx, constraint, empty=True):
+                    progressed = changed = True
                 try:
                     fitness = constraint.fitness(ctx.tree)
                     if fitness.success or fitness.suggestion is None:
@@ -387,9 +408,131 @@ class Producer:
                         self._writable(replacement)
                     ctx.tree = ctx.tree.replace_multiple(self._grammar, replacements)
                     progressed = changed = True
+                elif self._fit_counts(ctx, constraint, empty=False):
+                    # Fandango's repair refused: the counts ask for more than a tree holds.
+                    progressed = changed = True
             if not progressed:
                 break
         return changed
+
+    def _fit_counts(self, ctx: GenerationContext, constraint, empty: bool) -> bool:
+        """Meet the computed counts that Fandango's repair leaves as they are.
+
+        Fandango draws a few elements for a repetition with a computed count (`<byte>{f(<len>)}`)
+        and then inserts or deletes elements until the count holds. That leaves two cases.
+        A repetition drawn with no element is not found in the tree, so it is neither checked
+        nor repaired: with `empty`, it is filled here to its count. And a count that asks for
+        more elements than a tree may hold (`nodes.MAX_SAFE_NODES`; a count read from two
+        random bytes asks for 32,768 on average) is refused: the field the count is read from
+        is then drawn again, if no constraint decides it, until its count fits the nodes the
+        tree has left. Without `empty` only the second case is looked at, for the repetitions
+        that have elements. Returns whether the tree changed.
+        """
+        tree = ctx.tree
+        room = float(nodes.MAX_SAFE_NODES - tree.size())
+        per = max(1.0, float(constraint.repetition_node.node.distance_to_completion))
+        fills: list[tuple[DerivationTree, int, Repetition, int, int]] = []
+        # Counts that do not fit: (field read, elements present, node below which it must not lie).
+        large: list[tuple[DerivationTree | None, int, DerivationTree]] = []
+        if empty:
+            for holder, at, item in empty_slots(tree, self._count_slots):
+                if item.bounds_constraint is not constraint or at > len(holder.children):
+                    continue
+                if holder.read_only:
+                    continue
+                try:
+                    least, source = slot_bound(holder, at, item)
+                    most, other = slot_bound(holder, at, item, upper=True)
+                except Exception:
+                    continue
+                if least <= 0:
+                    continue
+                if least * per <= room:
+                    fills.append((holder, at, item, least, most))
+                    room -= least * per
+                elif source is None or other is None or source is other:
+                    large.append((source if source is not None else other, 0, holder))
+        else:
+            try:
+                groups = constraint.group_by_repetition_id(
+                    tree.find_by_origin(constraint.repetition_id))
+            except Exception:
+                groups = {}
+            for rounds in groups.values():
+                first = rounds[min(rounds)][0]
+                if first.parent is None or first.parent.read_only:
+                    continue
+                try:
+                    least, source = constraint.min(first, context_includes_end=False)
+                    _most, other = constraint.max(first, context_includes_end=False)
+                except Exception:
+                    continue
+                missing = least - len(rounds)
+                if missing <= 0:
+                    continue
+                if missing * per <= room:
+                    room -= missing * per  # Fandango's repair inserts them
+                elif source is None or other is None or source is other:
+                    large.append((source if source is not None else other, len(rounds),
+                                  first.parent))
+        replacements: list[tuple[DerivationTree, DerivationTree]] = []
+        for holder, at, item, least, most in fills:
+            goal = random.randint(least, max(least, min(most, least + int(room / per))))
+            room -= (goal - least) * per
+            filled = holder.deepcopy(copy_children=True, copy_parent=False, copy_params=False)
+            elements = DerivationTree(holder.symbol)
+            try:
+                item.fuzz(elements, self._grammar, override_iterations_to_perform=goal)
+            except Exception:
+                continue
+            filled.set_children(filled.children[:at] + elements.children + filled.children[at:])
+            replacements.append((holder, filled))
+        if large and self._unfit.get(id(constraint), 0) < _SOURCE_PATIENCE:
+            share = max(0.0, room) / len(large)
+            found = False
+            for source, present, holder in large[:_SOURCE_FIELDS]:
+                if source is None:
+                    continue
+                fresh = self._redrawn(constraint, source, present, holder, per, share)
+                if fresh is not None and not any(
+                        _within(source, target) or _within(target, source)
+                        for target, _new in replacements):
+                    replacements.append((source, fresh))
+                    found = True
+            # A count that no draw of its field makes fit is left alone after a few tries.
+            self._unfit[id(constraint)] = 0 if found else self._unfit.get(id(constraint), 0) + 1
+        if not replacements:
+            return False
+        ctx.tree = ctx.tree.replace_multiple(self._grammar, replacements)
+        return True
+
+    def _redrawn(self, constraint, source: DerivationTree, present: int,
+                 holder: DerivationTree, per: float, share: float) -> DerivationTree | None:
+        """A new draw of `source`, the field a computed count is read from, with which the
+        count needs at most `share` more nodes than the `present` elements take; None if the
+        field is not free to draw or no draw fits."""
+        symbol = source.symbol
+        if (source.read_only or not isinstance(symbol, NonTerminal)
+                or _within(holder, source)):
+            return None  # a count read from the repetition's own node is not a field's value
+        stack = [source]
+        while stack:
+            node = stack.pop()
+            if isinstance(node.symbol, NonTerminal):
+                if (self._plan.kind_of(node.symbol.name()) is not FieldKind.FREE
+                        or self._grammar.is_use_generator(node)):
+                    return None
+                stack.extend(node.children)
+        for _ in range(_SOURCE_DRAWS):
+            try:
+                fresh = self._grammar.fuzz(symbol, max_nodes=fuzz_budget())
+                least = _count_with(constraint, constraint.expr_data_min, fresh)
+                most = _count_with(constraint, constraint.expr_data_max, fresh)
+            except Exception:
+                return None
+            if 0 <= least <= most and (least - present) * per <= share:
+                return fresh
+        return None
 
     def _writable(self, tree: DerivationTree) -> None:
         """Undo the read-only marks a count repair puts on the path to a fully deleted
@@ -472,6 +615,31 @@ def _holds(constraint: Constraint, tree: DerivationTree) -> bool:
 
 
 _MAX_REPAIR_NODES = 50_000
+# Draws of the field a computed count is read from for a count that fits the tree
+# (`Producer._fit_counts`), the fields drawn again in one pass, and the passes in a row
+# without a fitting draw after which a count is left to Fandango's repair alone.
+_SOURCE_DRAWS = 256
+_SOURCE_FIELDS = 8
+_SOURCE_PATIENCE = 4
+
+
+def _within(node: DerivationTree, other: DerivationTree) -> bool:
+    """Whether `node` is `other` or lies below it."""
+    current: DerivationTree | None = node
+    while current is not None:
+        if current is other:
+            return True
+        current = current.parent
+    return False
+
+
+def _count_with(constraint, expr_data, field: DerivationTree):
+    """The count `constraint` computes by `expr_data` when the field it reads is `field`."""
+    expr, _, searches = expr_data
+    local = constraint.local_variables.copy()
+    for name in searches:
+        local[name] = field
+    return constraint.eval(expr, constraint.global_variables, local)
 
 
 def repetition_bounds(grammar: Grammar) -> tuple[Constraint, ...]:

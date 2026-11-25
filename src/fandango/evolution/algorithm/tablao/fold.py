@@ -33,6 +33,11 @@ category-partition testing. A comparison of a field's length with a constant is 
 field's length range: `len(bytes(<payload>)) <= 0` cannot hold for a field of at least one
 byte.
 
+A quantified constraint over the number of children of each node of a symbol
+(`forall <h> in <header>: len(<h>) == 2`, which a specification writes to leave an alternative
+of `<header>` out) is decided where the class's rule for the symbol gives every node the same
+number of children (`child_counts`).
+
 Folding is exact. A field is fixed only if every derivation of the class grammar holds exactly
 one occurrence of it with one possible value, a subexpression is replaced only by a plain
 literal value it takes in every input of the class, and whatever does not fold keeps its
@@ -53,9 +58,11 @@ from fandango.constraints.comparison import ComparisonConstraint
 from fandango.constraints.constraint import Constraint
 from fandango.constraints.expression import ExpressionConstraint
 from fandango.constraints.failing_tree import Comparison
+from fandango.constraints.forall import ForallConstraint
 from fandango.evolution.algorithm.tablao.analyzer import Mode
 from fandango.language.grammar.grammar import Grammar
 from fandango.language.grammar.nodes.alternative import Alternative
+from fandango.language.grammar.nodes.concatenation import Concatenation
 from fandango.language.grammar.nodes.node import Node
 from fandango.language.grammar.nodes.non_terminal import NonTerminalNode
 from fandango.language.grammar.nodes.repetition import Repetition
@@ -626,17 +633,122 @@ def _fold_source(
     return body, {name: searches[name] for name in remaining}, _UNFOLDED
 
 
+def _node_child_count(node: Node) -> int | None:
+    """The number of children `node` gives a tree node in every derivation, or None."""
+    if isinstance(node, (NonTerminalNode, TerminalNode)):
+        return 1
+    if isinstance(node, Alternative):
+        counts = {_node_child_count(alternative) for alternative in node.alternatives}
+        return counts.pop() if len(counts) == 1 else None
+    if isinstance(node, Repetition):
+        if node.bounds_constraint is not None or node._max is None or node.min != node._max:
+            return None
+        inner = _node_child_count(node.node)
+        return None if inner is None else inner * node.min
+    if isinstance(node, Concatenation):
+        total = 0
+        for child in node.children():
+            count = _node_child_count(child)
+            if count is None:
+                return None
+            total += count
+        return total
+    return None
+
+
+def child_counts(grammar: Grammar) -> dict[NonTerminal, int]:
+    """The nonterminals whose every node has the same number of children in `grammar`."""
+    counts: dict[NonTerminal, int] = {}
+    for symbol, rule in grammar.rules.items():
+        if symbol in grammar.generators:
+            continue  # its children are what its generator's output parses to
+        count = _node_child_count(rule)
+        if count is not None:
+            counts[symbol] = count
+    return counts
+
+
+class _ChildCount(ast.NodeTransformer):
+    """Replaces `len(x)` of the placeholders `names` by `count`."""
+
+    def __init__(self, names: set[str], count: int) -> None:
+        self._names = names
+        self._count = count
+
+    def visit_Call(self, node: ast.Call) -> ast.AST:
+        if (isinstance(node.func, ast.Name) and node.func.id == "len" and len(node.args) == 1
+                and not node.keywords and isinstance(node.args[0], ast.Name)
+                and node.args[0].id in self._names):
+            return ast.copy_location(ast.Constant(value=self._count), node)
+        return self.generic_visit(node)
+
+
+def _by_child_count(constraint: ForallConstraint, counts: dict[NonTerminal, int]
+                    ) -> bool | None:
+    """Whether the statement of `forall <v> in <symbol>: ...` holds on every node of
+    `<symbol>`, if it reads `<v>` through `len(<v>)` alone and every such node has the same
+    number of children; None otherwise."""
+    search, statement = constraint.search, constraint.statement
+    if not isinstance(search, RuleSearch) or type(search) is not RuleSearch:
+        return None
+    if search.symbol not in counts:
+        return None
+    if isinstance(statement, ComparisonConstraint):
+        sides = [(statement._left, statement._left_searches),
+                 (statement._right, statement._right_searches)]
+    elif isinstance(statement, ExpressionConstraint):
+        sides = [(statement.expression, statement.searches)]
+    else:
+        return None
+    bound = constraint.bound if isinstance(constraint.bound, str) else constraint.bound.name()
+    env = {**statement.global_variables, **statement.local_variables}
+    values = []
+    for source, searches in sides:
+        if any(not isinstance(found, RuleSearch) or type(found) is not RuleSearch
+               or found.symbol.name() != bound for found in searches.values()):
+            return None
+        body = _ChildCount(set(searches), counts[search.symbol]).visit(
+            ast.parse(source, mode="eval").body)
+        if _names(body) & set(searches):
+            return None  # the node is read in another way as well
+        try:
+            values.append(eval(  # noqa: S307 -- the spec's own constraint expression
+                compile(ast.fix_missing_locations(ast.Expression(body=body)), "<fold>", "eval"),
+                dict(env)))
+        except Exception:
+            return None
+    try:
+        if isinstance(statement, ComparisonConstraint):
+            return bool(_COMPARE[statement._operator.value](*values))
+        return bool(values[0])
+    except Exception:
+        return None
+
+
 def fold_constraint(
     constraint: Constraint,
     fixed: dict[NonTerminal, Any],
     lengths: dict[NonTerminal, int] | None = None,
     cases: dict[NonTerminal, list] | None = None,
     ranges: dict[NonTerminal, tuple[int, int | float]] | None = None,
+    children: dict[NonTerminal, int] | None = None,
+    present: set[NonTerminal] | None = None,
 ) -> Constraint | bool:
     """The constraint folded over the class's fixed fields (and, with `cases`, fields with a
     few literal values), or its truth value if constant. With `ranges`, a comparison of a
     field's length with a constant is decided when every length the field can have decides it
-    alike."""
+    alike. With `children` (`child_counts`), a quantified constraint over the number of
+    children of a symbol's nodes is decided: True if it holds on every node, False if it fails
+    on every node and the symbol is in `present`, the symbols every input holds."""
+    if isinstance(constraint, ForallConstraint):
+        holds = _by_child_count(constraint, children) if children else None
+        if holds:
+            return True
+        search = constraint.search
+        if (holds is False and present is not None and isinstance(search, RuleSearch)
+                and search.symbol in present):
+            return False
+        return constraint
     common = dict(
         local_variables=constraint.local_variables,
         global_variables=constraint.global_variables,
@@ -955,10 +1067,11 @@ def fold_mode(
     literals = literal_values(grammar, singletons - set(fixed), _MAX_CASES) if cases else {}
     ranges = byte_ranges(grammar, singletons - set(fixed)) if cases else {}
     present = {start} | {s for s, n in _min_occurrences(grammar, start).items() if n >= 1}
+    children = child_counts(grammar)
     constraints: list[Constraint] = []
     for constraint in mode.constraints:
         folded = (
-            fold_constraint(constraint, fixed, lengths, literals, ranges)
+            fold_constraint(constraint, fixed, lengths, literals, ranges, children, present)
             if isinstance(constraint, Constraint) else constraint
         )
         if folded is False:
