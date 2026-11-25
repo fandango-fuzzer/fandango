@@ -1,5 +1,6 @@
 """Grafts, the place of repeats, and moves against fresh draws in the Tablao algorithm."""
 
+import gc
 import random
 
 from fandango import Fandango
@@ -10,6 +11,7 @@ from fandango.evolution.algorithm.tablao.caches import (
     kept_nodes,
     shrink_caches,
 )
+from fandango.evolution.algorithm.tablao.collector import YOUNG, paced
 from fandango.evolution.algorithm.tablao.inference import _unbounded, ending, specialize
 from fandango.evolution.algorithm.tablao.reach import graph
 from fandango.evolution.algorithm.tablao.resolvers.base import GenerationContext
@@ -419,6 +421,39 @@ def test_fitness_caches_are_bound_by_the_trees_they_keep():
         for constraint in [*plan.constraints, *(c for field in plan.field_classes.values()
                                                 for c in field.constraints)]:
             assert isinstance(constraint.cache, FitnessCache)
+
+
+def test_collector_keeps_a_slower_pace_while_outputs_are_made():
+    """A candidate is a cycle and takes far more than Python's 700 allocations to build:
+    while a generator of outputs is open the youngest generation is collected every `YOUNG`
+    allocations, and at the pace found once the last one has closed."""
+    grammar, constraints, _ = _spec(SEGMENTS)
+    found = gc.get_threshold()
+    assert 0 < found[0] < YOUNG
+    algorithm = TablaoAlgorithm(grammar, constraints, random_seed=1)
+    assert gc.get_threshold() == found  # the constructor has put it back
+    first, second = algorithm.generate(), algorithm.generate()
+    assert gc.get_threshold() == found  # nothing asked for yet
+    next(first)
+    assert gc.get_threshold() == (YOUNG, *found[1:])
+    next(second)
+    first.close()
+    assert gc.get_threshold() == (YOUNG, *found[1:])  # the second is still open
+    second.close()
+    assert gc.get_threshold() == found
+
+    # A pace that is slower already stays, and so does one set inside the block.
+    try:
+        gc.set_threshold(2 * YOUNG, *found[1:])
+        with paced():
+            assert gc.get_threshold()[0] == 2 * YOUNG
+        assert gc.get_threshold()[0] == 2 * YOUNG
+        gc.set_threshold(*found)
+        with paced():
+            gc.set_threshold(5000, *found[1:])
+        assert gc.get_threshold()[0] == 5000
+    finally:
+        gc.set_threshold(*found)
 
 
 def test_graph_says_what_each_symbol_derives():

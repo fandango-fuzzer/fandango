@@ -38,6 +38,7 @@ from fandango.errors import FandangoGeneratorError
 from fandango.evolution.algorithm.base import GeneticAlgorithm
 from fandango.evolution.algorithm.tablao.analyzer import Mode
 from fandango.evolution.algorithm.tablao.caches import FitnessCache, shrink_caches
+from fandango.evolution.algorithm.tablao.collector import paced
 from fandango.evolution.algorithm.tablao.diversity import (
     profile_distance,
     value_profile,
@@ -984,6 +985,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
     `generate()` yields `max_generations * population_size` outputs, else indefinitely.
     """
 
+    @paced()
     def __init__(
         self,
         grammar: Grammar,
@@ -1108,7 +1110,15 @@ class TablaoAlgorithm(GeneticAlgorithm):
         An output whose shape was put out before is a repeat. The first output of each of
         the sampler's classes and every graft go out in any case; a repeat goes out while it
         is worth its time and takes no place a new shape could have (`_repeats_welcome`).
+
+        Python's cyclic collector keeps a slower pace until the generator ends or is closed
+        (`collector.py`).
         """
+        with paced():
+            yield from self._generated(max_generations)
+
+    def _generated(self, max_generations):
+        """The outputs of `generate`."""
         draws = None if max_generations is None else max_generations * self._population_size
         self._put, self._ran, self._fresh_at = 0, 0.0, 0.0
         sources = [self._partition_outputs()]
@@ -1138,6 +1148,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
         recent_fresh = [0.0] * len(sources)
         complete = False
         next_growth = time.monotonic() + _GROW_EVERY
+        next_weighing = 0.0
         recent_spent = [0.0] * len(sources)
         # Seconds of its own each source has run since its last new edge.
         barren = [0.0] * len(sources)
@@ -1311,7 +1322,11 @@ class TablaoAlgorithm(GeneticAlgorithm):
             self._fresh_cost = fresh_seconds / fresh_made if fresh_made > 0 else math.inf
             # Fandango's algorithm can grow without bound on a large specification (computed
             # counts it draws at random); past the memory budget the sampler goes on alone.
-            if "genetic" in kinds and _footprint_mb() > _MEMORY_MB:
+            # Asking the system for the footprint at every round took 1% of a ZLIB run.
+            if "genetic" not in kinds or time.monotonic() < next_weighing:
+                continue
+            next_weighing = time.monotonic() + _WEIGH_EVERY
+            if _footprint_mb() > _MEMORY_MB:
                 from fandango.logger import LOGGER
 
                 LOGGER.warning("Tablao: memory budget reached, genetic source stopped")
@@ -2138,6 +2153,8 @@ def _profile(tree: DerivationTree) -> tuple[set[tuple[str, str]], int]:
 
 # Memory (MB) past which a portfolio drops Fandango's algorithm.
 _MEMORY_MB = int(os.environ.get("TABLAO_MEMORY_MB", 6000))
+# Seconds between two readings of the footprint.
+_WEIGH_EVERY = 1.0
 
 
 def _footprint_mb() -> int:
