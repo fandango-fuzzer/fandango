@@ -13,7 +13,9 @@ from fandango import Fandango
 from fandango.constraints.repetition_bounds import RepetitionBoundsConstraint
 from fandango.language.parse.parse import parse
 from fandango.language.symbols.non_terminal import NonTerminal
+from fandango.language.symbols.terminal import Terminal
 from fandango.language.tree import DerivationTree
+from fandango.language.tree_value import TreeValue
 
 
 @pytest.mark.parametrize("constructor", [lambda e: e, lambda e: NonTerminal(e)])
@@ -151,3 +153,48 @@ def test_repaired_repetitions_keep_enclosing_repetitions():
                 assert kinds == ["plus", "repetition"], str(tree)
             else:
                 assert kinds == ["plus"], str(tree)
+
+
+def test_value_is_the_values_of_the_children_appended_in_order():
+    """A tree's value is built in parts and joined once; it is what appending the values
+    of the children one by one gives, for strings, bytes and bits in any mix, and it fails
+    where that fails (bits that do not fill a byte before a string or bytes, a string
+    that has no encoding)."""
+
+    def appended(tree: DerivationTree) -> TreeValue:
+        if tree.symbol.is_terminal:
+            return tree.symbol.value()
+        value = TreeValue.empty()
+        for child in tree.children:
+            value = value.append(appended(child))
+        return value
+
+    def outcome(function, tree):
+        try:
+            value = function(tree)
+        except Exception as error:  # noqa: BLE001
+            return type(error), str(error)
+        return type(value._value), value._value, value._trailing_bits
+
+    rng = random.Random(1)
+    strings = [Terminal(text) for text in ("a", "bc", "", "é", "\udc80", "0")]
+    blobs = [Terminal(blob) for blob in (b"a", b"\x00\xff", b"", b"hello")]
+    bits = [Terminal(0), Terminal(1)]
+
+    def build(depth: int) -> DerivationTree:
+        leaves = rng.choice([strings, blobs, bits, strings + blobs + bits])
+        children = [
+            build(depth - 1)
+            if depth > 0 and rng.random() < 0.35
+            else DerivationTree(rng.choice(leaves))
+            for _ in range(rng.choice([0, 1, 1, 2, 3, 5, 9, 17]))
+        ]
+        return DerivationTree(NonTerminal(f"<n{depth}>"), children)
+
+    failed = 0
+    for _ in range(3000):
+        tree = build(rng.randrange(1, 5))
+        expected = outcome(appended, tree)
+        assert outcome(DerivationTree.value, tree) == expected
+        failed += len(expected) == 2
+    assert 100 < failed < 2900  # both the values and the failures are covered

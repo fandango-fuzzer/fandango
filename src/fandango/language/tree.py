@@ -5,7 +5,13 @@ from collections.abc import Callable, Generator, Iterable, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Optional, TypeVar, cast
 
-from fandango.language.symbols import NonTerminal, Slice, Symbol, Terminal
+from fandango.language.symbols import (
+    NonTerminal,
+    Slice,
+    Symbol,
+    SymbolType,
+    Terminal,
+)
 from fandango.language.tree_value import (
     BYTES_TO_STRING_ENCODING,
     DIRECT_ACCESS_METHODS_BASE_TO_FIRST_ARG_TYPE,
@@ -13,6 +19,7 @@ from fandango.language.tree_value import (
     STRING_TO_BYTES_ENCODING,
     TreeValue,
     TreeValueType,
+    append_parts,
 )
 
 if TYPE_CHECKING:
@@ -1142,25 +1149,68 @@ class DerivationTree:
         if self.symbol.is_terminal:
             return self.symbol.value()
 
-        # The values are appended in the order recursion would append them, as append can change
-        # the left value. (iterator over the remaining children, value of the children so far): the ancestors left
-        # off at a non-terminal child.
-        suspended: list[tuple[Iterator[DerivationTree], TreeValue]] = []
-        children, aggregate = iter(self._children), TreeValue.empty()
+        # Each node's value is its children's appended in order, as `TreeValue.append` appends
+        # them, but kept in parts until the node is done (`append_parts`): the chunks to join,
+        # their kind, and the trailing bits. A child whose chunks can follow its parent's as
+        # they are hands them over, so a value is joined once and not at every level.
+        # `suspended` holds the ancestors left off at a non-terminal child.
+        suspended: list[
+            tuple[Iterator[DerivationTree], Optional[type], list[Any], list[int]]
+        ] = []
+        children = iter(self._children)
+        kind: Optional[type] = None
+        chunks: list[Any] = []
+        bits: list[int] = []
+        terminal = SymbolType.TERMINAL
         while True:
             for child in children:
-                if child.symbol.is_terminal:
-                    aggregate = aggregate.append(child.symbol.value())
-                else:
-                    suspended.append((children, aggregate))
-                    children, aggregate = iter(child._children), TreeValue.empty()
+                symbol = child._symbol
+                if symbol._type is not terminal:
+                    suspended.append((children, kind, chunks, bits))
+                    children, kind, chunks, bits = iter(child._children), None, [], []
                     break
+                leaf = symbol._value
+                value = leaf._value
+                value_kind = type(value)
+                if (
+                    (
+                        value_kind is kind
+                        or (kind is None and value_kind in (str, bytes))
+                    )
+                    and not leaf._trailing_bits
+                    and not bits
+                ):
+                    chunks.append(value)
+                    kind = value_kind
+                else:
+                    kind, bits = append_parts(
+                        kind, chunks, bits, value, leaf._trailing_bits
+                    )
             else:  # all children done
                 if not suspended:
-                    return aggregate
-                child_value = aggregate
-                children, aggregate = suspended.pop()
-                aggregate = aggregate.append(child_value)
+                    return TreeValue(
+                        None if kind is None else kind().join(chunks),
+                        trailing_bits=bits,
+                        allow_empty=True,
+                    )
+                child_kind, child_chunks, child_bits = kind, chunks, bits
+                children, kind, chunks, bits = suspended.pop()
+                if (
+                    child_kind is not None
+                    and (kind is child_kind or kind is None)
+                    and not child_bits
+                    and not bits
+                ):
+                    chunks.extend(child_chunks)
+                    kind = child_kind
+                else:
+                    kind, bits = append_parts(
+                        kind,
+                        chunks,
+                        bits,
+                        None if child_kind is None else child_kind().join(child_chunks),
+                        child_bits,
+                    )
 
     def to_value(self) -> str:
         value = self.value()
