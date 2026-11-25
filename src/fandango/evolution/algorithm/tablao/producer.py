@@ -16,6 +16,7 @@ import random
 from collections.abc import Callable
 
 from fandango.constraints.constraint import Constraint
+from fandango.evolution.algorithm.tablao.caches import shrink_caches
 from fandango.evolution.algorithm.tablao.classifier import FieldClass, FieldKind
 from fandango.evolution.algorithm.tablao.generators import (
     generator_symbols,
@@ -155,6 +156,10 @@ class Producer:
         self._plan = plan
         self._start = NonTerminal(start_symbol)
         self._repetition_bounds = repetition_bounds(grammar)
+        # The constraints of a plan are inference's own (folded, lifted): each comes with
+        # Fandango's cache of 10,000 fitnesses, every failed one keeping a candidate alive.
+        shrink_caches([plan.constraints, self._repetition_bounds,
+                       [field_class.constraints for field_class in plan.field_classes.values()]])
         # Where a computed count's elements stand when the repetition has none, and the
         # counts whose field no draw could make fit (`_fit_counts`).
         self._count_slots = count_slots(grammar)

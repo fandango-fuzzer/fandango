@@ -5,6 +5,11 @@ import random
 from fandango import Fandango
 from fandango.constraints.constraint import Constraint
 from fandango.errors import FandangoGeneratorError
+from fandango.evolution.algorithm.tablao.caches import (
+    FitnessCache,
+    kept_nodes,
+    shrink_caches,
+)
 from fandango.evolution.algorithm.tablao.inference import _unbounded, ending, specialize
 from fandango.evolution.algorithm.tablao.reach import graph
 from fandango.evolution.algorithm.tablao.resolvers.base import GenerationContext
@@ -350,7 +355,7 @@ def test_classes_sharing_a_choice_retire_together():
     def missing(sampler, misses):
         """The sampler's classes of the first value of <a>, each with `misses` misses."""
         sharing = [c for c in sampler._classes if ("<a>", 0) in sampler._choices[id(c)]]
-        for class_, count in zip(sharing, misses):
+        for class_, count in zip(sharing, misses, strict=True):
             class_.unproven, class_.misses = unproven, count
         return sharing
 
@@ -374,6 +379,46 @@ def test_classes_sharing_a_choice_retire_together():
     sharing = missing(sampler, [6, 6, 6, 6])
     sampler._missed(sharing[0])
     assert not any(c.exhausted(sampler._patience) for c in sharing)  # no class holds at all
+
+
+def test_fitness_caches_are_bound_by_the_trees_they_keep():
+    grammar, constraints, hard = _spec(SEGMENTS)
+    length = hard[0]
+    shrink_caches(constraints)
+    assert isinstance(length.cache, FitnessCache)
+    kept = length.cache
+    shrink_caches(constraints)
+    assert length.cache is kept  # a cache that is bounded keeps its entries
+
+    # A fitness that failed keeps the tree of the node it failed on: 7 nodes here.
+    failed = []
+    for text in ("9p9p", "8p8p", "7p7p", "6p6p"):
+        tree = next(iter(grammar.parse_forest(text)))
+        fitness = length.fitness(tree)
+        assert not fitness.success and kept_nodes(fitness) == tree.size()
+        failed.append((hash(tree), fitness, tree.size()))
+    size = failed[0][2]
+    cache = FitnessCache(entries=8, nodes=2 * size)
+    for key, fitness, _ in failed:
+        cache[key] = fitness
+    assert list(cache) == [key for key, _, _ in failed[-2:]]  # two trees' worth of nodes
+    cache = FitnessCache(entries=8, nodes=size - 1)
+    cache[failed[0][0]] = failed[0][1]
+    assert not cache  # larger than the cache: not kept, and no error
+    passed = length.fitness(next(iter(grammar.parse_forest("1p1p"))))
+    assert passed.success and kept_nodes(passed) == 1
+    cache = FitnessCache(entries=3, nodes=1000)
+    for key in range(5):
+        cache[key] = passed
+    assert list(cache) == [2, 3, 4]
+
+    # The constraints inference makes for a class's plan are bounded as well.
+    sampler = PartitionSampler(grammar, constraints)
+    for class_ in sampler._classes:
+        plan = class_.producer._plan
+        for constraint in [*plan.constraints, *(c for field in plan.field_classes.values()
+                                                for c in field.constraints)]:
+            assert isinstance(constraint.cache, FitnessCache)
 
 
 def test_graph_says_what_each_symbol_derives():

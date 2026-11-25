@@ -37,6 +37,7 @@ from fandango.constraints.soft import SoftValue
 from fandango.errors import FandangoGeneratorError
 from fandango.evolution.algorithm.base import GeneticAlgorithm
 from fandango.evolution.algorithm.tablao.analyzer import Mode
+from fandango.evolution.algorithm.tablao.caches import FitnessCache, shrink_caches
 from fandango.evolution.algorithm.tablao.diversity import (
     profile_distance,
     value_profile,
@@ -1043,7 +1044,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
         self._fill_spent = 0.0
         # Every grammar edge an output can use: once all are used, only shapes are new.
         self._all_edges = _reachable_edges(grammar, start_symbol)
-        _shrink_caches(constraints)
+        shrink_caches(constraints)
         _quiet_evaluation_errors()
         self.rejected = 0
         self.yields: dict[int, int] = {}
@@ -1368,15 +1369,16 @@ class TablaoAlgorithm(GeneticAlgorithm):
             constraints = copy.deepcopy(constraints)
         except Exception:
             pass
-        _shrink_caches(constraints)
+        shrink_caches(constraints)
         try:
             genetic = SimpleGeneticAlgorithm(grammar, constraints, **self._ga_args)
             # Its fitness cache keeps 10,000 entries with their failing subtrees, which keep
-            # whole candidates alive (several GB on PDF); a few populations' worth suffices.
-            from cachetools import LRUCache
-
-            genetic.evaluator._fitness_cache = LRUCache(
-                maxsize=4 * self._ga_args["population_size"])
+            # whole candidates alive (several GB on PDF); a few populations' worth suffices,
+            # and no more nodes than a million (`caches.py`).
+            genetic.evaluator._fitness_cache = FitnessCache(
+                entries=4 * self._ga_args["population_size"], nodes=_EVALUATOR_NODES)
+            # The constraints it made for itself (the repetition bounds) as well.
+            shrink_caches(vars(genetic.evaluator))
             emitted = self._sampler._emitted
             barren = 0
             while True:
@@ -2193,39 +2195,11 @@ _EDGE_WORTH = 1000.0
 # New edges a source is taken to find, at most, in as long as it has run without one.
 _BARREN_EDGES = 1.0
 
+# Tree nodes the fitness cache of Fandango's algorithm may keep in a portfolio.
+_EVALUATOR_NODES = 1_000_000
 # Copies drawn from each valid output, and failed copies in a row before moving on.
 _VARIANTS = 9
 _VARIANT_MISSES = 5
-
-
-# Fitness cache entries per constraint. Fandango keeps 10,000, and each entry holds the
-# failing subtrees of a candidate, which keep the whole candidate alive: on PDF the caches of
-# its nested constraints grew past 7 GB. Tablao's search revisits few trees, so a small cache
-# loses little.
-_CACHE_ENTRIES = 64
-
-
-def _shrink_caches(constraints) -> None:
-    """Replace the fitness cache of every constraint, nested ones included."""
-    from cachetools import LRUCache
-
-    from fandango.constraints.base import GeneticBase
-
-    seen: set[int] = set()
-    pending = list(constraints)
-    while pending:
-        item = pending.pop()
-        if id(item) in seen:
-            continue
-        seen.add(id(item))
-        if isinstance(item, (list, tuple, set)):
-            pending.extend(item)
-        elif isinstance(item, dict):
-            pending.extend(item.values())
-        elif isinstance(item, GeneticBase):
-            if isinstance(getattr(item, "cache", None), LRUCache):
-                item.cache = LRUCache(maxsize=_CACHE_ENTRIES)
-            pending.extend(vars(item).values())
 
 
 def _quiet_evaluation_errors() -> None:
