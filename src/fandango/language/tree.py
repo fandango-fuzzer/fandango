@@ -560,15 +560,7 @@ class DerivationTree:
             return res
 
         # Create a new instance without copying the parent
-        copied = DerivationTree(
-            self.symbol,
-            [],
-            sender=self.sender,
-            recipient=self.recipient,
-            sources=[],
-            read_only=self.read_only,
-            origin_repetitions=list(self.origin_repetitions),
-        )
+        copied = self._bare_copy()
         memo[id(self)] = copied
 
         # Deepcopy the children.
@@ -579,33 +571,45 @@ class DerivationTree:
                 node = todo.pop()
                 for child in node._children:
                     if id(child) not in memo:
-                        memo[id(child)] = DerivationTree(
-                            child.symbol,
-                            [],
-                            sender=child.sender,
-                            recipient=child.recipient,
-                            sources=[],
-                            read_only=child.read_only,
-                            origin_repetitions=list(child.origin_repetitions),
-                        )
+                        memo[id(child)] = child._bare_copy()
                         todo.append(child)
                         copied_nodes.append(child)
             for node in copied_nodes:
                 node_copy = memo[id(node)]
-                assert isinstance(node_copy, DerivationTree)
                 kids = [memo[id(c)] for c in node._children]
                 node_copy._children = kids
                 for kid in kids:
                     kid._parent = node_copy
-                if node is not self:
-                    node_copy.sources = copy.deepcopy(node.sources, memo)
+                if node is not self and node._sources:
+                    node_copy.sources = copy.deepcopy(node._sources, memo)
 
         # Set the parent to None or update if necessary
-        if copy_parent:
-            copied._parent = copy.deepcopy(self.parent, memo)
-        if copy_params:
-            copied.sources = copy.deepcopy(self.sources, memo)
+        if copy_parent and self._parent is not None:
+            copied._parent = copy.deepcopy(self._parent, memo)
+        if copy_params and self._sources:
+            copied.sources = copy.deepcopy(self._sources, memo)
 
+        return copied
+
+    def _bare_copy(self) -> "DerivationTree":
+        """
+        A copy of this node alone: without children, sources or parent, as `__deepcopy__`
+        builds every node before it links them. It sets the fields directly instead of
+        calling the constructor, whose checks this node has passed; copying a tree is most
+        of what replacing a subtree costs.
+        """
+        copied = DerivationTree.__new__(DerivationTree)
+        _NODES_CREATED[0] += 1
+        copied.hash_cache = None
+        copied._parent = None
+        copied._sender = self._sender
+        copied._recipient = self._recipient
+        copied._symbol = self._symbol
+        copied._children = []
+        copied._sources = []
+        copied.origin_repetitions = list(self.origin_repetitions)
+        copied.read_only = self.read_only
+        copied._size = None
         return copied
 
     def should_be_serialized_to_bytes(self) -> bool:
