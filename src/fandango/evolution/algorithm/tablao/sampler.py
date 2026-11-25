@@ -98,6 +98,10 @@ _UNSOLVED_RETRIES = 8
 # `DEFAULT_MAX_CANDIDATES + _UNSOLVED_RETRIES` draws, so this tries about a hundred.
 _UNPROVEN_PATIENCE = 8
 _UNPROVEN_REDRAWS = 128
+# The base of the wait of an unproven class after an output that missed, in sampler steps.
+_UNPROVEN_WAIT = 2
+# Classes whose patience the unproven classes sharing a choice have between them.
+_SHARED_CLASSES = 3
 # Seconds the first searches of a class added on a guess get at least.
 _GROWN_FLOOR = 2.0
 # Adaptive random testing inside a class (`use_art`): outputs of a class kept for the value
@@ -255,6 +259,8 @@ class _Class:
         self.unproven = unproven
         self.requirement = requirement
         self.misses = 0
+        # The sampler step from which an unproven class whose output missed has turns again.
+        self.due = 0
         # Whether the class was added during the run, on a guess (`PartitionSampler.grow`).
         self.grown = False
         # Modes of the earlier classes of the same structure, and those classes' positions: an
@@ -532,6 +538,14 @@ class PartitionSampler:
         # A round's order: breadth-first over the classes' choices (`breadth_first`).
         turns = breadth_first([(*i.choices, ("mode", i.mode_index)) for i in classes])
         self._turn = {id(self._classes[position]): rank for rank, position in enumerate(turns)}
+        self._steps = 0
+        # The inferred classes by the choices they make (`_missed`).
+        self._choices: dict[int, tuple] = {}
+        self._sharing: dict[tuple, list[_Class]] = {}
+        for input_class, class_ in zip(classes, self._classes):
+            self._choices[id(class_)] = tuple(input_class.choices)
+            for choice in input_class.choices:
+                self._sharing.setdefault(choice, []).append(class_)
         if use_turns and use_value_turns:
             # The classes of a round take different values of the enumerations they leave free
             # after their first (`turn_values`).
@@ -737,7 +751,14 @@ class PartitionSampler:
         fallback: tuple[DerivationTree, str, set[str], int] | None = None
         fallback_profile: tuple[_Class, dict | None] | None = None
         fallback_holds = False
+        self._steps += 1
+        deadline = _local.DEADLINE[0]
+        error: Exception | None = None
         for _ in range(_DUPLICATE_TRIES):
+            if tried and deadline is not None and time.monotonic() >= deadline:
+                # The step's time is up: a further class would search for nothing, and
+                # the turn would count against it.
+                break
             class_ = self._select(tried)
             if class_ is None:
                 break
@@ -746,35 +767,79 @@ class PartitionSampler:
             class_.producer.turn = class_.visits
             # A class that no output has shown to have a member gets less time: one without
             # any member (its constraints are opaque calls) would take a full search at
-            # every turn until it retires. An inferred class gets a third once its first
-            # search has failed. A class added on a guess (`grow_toward`) gets three typical
-            # steps from the start: one such search took 57 of the 330 seconds of a PHP run.
-            deadline = _local.DEADLINE[0]
+            # every turn until it retires. Once the steps that yield tell how long one
+            # takes, such a class gets three of them: the search of one class added on a
+            # guess took 57 of the 330 seconds of a PHP run. Until then an inferred class
+            # gets a third once its first search has failed, and a guessed one from the
+            # start.
             if deadline is not None and class_.unproven is not None:
                 left = deadline - time.monotonic()
-                if class_.grown and self.typical_step:
+                if self.typical_step:
                     left = min(left, max(_GROWN_FLOOR, 3 * self.typical_step))
                 elif class_.grown or class_.misses:
                     left /= 3
                 _local.DEADLINE[0] = time.monotonic() + left
+            began = time.monotonic()
             try:
                 tree, unseen, key, features, owner = self._best_candidate(class_)
+            except (FandangoGeneratorError, RecursionError) as raised:
+                # A draw that cannot be built is a turn like one that misses: uncounted,
+                # the class stayed the least served and took every step (the first class
+                # of WOFF2, 24 steps in a row).
+                error = raised
+                class_.record_output(False)
+                if class_.unproven is not None:
+                    class_.misses += 1
+                    self._missed(class_)
+                continue
             finally:
                 _local.DEADLINE[0] = deadline
             holds = owner is not None or class_.holds(tree)
+            if not holds and class_.unproven is not None:
+                self._missed(class_)
             class_.record_output(unseen and holds)
             position = self._classes.index(class_) if owner is None else owner
             if unseen and holds:
+                # What a class that yields takes, without the classes tried before it.
+                took = time.monotonic() - began
+                self.typical_step = (0.8 * self.typical_step + 0.2 * took
+                                     if self.typical_step else took)
                 self._remember(class_, self._last_profile)
                 return self._emit(tree, key, features, position)
             if fallback is None or (holds and not fallback_holds):
                 fallback = (tree, key, features, position)
                 fallback_profile = (class_, self._last_profile)
                 fallback_holds = holds
-        assert fallback is not None
+        if fallback is None:
+            assert error is not None
+            raise error
         if fallback_profile is not None:
             self._remember(*fallback_profile)
         return self._emit(*fallback)
+
+    def _missed(self, class_: _Class) -> None:
+        """Note that an output of an unproven class missed.
+
+        The class waits `_UNPROVEN_WAIT ** misses` steps: its first tries come at once, and
+        a class without any member then leaves the turns to the classes that yield. Where
+        other classes do yield, the misses of the classes that share a choice count
+        together: once each of them has missed, none has held and they have as many misses
+        between them as retire `_SHARED_CLASSES` classes, all retire (WOFF2's 27 classes of
+        a directory with one entry, which the font data decides and no draw can choose).
+        """
+        class_.due = self._steps + _UNPROVEN_WAIT ** class_.misses
+        for choice in self._choices.get(id(class_), ()):
+            sharing = self._sharing[choice]
+            if (all(c.unproven is not None and c.misses for c in sharing)
+                    and sum(c.misses for c in sharing) >= _SHARED_CLASSES * _UNPROVEN_PATIENCE
+                    and any(c.unproven is None for c in self._classes)):
+                for other in sharing:
+                    other.misses = max(other.misses, _UNPROVEN_PATIENCE)
+
+    @property
+    def spent(self) -> bool:
+        """Whether every class has retired: no step can yield until a class is added."""
+        return all(class_.exhausted(self._patience) for class_ in self._classes)
 
     def _remember(self, class_: _Class, profile: dict | None) -> None:
         """Keep an output's value profile in its class's memory and in the run's."""
@@ -808,9 +873,21 @@ class PartitionSampler:
             class_ for class_ in self._classes if not class_.exhausted(self._patience)
         ] or self._classes
         active = [class_ for class_ in active if id(class_) not in skip]
+        due = [class_ for class_ in active if class_.due <= self._steps]
+        if not due and skip:
+            return None  # the classes left are waiting after a miss (`_UNPROVEN_WAIT`)
+        active = due or active
         if not active:
             return None
-        return min(active, key=lambda class_: (class_.visits, self._turn[id(class_)]))
+        if skip:
+            # After a class without an output in this step, one known to have members:
+            # the tries of the classes that may have none then come one to a step, each
+            # followed by an output, instead of four to a step without any.
+            return min(active, key=lambda class_: (
+                class_.unproven is not None, class_.visits, self._turn[id(class_)]))
+        # Of the least served, a class known to have members comes first.
+        return min(active, key=lambda class_: (
+            class_.visits, class_.unproven is not None, self._turn[id(class_)]))
 
     def _best_candidate(
         self, class_: _Class
@@ -1080,8 +1157,11 @@ class TablaoAlgorithm(GeneticAlgorithm):
             # shared among the sources that take turns: counted in while it waits, grafting
             # (with the best rate, from its last finds) would leave each of the others the
             # least share, the slow one as much as the fast one.
-            ready = [i for i in range(len(sources)) if kinds[i] != "graft" or (
-                not complete and self._graft_target() is not None)] or list(
+            # Nor does the sampler while every one of its classes has retired.
+            ready = [i for i in range(len(sources)) if (
+                kinds[i] == "genetic"
+                or kinds[i] == "graft" and not complete and self._graft_target() is not None
+                or kinds[i] == "partition" and not self._sampler.spent)] or list(
                     range(len(sources)))
             total = sum(rates[i] for i in ready)
             shares = [max(_MIN_SHARE, r / total) for r in rates]
@@ -1265,8 +1345,6 @@ class TablaoAlgorithm(GeneticAlgorithm):
             # Keep room for the slowest successful steps seen so far.
             taken = time.monotonic() - started
             cap = min(_STEP_CAP_MAX, max(cap, 3 * taken))
-            typical = self._sampler.typical_step
-            self._sampler.typical_step = 0.8 * typical + 0.2 * taken if typical else taken
             # The first output of a class stands for it; a later one is one more member.
             self._stands = self._sampler.last_class not in self._classes_out
             self._classes_out.add(self._sampler.last_class)

@@ -4,8 +4,10 @@ import random
 
 from fandango import Fandango
 from fandango.constraints.constraint import Constraint
+from fandango.errors import FandangoGeneratorError
 from fandango.evolution.algorithm.tablao.inference import _unbounded, ending, specialize
 from fandango.evolution.algorithm.tablao.reach import graph
+from fandango.evolution.algorithm.tablao.resolvers.base import GenerationContext
 from fandango.evolution.algorithm.tablao.sampler import (
     PartitionSampler,
     TablaoAlgorithm,
@@ -278,6 +280,100 @@ def test_graft_keeps_the_parts_the_output_had():
         assert sorted(set("nmt") & set(text)) == [letter]
         assert text.count(letter) == 1
     assert str(seed) == before
+
+
+# A size that covers an optional tag, which a helper reads back from its own node.
+SIZED = rf"""
+def same(t): return t.to_bytes().decode()
+def two(n): return "%02d" % n
+
+<start> ::= <doc>
+<doc> ::= <size> <body> <tag>?
+<size> ::= <digit> <digit>
+<tag> ::= 't' <digit>
+<body> ::= 'b' <digit>{{1,5}}
+{DIGIT}
+where <tag> == same(<tag>)
+where <size> == two(len(str(<doc>)))
+"""
+
+
+def test_fields_are_computed_again_after_a_part_left_the_tree():
+    grammar, constraints, hard = _spec(SIZED)
+    producer = PartitionSampler(grammar, constraints)._classes[0].producer
+    # A repair took the tag out; its value and the size were recorded while it was there.
+    tree = next(iter(producer._grammar.parse_forest("99b123")))
+    context = GenerationContext(producer._grammar, tree,
+                                live_sources=producer._plan.live_sources)
+    context.record("<tag>", "t7")
+    context.record("<size>", "99")
+    producer._after_search(context)
+    # The helper of the absent tag raised, and the size after it was left as it was.
+    assert "<tag>" not in context.resolved
+    assert str(context.tree) == "06b123"
+    assert all(_meets(c, context.tree) for c in hard)
+
+
+# Two choices, twelve classes.
+PAIRS = """
+<start> ::= <a> <b> <n>
+<a> ::= 'x' | 'y' | 'z'
+<b> ::= 'p' | 'q' | 'r' | 's'
+<n> ::= '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9'
+where int(str(<n>)) > 2
+"""
+
+
+def test_draw_that_cannot_be_built_is_a_turn():
+    random.seed(1)
+    grammar, constraints, hard = _spec(PAIRS)
+    sampler = PartitionSampler(grammar, constraints)
+    first = sampler._select()
+    build = sampler._best_candidate
+
+    def candidate(class_):
+        if class_ is first:
+            raise FandangoGeneratorError("no such value", "<a>")
+        return build(class_)
+
+    sampler._best_candidate = candidate
+    tree = sampler.step()  # the next class has the step's output
+    assert all(_meets(c, tree) for c in hard)
+    assert first.visits == 1
+    assert sampler._select() is not first
+
+
+def test_classes_sharing_a_choice_retire_together():
+    grammar, constraints, _ = _spec(PAIRS)
+    unproven = object()
+
+    def missing(sampler, misses):
+        """The sampler's classes of the first value of <a>, each with `misses` misses."""
+        sharing = [c for c in sampler._classes if ("<a>", 0) in sampler._choices[id(c)]]
+        for class_, count in zip(sharing, misses):
+            class_.unproven, class_.misses = unproven, count
+        return sharing
+
+    sampler = PartitionSampler(grammar, constraints)
+    assert sampler.num_classes == 12 and not sampler.spent
+    sharing = missing(sampler, [6, 6, 6, 6])
+    sampler._missed(sharing[0])
+    # Four classes with a miss each, 24 between them, and the other classes hold.
+    assert all(c.exhausted(sampler._patience) for c in sharing)
+    assert sum(c.exhausted(sampler._patience) for c in sampler._classes) == 4
+    assert sharing[0].due > sampler._steps  # it would have waited for its next turn
+
+    sampler = PartitionSampler(grammar, constraints)
+    sharing = missing(sampler, [7, 7, 7, 0])
+    sampler._missed(sharing[0])
+    assert not any(c.exhausted(sampler._patience) for c in sharing)  # one has not had a turn
+
+    sampler = PartitionSampler(grammar, constraints)
+    for class_ in sampler._classes:
+        class_.unproven = unproven
+    sharing = missing(sampler, [6, 6, 6, 6])
+    sampler._missed(sharing[0])
+    assert not any(c.exhausted(sampler._patience) for c in sharing)  # no class holds at all
 
 
 def test_graph_says_what_each_symbol_derives():
