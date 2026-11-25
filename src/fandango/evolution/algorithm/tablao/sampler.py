@@ -1441,15 +1441,19 @@ class TablaoAlgorithm(GeneticAlgorithm):
         alternatives = getattr(rule, "alternatives", None)
         holding = [a for a in alternatives if child in _direct_nonterminals(a)] if (
             alternatives and len(alternatives) > 1) else [rule]
-        occurrence = None
+        occurrence, least = None, 0
         for _ in range(_GRAFT_DRAWS):
             # Where the child stands in an optional part, draws until it is there.
             taken = random.choice(holding)
             drawn = DerivationTree(symbol)
             taken.fuzz(drawn, grammar, fuzz_budget(minimal_size(taken)))
-            if any(isinstance(c.symbol, NonTerminal) and c.symbol.name() == child
-                   for c in drawn.children):
-                occurrence = drawn
+            if not any(isinstance(c.symbol, NonTerminal) and c.symbol.name() == child
+                       for c in drawn.children):
+                continue
+            anew = self._keep_parts(node, drawn, child)
+            if occurrence is None or anew < least:
+                occurrence, least = drawn, anew
+            if not anew:
                 break
         if occurrence is None:
             return None
@@ -1463,6 +1467,66 @@ class TablaoAlgorithm(GeneticAlgorithm):
             return None
         # The repair may have taken the new part out again.
         return variant if edge in _profile(variant)[0] else None
+
+    def _keep_parts(self, old: DerivationTree, drawn: DerivationTree, child: str) -> int:
+        """Give `drawn`, a new derivation of the node `old`, the parts of `old`.
+
+        A graft is after one new part, the first of `drawn` named `child`. Every other part
+        of `drawn` becomes a copy of the next part of `old` with its symbol, which held in
+        the output `old` comes from, and a part of `drawn` that `old` has no counterpart for
+        goes where its repetition can do with an element fewer. The graft of a chunk into a
+        PNG image is then that image with one chunk more, where a new derivation of the
+        whole image seldom meets the constraints again. Returns the number of other parts
+        that stay as drawn.
+        """
+        available: dict[str, collections.deque[DerivationTree]] = {}
+        for part in old.children:
+            if isinstance(part.symbol, NonTerminal):
+                available.setdefault(part.symbol.name(), collections.deque()).append(part)
+        parts: list[DerivationTree] = []
+        anew: set[int] = set()
+        aimed = None
+        for part in drawn.children:
+            if not isinstance(part.symbol, NonTerminal):
+                parts.append(part)
+                continue
+            name = part.symbol.name()
+            if aimed is None and name == child:
+                aimed = part
+            elif available.get(name):
+                copy_ = _fresh_copies([available[name].popleft()])[0]
+                copy_.origin_repetitions = list(part.origin_repetitions)
+                part = copy_
+            else:
+                anew.add(id(part))
+            parts.append(part)
+        rounds: dict[tuple[str, int], dict[int, list[DerivationTree]]] = {}
+        for part in parts:
+            for identifier, iteration, index in part.origin_repetitions:
+                rounds.setdefault((identifier, iteration), {}).setdefault(index, []).append(part)
+        gone: set[int] = set()
+        for (identifier, iteration), by_index in rounds.items():
+            repetition = self._repetitions.get(identifier)
+            if repetition is None:
+                continue  # a fixed or a computed number of elements
+            count = sum(any(id(p) not in gone for p in group) for group in by_index.values())
+            for index in sorted(by_index, reverse=True):
+                group = [p for p in by_index[index] if id(p) not in gone]
+                if not group or count <= repetition.min:
+                    continue
+                if not all(id(p) in anew for p in group if p.symbol.is_non_terminal):
+                    continue
+                gone.update(id(p) for p in group)
+                count -= 1
+                for later in by_index.values():
+                    for part in later:
+                        part.origin_repetitions = [
+                            (i, it, r - 1) if (i, it) == (identifier, iteration) and r > index
+                            else (i, it, r)
+                            for i, it, r in part.origin_repetitions
+                        ]
+        drawn.set_children([part for part in parts if id(part) not in gone])
+        return len(anew - gone)
 
     def _variants(
         self, tree: DerivationTree, deadline: float

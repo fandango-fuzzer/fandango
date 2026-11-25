@@ -247,6 +247,39 @@ def test_copies_are_repaired_where_a_length_covers_them():
     assert mended > plain
 
 
+# A document of rows; a note or a mark is a part that few documents hold.
+PARTS = rf"""
+<start> ::= <doc>
+<doc> ::= <head> <note>* <row>{{3}} <tail>? | <head> <mark> <row>{{3}}
+<head> ::= <digit>{{6}}
+<note> ::= 'n' <digit>
+<mark> ::= 'm'
+<row> ::= 'r' <digit>{{4}}
+<tail> ::= 't' <digit>{{3}}
+{DIGIT}
+where forall <r> in <row>: int(str(<r>)[1:]) > 100
+"""
+
+
+def test_graft_keeps_the_parts_the_output_had():
+    random.seed(3)
+    grammar, constraints, hard = _spec(PARTS)
+    algorithm = TablaoAlgorithm(grammar, constraints)
+    before = "271828r3141r5926r5358"  # a head and three rows: no note, mark or tail
+    seed = next(iter(grammar.parse_forest(before)))
+    assert all(_meets(c, seed) for c in hard)
+    for child, letter in (("<note>", "n"), ("<mark>", "m"), ("<tail>", "t")):
+        tree = algorithm._grafted(seed, ("<doc>", child), algorithm.sampler.mender)
+        assert tree is not None and all(_meets(c, tree) for c in hard)
+        text = str(tree)
+        # The head and the rows are the seed's; of the parts it lacked, only the one aimed at came.
+        assert text[:6] == before[:6]
+        assert [part[:4] for part in text.split("r")[1:]] == before.split("r")[1:]
+        assert sorted(set("nmt") & set(text)) == [letter]
+        assert text.count(letter) == 1
+    assert str(seed) == before
+
+
 def test_graph_says_what_each_symbol_derives():
     grammar, _, _ = _spec(NESTED)
     names = lambda symbols: {s.name() for s in symbols}  # noqa: E731
