@@ -348,8 +348,9 @@ class Producer:
         failed = False
         for field in self._plan.order:
             field_class = self._plan.field_classes[field]
-            if keep and field_class.kind is not FieldKind.RESIDUAL and all(
-                    _holds(c, ctx.tree) for c in field_class.constraints):
+            if keep and field_class.kind is not FieldKind.RESIDUAL and (
+                    all(_holds(c, ctx.tree) for c in field_class.constraints)
+                    or self._too_large_to_draw(ctx, field, field_class)):
                 current = ctx.value_of(field)
                 if current is not None:
                     ctx.record(field, current)
@@ -592,6 +593,17 @@ class Producer:
                 return fresh
         return None
 
+    def _too_large_to_draw(self, ctx: GenerationContext, field: str,
+                           field_class: FieldClass) -> bool:
+        """Whether a repair leaves a field that is drawn at random until its constraints
+        hold (`DomainResolver`) as it is: one that spans much of the tree. Drawing all of an
+        ICC profile again until its sizes agree finds nothing, and took a third of a
+        repair; its constraint reads counts and offsets that are settled after the fields."""
+        if field_class.kind not in (FieldKind.DOMAIN, FieldKind.CARDINALITY):
+            return False
+        node = ctx.node_of(field)
+        return node is not None and node.size() > _MEND_NODES
+
     def _writable(self, tree: DerivationTree) -> None:
         """Undo the read-only marks a count repair puts on the path to a fully deleted
         repetition (they keep Fandango's mutations from regrowing it); left in place, they
@@ -654,6 +666,8 @@ class Producer:
         return resolver_for(field_class, weighted=self._count_weights)
 
 
+# Nodes of a field above which a repair does not draw the field again (`Producer.mend`).
+_MEND_NODES = 64
 # Fresh draws that stand in for one search by moves (`Producer.produce_one`).
 _REDRAWS = 64
 # Passes over the fields recomputed after a generator output changed (`_resolve_post_generator`).
