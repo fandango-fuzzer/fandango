@@ -391,12 +391,21 @@ class DerivationTree:
             symbol = NonTerminal(symbol)
         else:
             assert isinstance(symbol, NonTerminal)
+        # Every node of the tree is visited at every search, so each visit is kept short:
+        # a symbol is told by its name first, and by `==` only where the name is the same.
+        kind, name = type(symbol), symbol._value._value
         queue = deque([self])
+        take, add = queue.popleft, queue.extend
         while queue:
-            current = queue.popleft()
-            if current.symbol.is_non_terminal and current.symbol == symbol:
-                yield current
-            queue.extend([*current._children, *current._sources])
+            current = take()
+            found = current._symbol
+            if found is symbol or (type(found) is kind and found._value._value == name):
+                if found.is_non_terminal and found == symbol:
+                    yield current
+            if current._children:
+                add(current._children)
+            if current._sources:
+                add(current._sources)
 
     def find_all_trees(self, symbol: NonTerminal | str) -> list["DerivationTree"]:
         warnings.warn(
@@ -419,22 +428,47 @@ class DerivationTree:
         Subtrees are returned in post-order, children before their parent.
         """
         trees = []
-        # (node, is_below_visited): False = expand the node's children next,
-        # True = its children are done, check the node itself.
-        pending: list[tuple[DerivationTree, bool]] = [(self, False)]
+        # Post-order is the reverse of a pre-order that takes the children from the right:
+        # a node is checked when it is taken, and what it has below is put on the stack
+        # from the left, so that the rightmost is taken next.
+        non_terminal = SymbolType.NON_TERMINAL
+        pending: list[DerivationTree] = [self]
+        take, put = pending.pop, pending.append
         while pending:
-            node, is_below_visited = pending.pop()
-            if is_below_visited:
-                if node._is_repetition_origin(node_id):
+            node = take()
+            for origin in node.origin_repetitions:
+                if origin[0] == node_id:
                     trees.append(node)
-                continue
-            pending.append((node, True))
-            pending.extend(
-                (child, False)
-                for child in reversed([*node._children, *node._sources])
-                if child.symbol.is_non_terminal
-            )
+                    break
+            for child in node._children:
+                if child._symbol._type is non_terminal:
+                    put(child)
+            for source in node._sources:
+                if source._symbol._type is non_terminal:
+                    put(source)
+        trees.reverse()
         return trees
+
+    def repetition_origins(self) -> set[str]:
+        """
+        Return the ids of the repetitions that a subtree, or this tree, stems from: the `node_id`s
+        that `find_by_origin` finds a tree for, in one walk for all of them.
+        """
+        origins: set[str] = set()
+        non_terminal = SymbolType.NON_TERMINAL
+        pending: list[DerivationTree] = [self]
+        take, put = pending.pop, pending.append
+        while pending:
+            node = take()
+            for origin in node.origin_repetitions:
+                origins.add(origin[0])
+            for child in node._children:
+                if child._symbol._type is non_terminal:
+                    put(child)
+            for source in node._sources:
+                if source._symbol._type is non_terminal:
+                    put(source)
+        return origins
 
     def _is_repetition_origin(self, node_id: str) -> bool:
         """
@@ -1073,17 +1107,29 @@ class DerivationTree:
         if isinstance(symbol, str):
             symbol = NonTerminal(symbol)
         nodes = []
+        kind, name = type(symbol), symbol._value._value
+        non_terminal = SymbolType.NON_TERMINAL
         # Pre-order, children before sources, as the recursion this replaces
         pending: list[DerivationTree] = [self]
+        take = pending.pop
         while pending:
-            node = pending.pop()
-            if not node.symbol.is_non_terminal:
+            node = take()
+            found = node._symbol
+            if found._type is not non_terminal:
                 continue
-            if node.symbol == symbol and not (exclude_read_only and node.read_only):
+            if (
+                (
+                    found is symbol
+                    or (type(found) is kind and found._value._value == name)
+                )
+                and found == symbol
+                and not (exclude_read_only and node.read_only)
+            ):
                 nodes.append(node)
             if node._sources:
                 pending.extend(reversed(node._sources))
-            pending.extend(reversed(node._children))
+            if node._children:
+                pending.extend(reversed(node._children))
         return nodes
 
     @property

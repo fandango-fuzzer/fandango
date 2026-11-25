@@ -13,6 +13,7 @@ from fandango.constraints.failing_tree import (
     PrioritizedSuggestion,
     Suggestion,
 )
+from fandango.constraints.fitness import ConstraintFitness
 from fandango.constraints.repetition_bounds import RepetitionBoundsConstraint
 from fandango.constraints.soft import SoftValue
 from fandango.evolution import GeneratorWithReturn
@@ -174,13 +175,29 @@ class Evaluator:
         self,
         individual: DerivationTree,
     ) -> tuple[float, list[FailingTree], Suggestion]:
+        # A bound whose repetition has no element in the tree holds as it is, and each bound
+        # walks the whole tree to find that out: one walk tells it for all of them.
+        present = (
+            individual.repetition_origins()
+            if len(self._repetition_bounds_constraints) > 1
+            else None
+        )
         return self._evaluate_constraints(
-            individual, self._repetition_bounds_constraints
+            individual, self._repetition_bounds_constraints, present
         )
 
     def _evaluate_constraints(
-        self, individual: DerivationTree, constraints: Sequence[Constraint]
+        self,
+        individual: DerivationTree,
+        constraints: Sequence[Constraint],
+        repetitions_present: Optional[set[str]] = None,
     ) -> tuple[float, list[FailingTree], Suggestion]:
+        """
+        Evaluate the constraints on the individual.
+
+        :param repetitions_present: If given, the ids of the repetitions with an element in the
+            individual; a repetition bound of another repetition counts as met without being asked.
+        """
         if len(constraints) == 0:
             return 1.0, [], NopSuggestion()
 
@@ -189,7 +206,15 @@ class Evaluator:
         suggestions = []
         for constraint in constraints:
             try:
-                result = constraint.fitness(individual)
+                if (
+                    repetitions_present is not None
+                    and isinstance(constraint, RepetitionBoundsConstraint)
+                    and constraint.repetition_id not in repetitions_present
+                ):
+                    # What its fitness() answers when it finds no tree of its repetition
+                    result = ConstraintFitness(1, 1, True, NopSuggestion())
+                else:
+                    result = constraint.fitness(individual)
                 fitness += result.fitness()
                 failing_trees.extend(result.failing_trees)
                 if result.suggestion is not None:

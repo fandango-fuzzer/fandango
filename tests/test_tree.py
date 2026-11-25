@@ -155,6 +155,48 @@ def test_repaired_repetitions_keep_enclosing_repetitions():
                 assert kinds == ["plus"], str(tree)
 
 
+TWO_COUNTS = """<start> ::= <a> | <b> | <a> ";" <b>
+<a> ::= "a" <n> <x>{int(<n>)}
+<b> ::= "b" <n> <y>{int(<n>)}
+<n> ::= "0" | "1" | "2" | "3"
+<x> ::= "x"
+<y> ::= "y"
+"""
+
+
+def test_repetition_origins_are_the_ids_find_by_origin_finds_trees_for():
+    fandango = Fandango(TWO_COUNTS, use_stdlib=False, use_cache=False)
+    fandango.init_population()
+    evaluator = fandango.fandango.evaluator
+    constraints = evaluator._repetition_bounds_constraints
+    assert len(constraints) == 2
+    seen, failed = set(), 0
+    for text in ("a2xx", "a0", "b1y", "b3yyy", "a1x;b2yy", "a3xxx;b0", "a0;b0"):
+        for broken in (False, True):
+            tree = fandango.grammar.parse(text)
+            assert tree is not None, text
+            if broken:  # another count than the elements there are
+                count = next(tree.find_subtrees("<n>"))
+                digit = "1" if str(count) == "3" else "3"
+                count.set_children([DerivationTree(Terminal(digit))])
+            origins = tree.repetition_origins()
+            for constraint in constraints:
+                found = tree.find_by_origin(constraint.repetition_id)
+                assert bool(found) == (constraint.repetition_id in origins), text
+            seen.add(frozenset(origins))
+            # The evaluator asks only the bounds of the repetitions present, to the same end.
+            plain = evaluator._evaluate_constraints(tree, constraints)
+            quick = evaluator.evaluate_repetition_bounds_constraints(tree)
+            assert quick[0] == plain[0], text
+            assert [id(f.tree) for f in quick[1]] == [id(f.tree) for f in plain[1]]
+            assert [type(s) for s in quick[2].suggestions] == [
+                type(s) for s in plain[2].suggestions
+            ]
+            failed += quick[0] < 1
+    assert len(seen) >= 3  # none, one and both of the repetitions have elements
+    assert failed >= 4
+
+
 def test_value_is_the_values_of_the_children_appended_in_order():
     """A tree's value is built in parts and joined once; it is what appending the values
     of the children one by one gives, for strings, bytes and bits in any mix, and it fails
