@@ -1143,13 +1143,18 @@ class TablaoAlgorithm(GeneticAlgorithm):
         while sources and (draws is None or draws > 0):
             # A source that ends takes its seconds out of `spent`: the run's do not go back.
             self._ran = max(self._ran, sum(spent))
-            # While grammar edges are left, a new edge counts as `_EDGE_WORTH` new shapes;
-            # once every edge is used, new shapes alone share the time. A source that has
-            # run `b` seconds without a new edge finds at most about one per `b` seconds
-            # now, whatever it found before: its first output brings dozens at once, and
-            # that credit would otherwise keep its share for the whole run.
+            # While grammar edges are left, a new edge counts as `_EDGE_WORTH` new shapes,
+            # or as all the shapes found so far where those are fewer; once every edge is
+            # used, new shapes alone share the time. A source that has run `b` seconds
+            # without a new edge finds at most about one per `b` seconds now, whatever it
+            # found before: its first output brings dozens at once, and that credit would
+            # otherwise keep its share for the whole run. Where an output takes seconds
+            # (WOFF2), a thousand shapes are more than the run finds: counted at that, an
+            # edge left the sources that had run as long without one equal shares, whatever
+            # shapes each made of its time.
+            worth = min(_EDGE_WORTH, max(1.0, float(len(shapes))))
             gains = recent_fresh if complete else [
-                min(g, _BARREN_EDGES * (t + 5.0) / (b + 5.0)) + f / _EDGE_WORTH
+                min(g, _BARREN_EDGES * (t + 5.0) / (b + 5.0)) + f / worth
                 for g, f, t, b in zip(recent_gain, recent_fresh, recent_spent, barren)]
             rates = [((g + 0.1) / (t + 5.0)) ** _SHARPNESS
                      for g, t in zip(gains, recent_spent)]
