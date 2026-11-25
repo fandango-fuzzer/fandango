@@ -106,6 +106,8 @@ _UNPROVEN_WAIT = 2
 _SHARED_CLASSES = 3
 # Seconds the first searches of a class added on a guess get at least.
 _GROWN_FLOOR = 2.0
+# Seconds the first searches of an inferred class get while no step has yielded yet.
+_FIRST_TRIES = (4.0, 8.0, 16.0)
 # Adaptive random testing inside a class (`use_art`): outputs of a class kept for the value
 # distance (the "forgetting" variant of Chan, Chen and Towey 2006 bounds the comparisons per
 # candidate), candidates per output when they are cheap, and the derivation-tree nodes per
@@ -767,19 +769,8 @@ class PartitionSampler:
             tried.add(id(class_))
             # The class's enumerations left free take the values of its next turn.
             class_.producer.turn = class_.visits
-            # A class that no output has shown to have a member gets less time: one without
-            # any member (its constraints are opaque calls) would take a full search at
-            # every turn until it retires. Once the steps that yield tell how long one
-            # takes, such a class gets three of them: the search of one class added on a
-            # guess took 57 of the 330 seconds of a PHP run. Until then an inferred class
-            # gets a third once its first search has failed, and a guessed one from the
-            # start.
             if deadline is not None and class_.unproven is not None:
-                left = deadline - time.monotonic()
-                if self.typical_step:
-                    left = min(left, max(_GROWN_FLOOR, 3 * self.typical_step))
-                elif class_.grown or class_.misses:
-                    left /= 3
+                left = self._search_seconds(class_, deadline - time.monotonic())
                 _local.DEADLINE[0] = time.monotonic() + left
             began = time.monotonic()
             try:
@@ -818,6 +809,29 @@ class PartitionSampler:
         if fallback_profile is not None:
             self._remember(*fallback_profile)
         return self._emit(*fallback)
+
+    def _search_seconds(self, class_: _Class, left: float) -> float:
+        """The seconds of the `left` ones of a step that the search of an unproven class gets.
+
+        A class that no output has shown to have a member gets less time: one without any
+        member (its constraints are opaque calls) would take a full search at every turn
+        until it retires. Once the steps that yield tell how long one takes, such a class
+        gets three of them: the search of one class added on a guess took 57 of the 330
+        seconds of a PHP run. Until then nothing tells how long a search that succeeds
+        takes, so an inferred class gets `_FIRST_TRIES` seconds for its first searches, each
+        longer than the one before, then a whole step, then a third; a guessed one gets a
+        third from the start. Where no class is proven at the start (JPG, whose constraints
+        are calls) whole steps for the first searches gave the first two classes 60 of the
+        first 260 seconds of a run for no output, before the classes that solve within 3 to
+        8 seconds had a turn.
+        """
+        if self.typical_step:
+            return min(left, max(_GROWN_FLOOR, 3 * self.typical_step))
+        if class_.grown or class_.misses > len(_FIRST_TRIES):
+            return left / 3
+        if class_.misses < len(_FIRST_TRIES):
+            return min(left, _FIRST_TRIES[class_.misses])
+        return left
 
     def _missed(self, class_: _Class) -> None:
         """Note that an output of an unproven class missed.

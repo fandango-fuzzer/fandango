@@ -2,6 +2,9 @@
 
 import gc
 import random
+import time
+
+import pytest
 
 from fandango import Fandango
 from fandango.constraints.constraint import Constraint
@@ -14,8 +17,10 @@ from fandango.evolution.algorithm.tablao.caches import (
 from fandango.evolution.algorithm.tablao.collector import YOUNG, paced
 from fandango.evolution.algorithm.tablao.inference import _unbounded, ending, specialize
 from fandango.evolution.algorithm.tablao.reach import graph
+from fandango.evolution.algorithm.tablao.resolvers import local as _local
 from fandango.evolution.algorithm.tablao.resolvers.base import GenerationContext
 from fandango.evolution.algorithm.tablao.sampler import (
+    _FIRST_TRIES,
     PartitionSampler,
     TablaoAlgorithm,
     _meets,
@@ -381,6 +386,46 @@ def test_classes_sharing_a_choice_retire_together():
     sharing = missing(sampler, [6, 6, 6, 6])
     sampler._missed(sharing[0])
     assert not any(c.exhausted(sampler._patience) for c in sharing)  # no class holds at all
+
+
+def test_first_searches_of_a_class_are_short_until_a_step_has_yielded():
+    """Until an output tells how long a search that succeeds takes, a class no trial showed
+    feasible gets a few seconds, then more at each try, then a whole step, then a third."""
+    grammar, constraints, _ = _spec(PAIRS)
+    sampler = PartitionSampler(grammar, constraints)
+    class_ = sampler._classes[0]
+    assert not sampler.typical_step and not class_.grown
+    given = []
+    for misses in range(6):
+        class_.misses = misses
+        given.append(sampler._search_seconds(class_, 30.0))
+    assert given == [*_FIRST_TRIES, 30.0, 10.0, 10.0]
+    assert sampler._search_seconds(class_, 3.0) == 1.0  # never more than is left
+    class_.misses, class_.grown = 0, True
+    assert sampler._search_seconds(class_, 30.0) == 10.0  # a guessed class: a third
+    sampler.typical_step = 0.5
+    assert sampler._search_seconds(class_, 30.0) == 2.0  # three steps that yield, or the floor
+    sampler.typical_step = 4.0
+    assert sampler._search_seconds(class_, 30.0) == 12.0
+
+    # A step gives each class it tries its own time, not what the one before left.
+    sampler = PartitionSampler(grammar, constraints)
+    for each in sampler._classes:
+        each.unproven = object()
+    times = []
+
+    def candidate(tried):
+        times.append(_local.DEADLINE[0] - time.monotonic())
+        raise FandangoGeneratorError("no such value", "<a>")
+
+    sampler._best_candidate = candidate
+    _local.DEADLINE[0] = time.monotonic() + 30.0
+    try:
+        with pytest.raises(FandangoGeneratorError):
+            sampler.step()
+    finally:
+        _local.DEADLINE[0] = None
+    assert len(times) > 1 and all(abs(t - _FIRST_TRIES[0]) < 0.5 for t in times)
 
 
 def test_fitness_caches_are_bound_by_the_trees_they_keep():
