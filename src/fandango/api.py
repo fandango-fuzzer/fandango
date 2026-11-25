@@ -477,6 +477,8 @@ class Fandango(FandangoBase):
         solutions = []
 
         self.init_population(extra_constraints=extra_constraints, mode=mode, **settings)
+        assert self.fandango is not None
+        self.fandango.desired_solutions = desired_solutions
         raw_generator = self.generate_solutions(max_generations, mode)
 
         # limit the generator to desired_solutions — no limit if desired_solutions is None

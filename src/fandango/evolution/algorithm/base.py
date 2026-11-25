@@ -28,6 +28,9 @@ DEFAULT_MUTATION_OPERATOR: MutationOperator = SimpleMutation()
 
 
 class GeneticAlgorithm(ABC):
+    # The number of solutions the caller asked for, if any (set by `Fandango.fuzz`).
+    desired_solutions: Optional[int] = None
+
     @abstractmethod
     def __init__(
         self,

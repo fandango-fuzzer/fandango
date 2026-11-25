@@ -70,6 +70,10 @@ from fandango.language.symbols.terminal import Terminal
 from fandango.language.tree import DerivationTree, nodes_created
 
 DEFAULT_MAX_STEPS = 2000
+# Searches by moves that may fail, and rounds of fresh draws, before the classes of a
+# specification change over to the other way (`SearchMode`).
+_MOVE_TRIALS = 2
+_REDRAW_ROUNDS = 8
 DEFAULT_RESTART_AFTER = 200
 DEFAULT_MAX_NODES = 400_000
 # A wall-clock limit (time.monotonic()) for every search, or None; set by the caller.
@@ -187,6 +191,37 @@ def _single_value(value) -> int | None:
     return None
 
 
+class SearchMode:
+    """How the classes of one specification go about a draw that misses a constraint: by
+    the moves of a local search, or by fresh draws.
+
+    Where the constraints are opaque calls that fix fields up from one another (a length,
+    a table reference: JPEG), a move in one field leaves another stale and no search by
+    moves ends, while one draw in some dozens holds after the repair alone. The way in use
+    gives way to the other once it has failed several times without ever having solved a
+    draw: moves after `_MOVE_TRIALS` failed searches, fresh draws after `_REDRAW_ROUNDS`
+    failed rounds (`Producer.produce_one`). The classes share the mode, as their
+    constraints are written the same way; some of them may have no member at all, so a
+    few failures are not held against fresh draws.
+    """
+
+    def __init__(self) -> None:
+        self.moves = True
+        self.solved_by = {True: 0, False: 0}
+        self.failed = 0
+
+    def note(self, solved: bool) -> None:
+        if solved:
+            self.solved_by[self.moves] += 1
+            self.failed = 0
+            return
+        self.failed += 1
+        if not self.solved_by[self.moves] and self.failed >= (
+                _MOVE_TRIALS if self.moves else _REDRAW_ROUNDS):
+            self.moves = not self.moves
+            self.failed = 0
+
+
 class LocalSearchSolver(ResidualSolver):
     """Satisfies residual constraints by local search over the residual fields' subtrees.
 
@@ -231,6 +266,10 @@ class LocalSearchSolver(ResidualSolver):
         # Called with the context after every restart: the producer settles the computed
         # counts of the fresh draw, as it does for a first draw.
         self.after_restart: Callable[[GenerationContext], object] | None = None
+        # Whether a search makes moves (`SearchMode`); the partition sampler gives its
+        # classes one mode to share. Short searches (probes, mends) keep to moves.
+        self.mode = SearchMode()
+        self._adaptive = max_steps >= DEFAULT_MAX_STEPS
         self._max_nodes = max_nodes
         nested = _nested_names(grammar, plan.residual_fields)
         seen = {id(c) for c in constraints}
@@ -299,14 +338,26 @@ class LocalSearchSolver(ResidualSolver):
         self._suggestion_repair(ctx)
         if self._satisfied(ctx.tree):
             return True
-        if not self._fields:
+        if not self._fields or not self.moves:
             return False
         try:
-            return self._search(ctx)
+            solved = self._search(ctx)
         finally:
             # Fitness caches hold every tree the search visited.
             for constraint in self._objective:
                 constraint.cache.clear()
+        self.note(solved)
+        return solved
+
+    @property
+    def moves(self) -> bool:
+        """Whether a search makes moves; if not, the producer draws anew instead."""
+        return self.mode.moves or not self._adaptive
+
+    def note(self, solved: bool) -> None:
+        """Record how a search by moves, or a round of fresh draws, ended."""
+        if self._adaptive:
+            self.mode.note(solved)
 
     # --- search -------------------------------------------------------------------
 
@@ -532,6 +583,8 @@ class LocalSearchSolver(ResidualSolver):
         self._enter_domains(ctx)
         if self.after_restart is not None:
             self.after_restart(ctx)
+        # As for a first draw: the constraints that assign a field (`x == f(...)`).
+        self._suggestion_repair(ctx)
 
     # --- moves --------------------------------------------------------------------
 

@@ -146,6 +146,7 @@ class Producer:
         self.base_turns: tuple[tuple, ...] = ()
         self._applied: list[tuple] = []
         self._missed: dict[tuple, int] = {}
+        self.fruitless = 0
         self._grammar = grammar
         self._plan = plan
         self._start = NonTerminal(start_symbol)
@@ -212,6 +213,19 @@ class Producer:
         turns, instead of costing every later turn a failed search (XML's attribute and
         tag-end choices, which its well-formedness constraints tie together)."""
         tree = self._produce_required()
+        solver = self._residual_solver
+        if isinstance(solver, LocalSearchSolver) and not solver.moves:
+            # Fresh draws in the place of the search's moves (`LocalSearchSolver.moves`):
+            # each is repaired as a first draw is, and the first that holds is taken.
+            from fandango.evolution.algorithm.tablao.resolvers.local import _expired
+
+            draws = 1
+            while getattr(tree, "unsolved", False) and draws < _REDRAWS and not _expired():
+                tree = self._produce_required()
+                draws += 1
+            solver.note(not getattr(tree, "unsolved", False))
+            # Draws in a row that all missed a constraint (`_Class.exhausted`).
+            self.fruitless = self.fruitless + draws if getattr(tree, "unsolved", False) else 0
         if self._applied and getattr(tree, "unsolved", False):
             for turn in self._applied:
                 self._missed[turn] = self._missed.get(turn, 0) + 1
@@ -309,6 +323,22 @@ class Producer:
         for mixture in getattr(self._requirement, "mixtures", ()):
             # After the value turns, which may give a family's members one alternative again.
             skeleton = self._mix(skeleton, mixture)
+        return self._complete(skeleton)
+
+    def mend(self, tree: DerivationTree) -> DerivationTree:
+        """Bring `tree` back to validity after one of its parts was replaced (a graft, see
+        `TablaoAlgorithm`), changing it in place where it can.
+
+        The tree met every constraint before the replacement, so a field whose constraints
+        still hold keeps its value; the others are resolved as in a new draw, then counts,
+        generator outputs and derived fields are settled and the residual search repairs
+        what is left. The result is marked `unsolved` like a draw that misses a constraint.
+        """
+        return self._complete(tree, keep=True)
+
+    def _complete(self, skeleton: DerivationTree, keep: bool = False) -> DerivationTree:
+        """Resolve the plan's fields on `skeleton`; with `keep`, only those whose
+        constraints do not hold on it already."""
         ctx = GenerationContext(
             self._grammar,
             skeleton,
@@ -316,7 +346,14 @@ class Producer:
         )
         failed = False
         for field in self._plan.order:
-            resolver = self._resolver_for(self._plan.field_classes[field])
+            field_class = self._plan.field_classes[field]
+            if keep and field_class.kind is not FieldKind.RESIDUAL and all(
+                    _holds(c, ctx.tree) for c in field_class.constraints):
+                current = ctx.value_of(field)
+                if current is not None:
+                    ctx.record(field, current)
+                continue
+            resolver = self._resolver_for(field_class)
             if isinstance(resolver, CollectionResolver):
                 resolver.apply(ctx, field)
                 continue
@@ -596,6 +633,8 @@ class Producer:
         return resolver_for(field_class, weighted=self._count_weights)
 
 
+# Fresh draws that stand in for one search by moves (`Producer.produce_one`).
+_REDRAWS = 64
 # Passes over the fields recomputed after a generator output changed (`_resolve_post_generator`).
 _POST_GENERATOR_ROUNDS = 3
 # Draws for a tree that meets the class's requirement (`Producer.produce_one`).

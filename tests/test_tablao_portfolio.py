@@ -1,0 +1,215 @@
+"""Grafts, the place of repeats, and moves against fresh draws in the Tablao algorithm."""
+
+import random
+
+from fandango import Fandango
+from fandango.constraints.constraint import Constraint
+from fandango.evolution.algorithm.tablao.inference import ending, specialize
+from fandango.evolution.algorithm.tablao.sampler import (
+    PartitionSampler,
+    TablaoAlgorithm,
+    _meets,
+    _profile,
+    _reachable_edges,
+)
+from fandango.language.parse.parse import parse
+from fandango.language.symbols.non_terminal import NonTerminal
+
+DIGIT = "<digit> ::= '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9'"
+
+# Each segment is its length and a body; the rich body is longer than the plain one.
+SEGMENTS = rf"""
+<start> ::= <seg>{{2,4}}
+<seg> ::= <len> <body>
+<len> ::= <digit>
+<body> ::= <plain> | <rich>
+<plain> ::= 'p'
+<rich> ::= 'r' <digit>{{2,5}}
+{DIGIT}
+where forall <s> in <seg>: int(str(<s>.<len>)) == len(str(<s>.<body>))
+"""
+
+# Forty kinds of item: a random derivation uses a given one in one of forty items.
+KINDS = "\n".join(
+    ["<start> ::= <item>{2,3}", "<item> ::= <len> <kind>", "<len> ::= <digit>",
+     "<kind> ::= " + " | ".join(f"<k{i}>" for i in range(40))]
+    + [f"<k{i}> ::= '{chr(65 + i % 26)}{i:02d}' <digit>{{0,3}}" for i in range(40)]
+    + [DIGIT, "where forall <i> in <item>: int(str(<i>.<len>)) == len(str(<i>.<kind>))"]
+)
+
+# Constraints written as calls: one assigns a field from its neighbour, one is a predicate.
+ASSIGNED = rf"""
+def width(t): return str(len(str(t.parent.children[2])))
+def allowed(r): return str(r.children[0]) != 'c'
+
+<start> ::= <rec>{{2,4}}
+<rec> ::= <kind> <lp> <payload>
+<kind> ::= 'a' | 'b' | 'c'
+<lp> ::= <digit>
+<payload> ::= <digit>{{0,9}}
+{DIGIT}
+where forall <lp> in <lp>: <lp> == width(<lp>)
+where forall <rec> in <rec>: allowed(<rec>)
+"""
+
+
+# An expression grammar: the alternative with an operator leads back to <e> twice.
+NESTED = rf"""
+<start> ::= <e>
+<e> ::= <n> | <e> <op> <e> | '(' <e> ')'
+<op> ::= '+' | '*'
+<n> ::= <digit>{{1,3}}
+{DIGIT}
+where forall <n> in <n>: int(str(<n>)) < 500
+"""
+
+
+def _spec(text):
+    grammar, constraints = parse(text, use_cache=False, use_stdlib=False)
+    return grammar, constraints, [c for c in constraints if isinstance(c, Constraint)]
+
+
+def _segments(text):
+    """The bodies of a SEGMENTS output, read as a parser would: a length, then that many."""
+    bodies, at = [], 0
+    while at < len(text):
+        size = int(text[at])
+        bodies.append(text[at + 1:at + 1 + size])
+        at += 1 + size
+    assert at == len(text)
+    return bodies
+
+
+def test_graft_brings_an_alternative_into_a_valid_output():
+    random.seed(2)
+    grammar, constraints, hard = _spec(SEGMENTS)
+    algorithm = TablaoAlgorithm(grammar, constraints)
+    seeds = [t for t in algorithm.sampler.generate(40) if "r" not in str(t)]
+    assert seeds
+    grafted = 0
+    for seed in seeds:
+        before = str(seed)
+        tree = algorithm._grafted(seed, ("<body>", "<rich>"), algorithm.sampler.mender)
+        assert str(seed) == before  # the output a graft starts from is left as it was
+        if tree is None:
+            continue
+        grafted += 1
+        assert ("<body>", "<rich>") in _profile(tree)[0]
+        assert all(_meets(c, tree) for c in hard)
+        bodies = _segments(str(tree))  # the length of the new body was repaired
+        assert sum(body.startswith("r") for body in bodies) == 1
+        assert len(bodies) == len(_segments(before))
+    assert grafted
+
+
+def test_grafts_reach_the_alternatives_no_output_used():
+    random.seed(5)
+    grammar, constraints, hard = _spec(KINDS)
+    algorithm = TablaoAlgorithm(grammar, constraints)
+    kinds, count = set(), 0
+    for tree in algorithm.generate():
+        assert all(_meets(c, tree) for c in hard)
+        kinds |= {child for parent, child in _profile(tree)[0] if parent == "<kind>"}
+        count += 1
+        if count == 120:
+            break
+    assert len(kinds) == 40
+    tried, put_out = algorithm.grafts
+    assert put_out >= 5 and put_out <= tried
+
+
+def test_repeat_takes_no_place_a_new_shape_could_have():
+    grammar, constraints, _ = _spec(SEGMENTS)
+    algorithm = TablaoAlgorithm(grammar, constraints)
+    algorithm._put, algorithm._ran, algorithm._fresh_at = 10, 50.0, 49.9
+    algorithm._fresh_cost = 0.01
+    assert algorithm._place_to_spare()  # no number of outputs was asked for
+    algorithm.desired_solutions = 100
+    assert not algorithm._place_to_spare()  # the 90 left are a second of new shapes away
+    algorithm._fresh_cost = 100.0
+    assert algorithm._place_to_spare()  # the number asked for is out of reach
+    algorithm._fresh_cost, algorithm._fresh_at = 0.01, 10.0
+    assert algorithm._place_to_spare()  # new shapes have stopped coming
+
+
+def test_fuzz_tells_the_algorithm_the_number_asked_for():
+    fandango = Fandango(KINDS, use_cache=False, use_stdlib=False)
+    solutions = fandango.fuzz(desired_solutions=30, algorithm="tablao", random_seed=1)
+    assert len(solutions) == 30
+    assert fandango.fandango.desired_solutions == 30
+
+
+def test_search_gives_way_to_fresh_draws_and_back():
+    grammar, constraints, _ = _spec(SEGMENTS)
+    classes = PartitionSampler(grammar, constraints)._classes
+    solver = classes[0].producer._residual_solver
+    # The classes of a specification share the way they search.
+    assert all(c.producer._residual_solver.mode is solver.mode for c in classes)
+    assert solver.moves
+    solver.note(False)
+    assert solver.moves
+    solver.note(False)
+    assert not solver.moves  # two searches by moves failed, and none ever solved a draw
+    for _ in range(7):
+        solver.note(False)
+    assert not solver.moves
+    solver.note(False)
+    assert solver.moves  # nor did eight rounds of fresh draws
+    solver.note(True)
+    solver.note(False)
+    solver.note(False)
+    assert solver.moves  # moves have solved a draw: a failed search does not end them
+
+
+def test_fresh_draws_solve_assigned_fields():
+    random.seed(4)
+    grammar, constraints, hard = _spec(ASSIGNED)
+    producer = PartitionSampler(grammar, constraints)._classes[0].producer
+    producer._residual_solver.mode.moves = False
+    valid = 0
+    for _ in range(10):
+        tree = producer.produce_one()
+        assert not getattr(tree, "unsolved", False)
+        if not all(_meets(c, tree) for c in hard):
+            continue  # one of two equal lengths is wrong: see the test below
+        valid += 1
+        text = str(tree)
+        assert "c" not in text
+        at = 0
+        while at < len(text):  # a kind, the payload's length, the payload
+            assert text[at] in "ab"
+            at += 2 + int(text[at + 1])
+        assert at == len(text)
+    assert valid >= 8
+
+
+def test_equal_fields_are_checked_each_in_its_place():
+    grammar, constraints, hard = _spec(ASSIGNED)
+    length = hard[0]
+    # Two records announce five digits; the second holds none.
+    tree = next(iter(grammar.parse_forest("a512345a5")))
+    length.clear_cache()
+    assert length.check(tree)  # Fandango evaluates the second length as the first
+    assert not _meets(length, tree)
+    for text in ("a512345a0", "a512345b512345", "a0b0"):
+        tree = next(iter(grammar.parse_forest(text)))
+        assert all(_meets(c, tree) for c in hard)
+
+
+def test_grown_class_of_a_recursive_alternative_ends():
+    random.seed(1)
+    grammar, constraints, hard = _spec(NESTED)
+    # Fixed alone, the alternative has no derivation that ends.
+    assert NonTerminal("<e>") in ending(grammar)
+    assert NonTerminal("<e>") not in ending(specialize(grammar, NonTerminal("<e>"), 1))
+    sampler = PartitionSampler(grammar, constraints)
+    classes = sampler.num_classes
+    unused = ("<e>", "<op>")
+    assert sampler.grow_toward(_reachable_edges(grammar, "<start>") - {unused}) == 1
+    producer = sampler._classes[classes].producer
+    reached = 0
+    for _ in range(12):
+        tree = producer.produce_one()
+        assert all(_meets(c, tree) for c in hard)
+        reached += unused in _profile(tree)[0]
+    assert reached >= 3

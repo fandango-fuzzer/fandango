@@ -500,6 +500,34 @@ def _least_length(grammar: Grammar, node: Node, memo: dict, stack: frozenset) ->
     return sum(_least_length(grammar, child, memo, stack) for child in node.children())
 
 
+def ending(grammar: Grammar) -> set[NonTerminal]:
+    """The nonterminals that have a derivation that ends: the least set in which a symbol
+    lies once its rule can be derived from terminals and symbols of the set. A symbol
+    outside it (one fixed to an alternative that leads back to it) has only derivations
+    without end."""
+    found: set[NonTerminal] = set()
+
+    def ends(node: Node) -> bool:
+        if isinstance(node, NonTerminalNode):
+            return node.symbol in found or node.symbol not in grammar.rules
+        if isinstance(node, TerminalNode):
+            return True
+        if isinstance(node, Alternative):
+            return any(ends(a) for a in node.alternatives)
+        if isinstance(node, Repetition):
+            return not node.min or ends(node.node)
+        return all(ends(child) for child in node.children())
+
+    changed = True
+    while changed:
+        changed = False
+        for symbol, rule in grammar.rules.items():
+            if symbol not in found and ends(rule):
+                found.add(symbol)
+                changed = True
+    return found
+
+
 def _base(grammar: Grammar, alternatives: list[Node]) -> int | None:
     """The least of a choice's alternatives: the one with the shortest derivation, and among
     literals of one length the smallest value; None if no single one is least. It is the
