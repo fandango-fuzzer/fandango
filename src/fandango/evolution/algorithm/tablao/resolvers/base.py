@@ -101,6 +101,10 @@ class GenerationContext:
             return
         self._resolved[field] = value
 
+    def forget(self, field: str) -> None:
+        """Drop the value recorded for a field that is no longer in the tree."""
+        self._resolved.pop(field, None)
+
     def set_field(self, field: str, value: str | bytes | DerivationTree) -> None:
         """Overwrite every node of `field` with `value`, parsed into the field's symbol (a
         tree of the field's symbol is used as it is: parsing a long, ambiguous field such as a

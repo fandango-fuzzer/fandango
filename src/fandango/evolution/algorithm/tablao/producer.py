@@ -630,11 +630,15 @@ class Producer:
             current = ctx.value_of(field)
             if current is not None:
                 ctx.record(field, current)
+            else:
+                # The field left the tree (a repaired count dropped the element holding
+                # it): its recorded value would stand in for a node that is not there.
+                ctx.forget(field)
         try:
             refresh_generators(self._grammar, ctx, self._generator_symbols)
-            self._resolve_post_generator(ctx)
         except Exception:
             return
+        self._resolve_post_generator(ctx)
 
     def _resolve_post_generator(self, ctx: GenerationContext) -> None:
         """Recompute the DERIVED, REFERENCE and ELEMENT_DERIVE fields after a generator output
@@ -654,12 +658,18 @@ class Producer:
                         ctx.record(symbol.name(), current)
             for field in self._post_generator_fields:
                 resolver = self._resolver_for(self._plan.field_classes[field])
-                if isinstance(resolver, CollectionResolver):
-                    resolver.apply(ctx, field)
+                try:
+                    if isinstance(resolver, CollectionResolver):
+                        resolver.apply(ctx, field)
+                        continue
+                    value = resolver.value(ctx, field)
+                    if value is not None:
+                        ctx.set_field(field, value)
+                except Exception:
+                    # One field that cannot be computed on this tree (its helper raises,
+                    # or the value does not fit) keeps its value; the fields after it,
+                    # such as the length of the whole input, are still brought up to date.
                     continue
-                value = resolver.value(ctx, field)
-                if value is not None:
-                    ctx.set_field(field, value)
             if all(_holds(c, ctx.tree) for field in self._post_generator_fields
                    for c in self._plan.field_classes[field].constraints):
                 return
