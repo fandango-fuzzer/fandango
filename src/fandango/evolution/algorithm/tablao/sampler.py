@@ -1032,6 +1032,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
         is worth its time and takes no place a new shape could have (`_repeats_welcome`).
         """
         draws = None if max_generations is None else max_generations * self._population_size
+        self._put, self._ran, self._fresh_at = 0, 0.0, 0.0
         sources = [self._partition_outputs()]
         kinds = ["partition"]
         if self._portfolio:
@@ -1063,7 +1064,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
         # Seconds of its own each source has run since its last new edge.
         barren = [0.0] * len(sources)
         while sources and (draws is None or draws > 0):
-            self._ran = sum(spent)
+            # A source that ends takes its seconds out of `spent`: the run's do not go back.
+            self._ran = max(self._ran, sum(spent))
             # While grammar edges are left, a new edge counts as `_EDGE_WORTH` new shapes;
             # once every edge is used, new shapes alone share the time. A source that has
             # run `b` seconds without a new edge finds at most about one per `b` seconds
