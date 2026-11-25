@@ -213,3 +213,33 @@ def test_grown_class_of_a_recursive_alternative_ends():
         assert all(_meets(c, tree) for c in hard)
         reached += unused in _profile(tree)[0]
     assert reached >= 3
+
+
+# A total length covers every item: a copy with one item more or fewer misses it.
+TOTAL = rf"""
+<start> ::= <total> <item>{{1,6}}
+<total> ::= <digit> <digit>
+<item> ::= <short> | <long>
+<short> ::= 'a'
+<long> ::= 'b' <digit>{{1,3}}
+{DIGIT}
+where int(str(<total>)) == len(str(<start>)) - 2
+"""
+
+
+def test_copies_are_repaired_where_a_length_covers_them():
+    random.seed(6)
+    grammar, constraints, hard = _spec(TOTAL)
+    algorithm = TablaoAlgorithm(grammar, constraints)
+    count = 0
+    for tree in algorithm.generate():
+        text = str(tree)
+        assert all(_meets(c, tree) for c in hard)
+        assert int(text[:2]) == len(text) - 2
+        count += 1
+        if count == 150:
+            break
+    plain = sum(algorithm._moves[name][0] for name in ("redraw", "splice", "resize"))
+    mended = sum(algorithm._moves[name + " mended"][0]
+                 for name in ("redraw", "splice", "resize"))
+    assert mended > plain

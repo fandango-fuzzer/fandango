@@ -941,7 +941,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
         self._repetitions = _resizable(grammar)
         self._donors: collections.deque[_Parts] = collections.deque(maxlen=_DONORS)
         self._moves = {name: [0.0, 0.0, 0.0]
-                       for name in ("redraw", "splice", "resize", "values")}
+                       for name in ("redraw", "splice", "resize", "redraw mended",
+                                    "splice mended", "resize mended", "values")}
         # Seconds a new shape costs now, over all outputs and through a new output of a
         # source, and the time the current turn spent on copies with fresh values.
         self._fresh_cost = math.inf
@@ -1442,6 +1443,10 @@ class TablaoAlgorithm(GeneticAlgorithm):
         - resize: a repetition with fixed bounds gains an element taken from an earlier
           output, or loses one.
 
+        Each move also comes with a repair after it (`_mended`), as a move of its own: the
+        copy's lengths, offsets, checksums and counts are settled again, at the price of a
+        pass over the tree.
+
         Each move keeps count of the time it took and the new valid shapes it led to. A move
         is tried while a new shape costs less through it than through a new output, and is
         chosen in proportion to its new shapes per second. A valid copy that repeats a shape
@@ -1468,6 +1473,12 @@ class TablaoAlgorithm(GeneticAlgorithm):
             moves["splice"] = lambda: self._splice(tree, own)
         if own.lists:
             moves["resize"] = lambda: self._resize(tree, own)
+        if self._sampler.mender is not None:
+            # Each move again, followed by a repair: where a length, an offset or a
+            # checksum covers the part that changed (ICC, Ogg, zlib), no copy holds
+            # without one.
+            for name, move in list(moves.items()):
+                moves[name + " mended"] = lambda move=move: self._mended(move())
         spares: list[tuple[DerivationTree, set[tuple[str, str]], int, bool]] = []
         spare_moves: list[str] = []
         made = 0
@@ -1587,6 +1598,18 @@ class TablaoAlgorithm(GeneticAlgorithm):
         left = max(0, wanted - self._put)
         return (left * self._fresh_cost * _REPEAT_WORTH > self._ran
                 or self._ran - self._fresh_at > _REPEAT_WORTH * self._ran)
+
+    def _mended(self, variant: DerivationTree | None) -> DerivationTree | None:
+        """`variant` after a repair of what the move that made it left invalid
+        (`Producer.mend`), or None."""
+        mender = self._sampler.mender
+        if variant is None or mender is None:
+            return None
+        _local.DEADLINE[0] = time.monotonic() + _GRAFT_CAP
+        try:
+            return _separate_instances(mender.mend(_separate_instances(variant)))
+        finally:
+            _local.DEADLINE[0] = None
 
     def _move_cost(self, name: str) -> float:
         """Seconds a kept copy costs through the move `name`, so far: one with a new shape,
