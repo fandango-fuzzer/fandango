@@ -52,6 +52,7 @@ from fandango.evolution.algorithm.tablao.inference import (
     infer_partition,
     value_turns,
 )
+from fandango.evolution.algorithm.tablao.ladder import direct
 from fandango.evolution.algorithm.tablao.lift import lift, with_helpers
 from fandango.evolution.algorithm.tablao.plan import GenerationPlan
 from fandango.evolution.algorithm.tablao.producer import (
@@ -1003,6 +1004,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
     `generate()` yields `max_generations * population_size` outputs, else indefinitely.
     """
 
+    @direct()
     @paced()
     def __init__(
         self,
@@ -1146,9 +1148,10 @@ class TablaoAlgorithm(GeneticAlgorithm):
         is worth its time and takes no place a new shape could have (`_repeats_welcome`).
 
         Python's cyclic collector keeps a slower pace until the generator ends or is closed
-        (`collector.py`).
+        (`collector.py`), and the values whose rule needs no parser get their trees without
+        it (`ladder.py`).
         """
-        with paced():
+        with paced(), direct():
             yield from self._generated(max_generations)
 
     def _generated(self, max_generations):
