@@ -213,6 +213,18 @@ class ResidualSolver:
         """Whether all residual constraints hold on `tree`."""
         return all(c.check(tree) for c in self._constraints)
 
+    def holds(self, tree) -> bool:
+        """Whether all residual constraints hold on `tree`."""
+        return self._satisfied(tree)
+
+    def restore(self, ctx: GenerationContext) -> bool:
+        """Set again the residual fields that a change made after the search left stale, by
+        the constraints' own suggestions; returns whether all residual constraints hold."""
+        if self._satisfied(ctx.tree):
+            return True
+        self._suggestion_repair(ctx)
+        return self._satisfied(ctx.tree)
+
     def _score(self, tree) -> tuple[bool, float]:
         """Return (all_satisfied, aggregate fitness fraction in [0, 1]) for `tree`.
 

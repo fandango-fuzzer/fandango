@@ -98,6 +98,78 @@ def test_count_of_an_empty_repetition_is_checked():
     assert not _EmptyCounts(grammar).check(tree)
 
 
+# The counts of <data> are read from <data> itself: the function climbs to the number.
+SELF_COUNTED = r"""
+def asked(d):
+    t = d
+    while t.parent is not None:
+        t = t.parent
+    return int(str(t.children[0]))
+
+<start> ::= <n> <data>
+<n> ::= '0' | '1' | '2' | '3' | '4' | '5'
+<data> ::= <pair>{asked(<data>) // 2} <single>{asked(<data>) % 2}
+<pair> ::= 'aa'
+<single> ::= 'b'
+"""
+
+
+def test_count_read_from_its_own_node_is_checked_where_the_first_repetition_is_empty():
+    """A count may be read from the node whose elements it counts (WOFF2's compressed data
+    in chunks of 256, 16 and 1 bytes, each count looked up from the node). Where the first
+    repetition of such a node has no element, nothing before its place is that node; the
+    count is then read from the node as it stands. It used to be refused unread: every
+    WOFF2 output with under 256 bytes of compressed data."""
+    grammar, _ = _spec(SELF_COUNTED)
+    empty = _EmptyCounts(grammar)
+    for text in ("0", "1b", "3aab", "4aaaa"):
+        assert empty.check(next(iter(grammar.parse_forest(text)))), text
+    tree = next(iter(grammar.parse_forest("1b")))
+    three = next(iter(grammar.parse_forest("3aab")))
+    tree.set_children([three.children[0], tree.children[1]])
+    assert str(tree) == "3b"  # asks for a pair and holds none
+    assert not empty.check(tree)
+
+
+# A page's header states how many values follow it (as many as its body needs) and a check
+# digit over those values; only a call says what the header must be.
+PAGED = r"""
+def fix(h):
+    page = h.parent
+    values = ''.join(str(c) for c in page.children[1:-1])
+    needed = (len(str(page.children[-1])) + 2) // 3
+    return f"{needed}{(sum(map(int, values)) + needed) % 10}"
+
+<start> ::= <page>
+<page> ::= <hdr> <value>{int(str(<hdr>)[0])} <body>
+<hdr> ::= <digit> <digit>
+<value> ::= <digit>
+<body> ::= 'x'{1,9}
+<digit> ::= '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9'
+where forall <h> in <hdr>: str(<h>) == fix(<h>)
+"""
+
+
+def test_field_computed_with_a_count_is_set_again_after_the_count_is_repaired():
+    """The header the search sets changes the count read from it, the count's repair adds or
+    drops values, and the header's check digit over them is stale (an Ogg page header with
+    its lacing values and checksum). The counts and the fields computed with them are
+    settled in turn until both hold; settled once, 12 draws in 40 were valid."""
+    random.seed(7)
+    grammar, constraints = _spec(PAGED)
+    gate = _gate(grammar, constraints)
+    sampler = PartitionSampler(grammar, constraints)
+    texts = set()
+    for tree in sampler.generate(40):
+        assert all(_meets(c, tree) for c in gate), str(tree)
+        text = str(tree)
+        values, body = text[2:2 + int(text[0])], text[2 + int(text[0]):]
+        assert body and set(body) == {"x"} and int(text[0]) == (len(body) + 2) // 3
+        assert int(text[1]) == (sum(map(int, values)) + len(values)) % 10
+        texts.add(text)
+    assert len(texts) >= 30
+
+
 def test_child_count_constraint_decides_a_class():
     grammar, constraints = _spec(HEADERS)
     start, header = NonTerminal("<start>"), NonTerminal("<header>")

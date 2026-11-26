@@ -29,6 +29,7 @@ import copy
 import random
 from collections.abc import Iterator
 
+from fandango.errors import FandangoValueError
 from fandango.evolution.algorithm.tablao.counting import _single_character
 from fandango.language.grammar.grammar import Grammar
 from fandango.language.grammar.nodes.alternative import Alternative
@@ -268,4 +269,9 @@ def slot_bound(node: DerivationTree, at: int, item: Repetition, upper: bool = Fa
     read = bounds.max if upper else bounds.min
     if at:
         return read(node.children[at - 1], context_includes_end=True)
-    return read(node, context_includes_end=False)
+    try:
+        return read(node, context_includes_end=False)
+    except FandangoValueError:
+        # The count is read from the node itself (WOFF2's `<data> ::= <chunk>{n(<data>)} ...`,
+        # where `n` looks up a header field from the node): no such node stands before it.
+        return read(node, context_includes_end=True)

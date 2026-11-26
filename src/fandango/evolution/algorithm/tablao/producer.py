@@ -398,7 +398,20 @@ class Producer:
             solved = self._residual_solver.solve(ctx)
             if self._local_search:
                 self._after_search(ctx)
-            self._settle_counts(ctx)
+            # A count repaired now can be one a residual field is computed with: the header
+            # of an Ogg page states how many lacing values follow it, so the header the
+            # search has just set changes that count, the repair adds or drops values, and
+            # the header's checksum is stale. The field's own suggestion sets it again and
+            # the counts are settled again, in turn until both hold.
+            for round_ in range(_RESTORE_ROUNDS + 1):
+                if not self._settle_counts(ctx) or not solved:
+                    break
+                if round_ == _RESTORE_ROUNDS:
+                    solved = self._residual_solver.holds(ctx.tree)
+                    break
+                solved = self._residual_solver.restore(ctx)
+                if self._local_search:
+                    self._after_search(ctx)
         # A field whose value did not fit before the counts were settled (a checksum of a
         # stream that was not yet valid) has been computed again since.
         if failed and all(_holds(c, ctx.tree) for c in self._plan.constraints):
@@ -410,15 +423,18 @@ class Producer:
             ctx.tree.unsolved = True
         return ctx.tree
 
-    def _settle_counts(self, ctx: GenerationContext, rounds: int = 4) -> None:
+    def _settle_counts(self, ctx: GenerationContext, rounds: int = 4) -> bool:
         """Repair the computed counts and update the fields derived from them, in turn: a
         count may itself be derived (a block count from a captured length), so each can
-        undo the other until both hold."""
+        undo the other until both hold. Returns whether a count was repaired."""
+        changed = False
         for _ in range(rounds):
             if not self._repetition_bounds or not self._repair_counts(ctx):
-                return
+                break
+            changed = True
             # Lengths, offsets and checksums read the repetitions whose counts changed.
             self._after_search(ctx)
+        return changed
 
     def _repair_counts(self, ctx: GenerationContext, rounds: int = 4) -> bool:
         """Meet the computed repetition counts (`<blk>{f(<n>)}`) of a draw whose fields are
@@ -693,6 +709,8 @@ _MEND_NODES = 64
 _REDRAWS = 64
 # Passes over the fields recomputed after a generator output changed (`_resolve_post_generator`).
 _POST_GENERATOR_ROUNDS = 3
+# Rounds of settling the counts and setting the residual fields they made stale again.
+_RESTORE_ROUNDS = 3
 # Draws for a tree that meets the class's requirement (`Producer.produce_one`).
 _REQUIREMENT_TRIES = 4
 # Draws of a first occurrence until its optional parts are as the class requires.
