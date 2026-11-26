@@ -1114,6 +1114,15 @@ class TablaoAlgorithm(GeneticAlgorithm):
         self._chain_choice: tuple | None = None
         self._chain_idle = 0.0
         self.links = [0, 0]
+        # Compás: how many outputs made hold each option and iteration count, for those
+        # held by few the latest output that holds it, per such goal its failed tries and
+        # the number of outputs from which it is tried again, and the tries made and put
+        # out.
+        self._holders: dict[Goal, int] = {}
+        self._keepers: dict[Goal, DerivationTree] = {}
+        self._thin_fails: dict[Goal, int] = {}
+        self._thin_due: dict[Goal, float] = {}
+        self.thickened = [0, 0]
         # Why the last aim failed, the outputs made, and the count of them at each of the
         # latest finds of the partition sampler and of Fandango's algorithm.
         self._aim_miss = ""
@@ -1294,6 +1303,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
         self._chains_left = set(self._all_chains)
         self._edge_tree.clear()
         self._edge_part.clear()
+        holders, keepers = self._holders, self._keepers
+        holders.clear()
+        keepers.clear()
         shapes = self._shapes = set()
         fresh_seconds = fresh_made = 0.0
         source_seconds = source_fresh = 0.0
@@ -1346,7 +1358,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 or kinds[i] == "graft" and (
                     not complete and self._graft_target() is not None
                     or self._aim_target() is not None
-                    or self._chain_target() is not None)
+                    or self._chain_target() is not None
+                    or self._thin_target() is not None)
                 or kinds[i] == "partition" and not self._sampler.spent)] or list(
                     range(len(sources)))
             total = sum(rates[i] for i in ready)
@@ -1436,7 +1449,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
             if _TRACE:
                 import sys
                 print(f"tablao-portfolio yields={self.yields} spent={[round(t) for t in spent]}"
-                      f" gain={gain} complete={complete} rejected={self.rejected} restarts={self.genetic_restarts} errors={self.genetic_errors} held={self.held} grafts={self.grafts} aims={self.aims} links={self.links} chains_left={len(self._chains_left)}/{self._chain_count} reached={len(self._reached)}/{len(self._goals.all)} kinds={kinds} barren={[round(b) for b in barren]} mb={_footprint_mb()} grown={len(self._sampler._grown)}", file=sys.stderr)
+                      f" gain={gain} complete={complete} rejected={self.rejected} restarts={self.genetic_restarts} errors={self.genetic_errors} held={self.held} grafts={self.grafts} aims={self.aims} links={self.links} thickened={self.thickened} thin={len(self._keepers)} chains_left={len(self._chains_left)}/{self._chain_count} reached={len(self._reached)}/{len(self._goals.all)} kinds={kinds} barren={[round(b) for b in barren]} mb={_footprint_mb()} grown={len(self._sampler._grown)}", file=sys.stderr)
             # Directed growth: every `_GROW_EVERY` seconds, classes aimed at unused edges.
             if self._grow and time.monotonic() >= next_growth:
                 growing = time.monotonic()
@@ -1456,6 +1469,12 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 self._made_count += 1
                 if self._chains_left:
                     self._note_nesting(made)
+                for goal in goals:
+                    number = holders[goal] = holders.get(goal, 0) + 1
+                    if number <= _THIN:
+                        keepers[goal] = made
+                    elif number == _THIN + 1:
+                        keepers.pop(goal, None)
                 if not goals <= reached:
                     found += len(goals - reached)
                     reached |= goals
@@ -1676,9 +1695,11 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 ways.append((self.aims[0], 1))
             if self._chain_target() is not None:
                 ways.append((self.links[0], 2))
-            way = min(ways)[1] if ways else 1
+            # What they leave of the source's time goes to the goals few outputs hold.
+            way = min(ways)[1] if ways else 3
             if way:
-                yield self._aim(mender) if way == 1 else self._link()
+                yield (self._aim(mender) if way == 1 else self._link() if way == 2
+                       else self._thicken())
                 continue
             edge, seed = target
             self.grafts[0] += 1
@@ -1990,6 +2011,49 @@ class TablaoAlgorithm(GeneticAlgorithm):
         return self._made_count >= _GAIN_WINDOW and not (
             len(self._natural) == _GAIN_NEED
             and self._made_count - self._natural[0] < _GAIN_WINDOW)
+
+    def _thin_target(self) -> tuple[Goal, DerivationTree] | None:
+        """An option or an iteration count that at most `_THIN` outputs hold and that is
+        due for a try, with the latest output that holds it; the least held first."""
+        if not self._keepers or not self._stalled():
+            return None
+        holders, wait, seeded = self._holders, self._thin_due, self._seeded
+        least, choice = _THIN + 1, None
+        for goal, tree in self._keepers.items():
+            if holders[goal] < least and wait.get(goal, 0) <= seeded:
+                least, choice = holders[goal], (goal, tree)
+        return choice
+
+    def _thicken(self) -> DerivationTree | None:
+        """A variant of an output that holds what few outputs hold, or None.
+
+        An option or an iteration count that one output holds is tested once. Once the
+        sources find nothing new by themselves (`_stalled`), the output that holds such a
+        goal gets a further variant with a new shape that keeps it, and that variant its
+        copies as any output: the beat falls on what is rare. A goal whose output yields
+        no such variant waits and is given up as an aim is.
+        """
+        target = self._thin_target()
+        if target is None:
+            return None
+        goal, tree = target
+        self.thickened[0] += 1
+        deadline = time.monotonic() - self._waited + _GRAFT_CAP
+        try:
+            for variant, _edges, shape, fresh in self._variants(tree, deadline):
+                if not fresh:
+                    break
+                if goal in self._goals.of(variant):
+                    # It goes out as an output of its own: its shape is new then.
+                    self._shapes.discard(shape)
+                    self.thickened[1] += 1
+                    return variant
+        except Exception:
+            pass
+        fails = self._thin_fails[goal] = self._thin_fails.get(goal, 0) + 1
+        self._thin_due[goal] = math.inf if fails >= _AIM_FAILS else (
+            self._seeded + _AIM_WAIT * _GRAFT_WAIT ** (fails - 1))
+        return None
 
     def _note_nesting(self, tree: DerivationTree) -> None:
         """Take the chains `tree` holds off those left, and keep `tree` and its parts for
@@ -2824,6 +2888,9 @@ _GRAFT_DRAWS = 16
 _AIM_DRAWS = 4
 _AIM_WAIT = 10
 _AIM_FAILS = 5
+# An option or an iteration count that at most this many outputs hold gets further
+# variants of an output that holds it (`_thicken`).
+_THIN = 3
 _GRAFT_CAP = 3.0
 _GRAFT_SEARCH_STEPS = 64
 _GRAFT_WAIT = 3

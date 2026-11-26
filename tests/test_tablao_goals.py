@@ -272,3 +272,51 @@ def test_link_puts_a_part_where_no_output_has_it():
         algorithm._note_nesting(tree)
     assert found == wanted
     assert algorithm.links[1] == 2
+
+
+def test_what_few_outputs_hold_gets_further_variants():
+    """An output with the optional tail and the long body is the only one of its kind
+    among the outputs made. Once nothing new is coming, it gets variants that keep what
+    is rare in it."""
+    import random
+
+    from fandango.constraints.constraint import Constraint
+    from fandango.evolution.algorithm.tablao.sampler import _THIN, _profile
+
+    random.seed(2)
+    grammar, constraints = parse(AIMED, use_cache=False, use_stdlib=False)
+    hard = [constraint for constraint in constraints if isinstance(constraint, Constraint)]
+    algorithm = TablaoAlgorithm(grammar, constraints)
+    goals = algorithm._goals
+    common = next(iter(grammar.parse_forest("1p1q")))
+    rare = next(iter(grammar.parse_forest("1p3r12;")))
+    tail = next(goal for goal in goals.all if goals.describe(goal) == "<seg>: <tail>? one")
+    assert tail in goals.of(rare) and tail not in goals.of(common)
+    # As a run counts them: many outputs like the first, one like the second.
+    for goal in goals.of(common):
+        algorithm._holders[goal] = 50
+    for goal in goals.of(rare) - goals.of(common):
+        algorithm._holders[goal] = 1
+        algorithm._keepers[goal] = rare
+    for tree in (common, rare):
+        algorithm._keep_seed(tree, _profile(tree)[0])
+        algorithm._shapes.add(_profile(tree)[1])
+        algorithm.sampler._emitted.add(str(tree))
+    assert algorithm._thin_target() is None  # the other sources may still find more
+    algorithm._made_count = 1000
+    goal, tree = algorithm._thin_target()
+    assert tree is rare and algorithm._holders[goal] == 1 <= _THIN
+    made = []
+    for _ in range(30):
+        algorithm._thin_due.clear()
+        variant = algorithm._thicken()
+        if variant is not None:
+            made.append(variant)
+    assert made and algorithm.thickened[1] == len(made)
+    for variant in made:
+        assert all(constraint.check(variant) for constraint in hard)
+        assert str(variant) != str(rare)
+        # Each keeps something of what only the rare output held.
+        assert goals.of(variant) & (goals.of(rare) - goals.of(common))
+    assert len({str(variant) for variant in made}) == len(made)
+
