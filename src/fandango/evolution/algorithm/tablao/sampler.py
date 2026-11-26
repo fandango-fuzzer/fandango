@@ -23,6 +23,7 @@ Key entry points:
 from __future__ import annotations
 
 import collections
+import contextlib
 import copy
 import itertools
 import math
@@ -68,7 +69,7 @@ from fandango.evolution.algorithm.tablao.repetition import (
 )
 from fandango.evolution.algorithm.tablao.resolvers import local as _local
 from fandango.evolution.algorithm.tablao.resolvers.local import SearchMode
-from fandango.language.grammar import nodes
+from fandango.language.grammar import nodes, regex_sampler
 from fandango.language.grammar.grammar import Grammar
 from fandango.language.symbols.non_terminal import NonTerminal
 from fandango.language.tree import DerivationTree, nodes_created
@@ -1437,7 +1438,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
                             yield None
                             continue
                         emitted.add(key)
-                        yield tree
+                        yield _unlocked(tree, grammar)
                     return
                 except Exception as error:
                     # A generator's output that its own rule does not parse (WOFF2's brotli
@@ -1613,50 +1614,53 @@ class TablaoAlgorithm(GeneticAlgorithm):
         alternatives = getattr(rule, "alternatives", None)
         holding = [a for a in alternatives if child in _direct_nonterminals(a)] if (
             alternatives and len(alternatives) > 1) else [rule]
-        # Every other try of an edge takes the smallest of the draws, not the first that
+        # A try in four of an edge takes the smallest of the draws, not the first that
         # keeps the node's parts: a rule that bounds the new part by what the output holds
         # is an opaque call as often as not, and no repair sees it. A PNG transparency
         # chunk may have no more entries than the palette, and a drawn one seldom has (16
         # grafts in 60 held); the smallest of the draws has none or one. While there is a
-        # further unused edge below the new part, a try in three aims its draws at one.
-        smallest, aimed = self._graft_way(edge)
-        occurrence, least = None, (0, 0)
-        for _ in range(_GRAFT_DRAWS):
-            # Where the child stands in an optional part, draws until it is there.
-            taken = random.choice(holding)
-            drawn = DerivationTree(symbol)
-            taken.fuzz(drawn, aimed or grammar, fuzz_budget(minimal_size(taken)))
-            if not any(isinstance(c.symbol, NonTerminal) and c.symbol.name() == child
-                       for c in drawn.children):
-                continue
-            anew = self._keep_parts(node, drawn, child)
-            size = (anew, drawn.size() if smallest else 0)
-            if occurrence is None or size < least:
-                occurrence, least = drawn, size
-            if not anew and not smallest:
-                break
-        if occurrence is None:
-            return None
-        if aimed is None:
-            # What a draw takes by itself needs no aim.
-            self._graft_came.setdefault(edge, set()).update(
-                _profile(occurrence)[0] | _source_edges(occurrence))
-        steps = []
-        at = node
-        while at is not tree and at.parent is not None:
-            steps.append(next(i for i, c in enumerate(at.parent.children) if c is at))
-            at = at.parent
-        variant = tree.replace_multiple(grammar, [(node, occurrence)])
-        placed = variant
-        for step in reversed(steps):
-            placed = placed.children[step]
-        _keep_sources(placed, occurrence)
-        variant = _separate_instances(variant)
-        local.DEADLINE[0] = time.monotonic() + _GRAFT_CAP
-        try:
-            variant = _separate_instances(mender.mend(variant))
-        finally:
-            local.DEADLINE[0] = None
+        # further unused edge below the new part, a try in four aims its draws at one. And a
+        # try in four draws its fields low (`_low_values`).
+        smallest, aimed, low = self._graft_way(edge)
+        with _low_values(low):
+            occurrence, least = None, (0, 0)
+            for _ in range(_GRAFT_DRAWS):
+                # Where the child stands in an optional part, draws until it is there.
+                taken = random.choice(holding)
+                drawn = DerivationTree(symbol)
+                taken.fuzz(drawn, aimed or grammar, fuzz_budget(minimal_size(taken)))
+                if not any(isinstance(c.symbol, NonTerminal) and c.symbol.name() == child
+                           for c in drawn.children):
+                    continue
+                anew = self._keep_parts(node, drawn, child)
+                size = (anew, drawn.size() if smallest else 0)
+                if occurrence is None or size < least:
+                    occurrence, least = drawn, size
+                if not anew and not smallest:
+                    break
+            if occurrence is None:
+                return None
+            if aimed is None:
+                # What a draw takes by itself needs no aim.
+                self._graft_came.setdefault(edge, set()).update(
+                    _profile(occurrence)[0] | _source_edges(occurrence))
+            steps = []
+            at = node
+            while at is not tree and at.parent is not None:
+                steps.append(next(i for i, c in enumerate(at.parent.children) if c is at))
+                at = at.parent
+            variant = tree.replace_multiple(grammar, [(node, occurrence)])
+            placed = variant
+            for step in reversed(steps):
+                placed = placed.children[step]
+            _keep_sources(placed, occurrence)
+            variant = _separate_instances(variant)
+            local.DEADLINE[0] = time.monotonic() + _GRAFT_CAP
+            try:
+                # What the repair adds (the elements of a count) is drawn the same way.
+                variant = _separate_instances(mender.mend(variant))
+            finally:
+                local.DEADLINE[0] = None
         if str(variant) in self._sampler._emitted or not self._passes(variant):
             return None
         # The repair may have taken the new part out again.
@@ -1665,20 +1669,20 @@ class TablaoAlgorithm(GeneticAlgorithm):
         self._taken_out = True
         return None
 
-    def _graft_way(self, edge: tuple[str, str]) -> tuple[bool, Grammar | None]:
+    def _graft_way(self, edge: tuple[str, str]) -> tuple[bool, Grammar | None, bool]:
         """How the next graft of `edge` draws its new part: whether it takes the smallest
-        of its draws, and the grammar that aims them, if any. The tries take turns: as
-        drawn, aimed while there is an aim (`_aims`), the smallest."""
+        of its draws, the grammar that aims them, if any, and whether their fields are
+        drawn low (`_low_values`). The tries take turns: as drawn, aimed while there is an
+        aim (`_aims`) and the smallest otherwise, as drawn or the smallest, low."""
         fails = self._graft_fails.get(edge, 0)
         aims = self._aims(edge) if fails else []
-        if not aims:
-            return fails % 2 == 1, None
-        if fails % 3 == 1:
+        turn = fails % 4
+        if aims and turn == 1:
             key, aimed = aims[0]
             taken = self._graft_aimed.setdefault(edge, {})
             taken[key] = taken.get(key, 0) + 1
-            return False, aimed
-        return fails % 3 == 2, None
+            return False, aimed, False
+        return turn == (2 if aims else 1), None, turn == 3
 
     def _aims(self, edge: tuple[str, str]) -> list[tuple[frozenset, Grammar]]:
         """Grammars that draw the new part of `edge` with a further unused edge in it.
@@ -2212,6 +2216,73 @@ def _keep_sources(placed: DerivationTree, drawn: DerivationTree) -> None:
         if old.sources:
             new.sources = [source.deepcopy(copy_parent=False) for source in old.sources]
         pending.extend(zip(new.children, old.children, strict=True))
+
+
+def _unlocked(tree: DerivationTree, grammar: Grammar) -> DerivationTree:
+    """`tree`, or a copy without the read-only marks of Fandango's count repair.
+
+    Where that repair deletes every element of a repetition with a computed count, it marks
+    the repetition's node and the part the count is read from read-only, so that its own
+    mutations do not grow the elements again. An output of Fandango's algorithm keeps the
+    marks, and nothing built from it here could change those parts: a JPEG scan header
+    (the number of restart markers is read from it) was no place for a graft (of 20 grafts
+    of a three-component header none was tried, and 3 hold without the marks), and no
+    repair could set its component selectors after a graft into the frame header (missed
+    by 15 to 20 of 20 such grafts, by 0 to 3 without the marks). What a generator made
+    stays read-only: it is derived from its sources, not part by part.
+    """
+
+    def open_nodes(root: DerivationTree) -> Iterator[DerivationTree]:
+        pending = [root]
+        while pending:
+            node = pending.pop()
+            yield node
+            if node.symbol.is_non_terminal and not grammar.is_use_generator(node):
+                pending.extend(node.children)
+
+    if not any(node.read_only for node in open_nodes(tree)):
+        return tree
+    tree = tree.deepcopy(copy_parent=False)
+    for node in open_nodes(tree):
+        node.read_only = False
+    return tree
+
+
+# Of the low draws of a character class, the share that takes its first character, and how
+# many of the characters after it the others choose from.
+_LOW_FIRST = 0.75
+_LOW_NEXT = 3
+
+
+@contextlib.contextmanager
+def _low_values(on: bool = True) -> Iterator[None]:
+    """While open (and `on`), a regular-expression terminal is drawn low: each character
+    is the first of its class three times in four and one of the next three otherwise,
+    and a repeat takes its least count.
+
+    A rule over the values of a new part is as often as not a call no repair sees into,
+    and some hold only near the least values, which a uniform draw never is: the code
+    lengths of a JPEG Huffman table, sixteen counts of a byte each, must stay within a
+    Kraft sum that leaves the first count one at most, the second three, and so on.
+    """
+    if not on:
+        yield
+        return
+
+    def choice(options):
+        if len(options) < 2 or random.random() < _LOW_FIRST:
+            return options[0]
+        return options[random.randint(1, min(_LOW_NEXT, len(options) - 1))]
+
+    def randint(low: int, high: int) -> int:
+        return low
+
+    kept = regex_sampler.choice, regex_sampler.randint
+    regex_sampler.choice, regex_sampler.randint = choice, randint  # type: ignore[assignment]
+    try:
+        yield
+    finally:
+        regex_sampler.choice, regex_sampler.randint = kept
 
 
 def _source_edges(tree: DerivationTree) -> set[tuple[str, str]]:

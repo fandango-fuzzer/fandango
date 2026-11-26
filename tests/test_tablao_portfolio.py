@@ -30,7 +30,9 @@ from fandango.evolution.algorithm.tablao.sampler import (
     _profile,
     _reachable_edges,
     _source_edges,
+    _unlocked,
 )
+from fandango.language.grammar import regex_sampler
 from fandango.language.parse.parse import parse
 from fandango.language.symbols.non_terminal import NonTerminal
 
@@ -141,8 +143,8 @@ BOUNDED = SEGMENTS.replace("<start> ::=", "def short(r): return len(str(r)) <= 3
 
 
 def test_graft_that_failed_is_tried_with_the_smallest_draw():
-    """A rule that bounds the new part is often a call no repair sees into. Every other
-    try of an edge grafts the smallest of the draws, which meets such a rule where a
+    """A rule that bounds the new part is often a call no repair sees into. A try in
+    four of an edge grafts the smallest of the draws, which meets such a rule where a
     random draw seldom does."""
     random.seed(3)
     grammar, constraints, hard = _spec(BOUNDED)
@@ -160,6 +162,75 @@ def test_graft_that_failed_is_tried_with_the_smallest_draw():
                 held[fails] += 1
     assert held[1] >= 36  # the smallest rich body has two digits
     assert held[0] < held[1] and held[2] < held[1]  # a random one has two to five
+
+
+# The rich body is eight weights, and only a call says that they must be light.
+LIGHT = SEGMENTS.replace(
+    "<rich> ::= 'r' <digit>{2,5}", "<rich> ::= 'r' <weights>\n<weights> ::= r'[0-9]{8}'"
+).replace(
+    "<start> ::=",
+    "def light(r): return 0 < sum(int(d) for d in str(r)[1:]) <= 6\n\n<start> ::=",
+) + "where forall <r> in <rich>: light(<r>)\n"
+
+
+def test_graft_that_failed_is_tried_with_low_values():
+    """A rule over the values of a new part may hold only near the least ones, which a
+    uniform draw never is (the code lengths of a JPEG Huffman table). A try in four draws
+    each character of a field as the first of its class or one of the next three."""
+    random.seed(6)
+    grammar, constraints, hard = _spec(LIGHT)
+    assert "<weights>" in LIGHT and "light(<r>)" in LIGHT
+    algorithm = TablaoAlgorithm(grammar, constraints)
+    edge = ("<body>", "<rich>")
+    held = {}
+    for fails in (0, 1, 3):
+        algorithm._graft_fails[edge] = fails
+        held[fails] = 0
+        for _ in range(40):
+            seed = next(iter(grammar.parse_forest("1p1p1p")))
+            tree = algorithm._grafted(seed, edge, algorithm.sampler.mender)
+            if tree is not None:
+                assert all(_meets(c, tree) for c in hard)
+                held[fails] += 1
+    assert held[3] >= 30  # low: two of eight weights are not 0, and those are 1 to 3
+    assert held[0] <= 2 and held[1] <= 2  # 3,003 of 100 million draws are that light
+    # Outside such a try the fields are drawn as ever.
+    assert regex_sampler.choice is random.choice
+    assert regex_sampler.randint is random.randint
+
+
+def test_output_of_fandangos_algorithm_loses_the_marks_of_its_count_repair():
+    """Fandango's count repair marks the parts around a repetition it emptied read-only,
+    and an output of its algorithm keeps the marks: nothing built from it could change
+    those parts. Its copy here is without them; what a generator made stays read-only."""
+    random.seed(7)
+    grammar, constraints, _ = _spec(SEGMENTS)
+    algorithm = TablaoAlgorithm(grammar, constraints)
+    mender = algorithm.sampler.mender
+    edge = ("<body>", "<rich>")
+    seed = next(iter(grammar.parse_forest("1p1p1p")))
+    assert _unlocked(seed, grammar) is seed  # no mark: the output itself
+    for segment in seed.children:
+        segment.set_all_read_only(True)
+    assert all(algorithm._grafted(seed, edge, mender) is None for _ in range(10))
+    free = _unlocked(seed, grammar)
+    assert free is not seed and str(free) == str(seed)
+    assert all(segment.read_only for segment in seed.children)  # left as it was
+    assert any(algorithm._grafted(free, edge, mender) is not None for _ in range(10))
+
+    grammar, _, _ = _spec(HIDDEN)
+    tree = next(iter(grammar.parse_forest("PCA")))
+    file = tree.children[0]
+    blob = file.children[0].children[1]
+    assert blob.symbol.name() == "<blob>" and grammar.is_use_generator(blob)
+    for made in blob.children:
+        made.set_all_read_only(True)
+    assert _unlocked(tree, grammar) is tree  # a generator's output is no such mark
+    file.read_only = file.children[0].read_only = True
+    free = _unlocked(tree, grammar)
+    file = free.children[0]
+    assert not file.read_only and not file.children[0].read_only
+    assert all(made.read_only for made in file.children[0].children[1].children)
 
 
 def test_grafts_reach_the_alternatives_no_output_used():
@@ -285,7 +356,7 @@ where forall <b> in <blob>: kinds_agree(<b>)
 def test_graft_aims_its_draw_at_a_part_only_a_source_holds():
     """A part may hold only with another one below it, in the source of a generator, that
     a draw seldom takes (a WOFF2 collection file needs a collection table block inside its
-    compressed data). A try in three draws the new part from a grammar that takes every
+    compressed data). A try in four draws the new part from a grammar that takes every
     choice on the way to an unused edge below it, and the part keeps the source it was
     drawn with, where Fandango would decode one from its value."""
     random.seed(5)
