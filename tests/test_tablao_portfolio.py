@@ -83,6 +83,20 @@ where forall <n> in <n>: int(str(<n>)) < 500
 """
 
 
+# A voice is one of two literals with a name each; its pitch is found by that name.
+NAMED = """
+def pitch(start):
+    return {'<alto>': '1', '<bajo>': '2'}[start.children[0].children[0].symbol.name()]
+
+<start> ::= <voice> <pitch>
+<voice> ::= <alto> | <bajo>
+<alto> ::= 'A'
+<bajo> ::= 'B'
+<pitch> ::= '0' | '1' | '2' | '3'
+where forall <s> in <start>: str(<s>.<pitch>) == pitch(<s>)
+"""
+
+
 def _spec(text):
     grammar, constraints = parse(text, use_cache=False, use_stdlib=False)
     return grammar, constraints, [c for c in constraints if isinstance(c, Constraint)]
@@ -324,6 +338,27 @@ def test_fuzz_tells_the_algorithm_the_number_asked_for():
     solutions = fandango.fuzz(desired_solutions=30, algorithm="tablao", random_seed=1)
     assert len(solutions) == 30
     assert fandango.fandango.desired_solutions == 30
+
+
+def test_class_draws_keep_the_helpers_that_name_literals():
+    grammar, constraints, hard = _spec(NAMED)
+    random.seed(3)
+    sampler = PartitionSampler(grammar, constraints)
+    # Inference reads the choice between the helpers as a choice between their literals.
+    assert sampler.inference.lifted_symbols == ["<voice>"]
+    texts = set()
+    for tree in sampler.generate(12):
+        voice = tree.children[0]
+        # The tree is a derivation of the grammar as written: a helper names the literal.
+        assert [child.symbol.name() for child in voice.children] in (["<alto>"], ["<bajo>"])
+        assert all(constraint.check(tree) for constraint in hard)
+        texts.add(str(tree))
+    # With the literal itself for a child the rule's function failed, the rule was passed
+    # over, and a class of either voice with any pitch counted as feasible.
+    assert texts == {"A1", "B2"}
+    # A repair parses and draws with the same grammar.
+    mended = sampler.mender.mend(grammar.parse("A1"))
+    assert [child.symbol.name() for child in mended.children[0].children] == ["<alto>"]
 
 
 def test_search_gives_way_to_fresh_draws_and_back():

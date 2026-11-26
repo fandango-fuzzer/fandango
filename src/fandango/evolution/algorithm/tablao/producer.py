@@ -22,6 +22,7 @@ from fandango.evolution.algorithm.tablao.generators import (
     generator_symbols,
     refresh_generators,
 )
+from fandango.evolution.algorithm.tablao.lift import with_helpers
 from fandango.evolution.algorithm.tablao.plan import GenerationPlan
 from fandango.evolution.algorithm.tablao.repetition import (
     count_slots,
@@ -137,6 +138,9 @@ class Producer:
                 occurrence's optional parts; its `presences` are the presence categories whose
                 level is grafted into the skeleton (`inference.Presence`).
         """
+        # Inference writes a choice between helpers of one literal each as a choice between
+        # the literals; a tree is drawn, and a value parsed, with the helpers in their place.
+        grammar = with_helpers(grammar)
         self._count_weights = count_weights
         self._requirement = requirement
         # Enumerations that take their values in turn (`value_turns`), the turn, and the class's

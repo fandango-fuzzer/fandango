@@ -383,6 +383,9 @@ def _literal_text(node: Node) -> bytes | str | None:
             return None
         value = node.symbol._value
         return value.to_bytes() if value.is_type(TreeValueType.BYTES) else value.to_string()
+    noted = getattr(node, "literal", None)
+    if noted is not None:
+        return _literal_text(noted)
     if not _is_literal(node):
         return None
     parts = [_literal_text(child) for child in node.children()]
@@ -392,10 +395,13 @@ def _literal_text(node: Node) -> bytes | str | None:
 
 
 def _is_literal(node: Node) -> bool:
-    """Whether a grammar node derives a single fixed string (terminals only, no choice)."""
+    """Whether a grammar node derives a single fixed string (terminals only, no choice), or
+    is a helper noted to derive one (`lift.with_helpers`)."""
     if isinstance(node, TerminalNode):
         return True
-    if isinstance(node, (NonTerminalNode, Alternative, Repetition)):
+    if isinstance(node, NonTerminalNode):
+        return getattr(node, "literal", None) is not None
+    if isinstance(node, (Alternative, Repetition)):
         return False
     children = node.children()
     return bool(children) and all(_is_literal(child) for child in children)
@@ -810,7 +816,9 @@ def _matches(items: list[Node], children: list, position: int) -> bool:
     symbol = children[position] if position < len(children) else None
     if isinstance(item, NonTerminalNode) or (
             isinstance(item, TerminalNode) and _is_literal(item)):
-        if symbol == item.symbol:
+        # A literal that stands for a helper matches the helper too (`lift.with_helpers`).
+        helper = getattr(item, "helper", None)
+        if symbol == item.symbol or (helper is not None and symbol == helper.symbol):
             return _matches(rest, children, position + 1)
         # An empty literal may leave no child.
         return _literal_text(item) in (b"", "") and _matches(rest, children, position)

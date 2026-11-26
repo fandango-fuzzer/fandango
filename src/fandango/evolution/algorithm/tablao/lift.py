@@ -20,7 +20,8 @@ is a literal choice keeps its alternatives and their order, only those outside t
 removed, so a specification that writes its choices in the grammar is left unchanged.
 
 Likewise a choice between helper nonterminals that each derive one literal is the enumeration
-of those literals (`_inline_literal_helpers`).
+of those literals (`_inline_literal_helpers`); the grammars that inputs are drawn from keep
+the helpers (`with_helpers`).
 """
 
 from __future__ import annotations
@@ -149,7 +150,11 @@ def _inline_literal_helpers(grammar: Grammar, rules, constraints, lifted: list[s
     is the enumeration `b'\\x01\\x00' | b'\\x03\\x00'` written with names: it is made one, so
     that it is split as an enumeration (`MAX_ENUMERATION`, the split order) whether or not each
     value has a name. Only a choice all of whose alternatives become literals is changed, and
-    only helpers no constraint or generator names. Returns the rules (a copy if changed)."""
+    only helpers no constraint or generator names. Returns the rules (a copy if changed).
+
+    The literals stand in the helpers' place for inference alone: each is given the helper it
+    stands for (`helper`, a copy of the rule's alternative that has the literal noted on it as
+    `literal`), and the grammars the classes draw from get the helpers back (`with_helpers`)."""
     named = " ".join(c.format_as_spec() for c in constraints
                      if hasattr(c, "format_as_spec"))
     source = rules if rules is not None else grammar.rules
@@ -175,8 +180,13 @@ def _inline_literal_helpers(grammar: Grammar, rules, constraints, lifted: list[s
         if rules is None:
             rules = copy.deepcopy(grammar.rules)
             source = rules
-        rules[symbol] = Alternative([copy.deepcopy(v) for v in values],
-                                    rule._grammar_settings, id=rule.id)
+        for alternative, value in zip(rule.alternatives, values, strict=True):
+            if value is not alternative:
+                # A copy: grammars share their nodes, and the rule as written has no note.
+                helper = copy.copy(alternative)
+                helper.literal = value  # type: ignore[attr-defined]
+                value.helper = helper  # type: ignore[union-attr]
+        rules[symbol] = Alternative(list(values), rule._grammar_settings, id=rule.id)
         lifted.append(symbol.name())
     return rules
 
@@ -225,13 +235,55 @@ def lift(grammar: Grammar, constraints: list[Constraint | SoftValue]
     rules = _inline_literal_helpers(grammar, rules, constraints, lifted)
     if rules is None:
         return grammar, kept, lifted
-    lifted_grammar = Grammar(
+    return _with_rules(grammar, rules), kept, lifted
+
+
+def _with_rules(grammar: Grammar, rules) -> Grammar:
+    """A grammar like `grammar` with `rules`."""
+    changed = Grammar(
         grammar.grammar_settings,
         rules,
         fuzzing_mode=grammar.fuzzing_mode,
         local_variables=dict(grammar._local_variables),
         global_variables=dict(grammar._global_variables),
     )
-    lifted_grammar.generators = dict(grammar.generators)
-    lifted_grammar.prime()
-    return lifted_grammar, kept, lifted
+    changed.generators = dict(grammar.generators)
+    changed.prime()
+    return changed
+
+
+def with_helpers(grammar: Grammar) -> Grammar:
+    """`grammar` with the helpers back in the choices `_inline_literal_helpers` wrote as
+    literals (`grammar` itself if it has none), for a producer to draw and parse with.
+
+    A tree drawn from a rule of literals has the literal as the child of the choice, where
+    the grammar as written has the helper that names it: the tree is no derivation of that
+    grammar, and a function of the specification that reads the child's name fails on it. The
+    setup header of an Ogg Vorbis stream is such a choice, and Fandango passes over a rule
+    whose evaluation fails: 57 of 10,000 outputs went out with two rules unchecked. With the
+    helpers back, what a producer draws or parses is a derivation of the grammar as written,
+    and inference still reads each helper as its literal (`inference._is_literal`)."""
+    known = grammar.__dict__.get("_with_helpers")
+    if known is not None:
+        return known
+    rules = None
+    for symbol, rule in grammar.rules.items():
+        options = rule.alternatives if isinstance(rule, Alternative) else [rule]
+        named = [_helper(option, symbol) for option in options]
+        if all(new is old for new, old in zip(named, options, strict=True)):
+            continue
+        if rules is None:
+            rules = dict(grammar.rules)
+        rules[symbol] = (Alternative(named, rule._grammar_settings, id=rule.id)
+                         if isinstance(rule, Alternative) else named[0])
+    named_grammar = grammar if rules is None else _with_rules(grammar, rules)
+    grammar.__dict__["_with_helpers"] = named_grammar
+    named_grammar.__dict__["_with_helpers"] = named_grammar
+    return named_grammar
+
+
+def _helper(option: Node, symbol: NonTerminal) -> Node:
+    """The helper a literal stands for in the rule of `symbol`, or the option itself. The
+    literal is the helper's own rule as well, where it stays."""
+    helper = getattr(option, "helper", None) if isinstance(option, TerminalNode) else None
+    return option if helper is None or helper.symbol == symbol else helper

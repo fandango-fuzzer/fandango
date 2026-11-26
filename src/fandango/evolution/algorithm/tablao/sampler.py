@@ -51,7 +51,7 @@ from fandango.evolution.algorithm.tablao.inference import (
     infer_partition,
     value_turns,
 )
-from fandango.evolution.algorithm.tablao.lift import lift
+from fandango.evolution.algorithm.tablao.lift import lift, with_helpers
 from fandango.evolution.algorithm.tablao.plan import GenerationPlan
 from fandango.evolution.algorithm.tablao.producer import (
     Producer,
@@ -494,9 +494,11 @@ class PartitionSampler:
         )
         self.inference.lifted_symbols = lifted
         self.inference.count_groups = sorted(grouped)
-        # What `grow` needs to add classes during the run.
-        self._grow_base = (grammar, start_symbol, use_local_search, use_count_weights,
-                           classes[0].plan if classes else None)
+        # What `grow` needs to add classes during the run. Inference read a choice between
+        # helpers of one literal each as a choice between the literals; a class is grown, as
+        # every producer draws, with the helpers in their place (`with_helpers`).
+        self._grow_base = (with_helpers(grammar), start_symbol, use_local_search,
+                           use_count_weights, classes[0].plan if classes else None)
         self._grown: set[frozenset] = set()
         # A grown class is checked against every hard constraint: one that folding shows
         # infeasible is not added (`_grown_class`), and one whose outputs all miss retires
