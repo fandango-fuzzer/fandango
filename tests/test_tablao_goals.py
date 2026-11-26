@@ -156,6 +156,9 @@ def test_aim_takes_an_option_or_a_count_no_output_took():
     seed = next(iter(grammar.parse_forest("1p")))
     algorithm._keep_seed(seed, _profile(seed)[0])
     algorithm._reached |= goals.of(seed)
+    # Aims wait while the other sources still find something new by themselves.
+    assert algorithm._aim_target() is None
+    algorithm._made_count = 1000
     assert algorithm._aim_target() is not None
     for _ in range(300):
         algorithm._aim_due.clear()  # no waiting between the tries of this test
@@ -175,10 +178,16 @@ def test_aim_takes_an_option_or_a_count_no_output_took():
             "<rich>: <digit>{2,5} several"} <= taken
 
 
-def test_aim_that_fails_waits_longer_each_time():
+def test_aim_that_fails_waits_longer_each_time_and_is_given_up():
+    import math
     import random
 
-    from fandango.evolution.algorithm.tablao.sampler import _GRAFT_WAIT, _profile
+    from fandango.evolution.algorithm.tablao.sampler import (
+        _AIM_FAILS,
+        _AIM_WAIT,
+        _GRAFT_WAIT,
+        _profile,
+    )
 
     random.seed(1)
     # No body is that long: the long body is out of reach, and so is its option.
@@ -193,11 +202,23 @@ def test_aim_that_fails_waits_longer_each_time():
                 if goals.describe(goal) == "<body>: (<plain> | <rich>) option <rich>")
     # Every other goal counts as taken: the aim has this one left.
     algorithm._reached |= goals.all - {goal}
-    for tries in (1, 2, 3):
+    algorithm._made_count = 1000
+    fails = 0
+    while True:
         algorithm._aim_key = None
         assert algorithm._aim(mender) is None
-        assert algorithm._aim_fails[goal] == tries
-        assert algorithm._aim_due[goal] == algorithm._seeded + _GRAFT_WAIT ** tries
+        # The repair makes the segment valid by taking the long body out again, which
+        # counts for two failures; a constraint missed counts for one.
+        assert algorithm._aim_miss in ("undone", "invalid")
+        fails += 2 if algorithm._aim_miss == "undone" else 1
+        assert algorithm._aim_fails[goal] == fails
+        if fails >= _AIM_FAILS:
+            break
+        assert algorithm._aim_due[goal] == (
+            algorithm._seeded + _AIM_WAIT * _GRAFT_WAIT ** (fails - 1))
         algorithm._aim_key = None
         assert algorithm._aim_target() is None  # not due
         algorithm._aim_due[goal] = algorithm._seeded
+    assert algorithm._aim_due[goal] == math.inf  # given up
+    algorithm._aim_key = None
+    assert algorithm._aim_target() is None

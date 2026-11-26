@@ -1094,6 +1094,11 @@ class TablaoAlgorithm(GeneticAlgorithm):
         self._aim_choice: tuple[Goal, _Seed] | None = None
         self._aim_idle = 0.0
         self.aims = [0, 0]
+        # Why the last aim failed, the outputs made, and the count of them at each of the
+        # latest finds of the partition sampler and of Fandango's algorithm.
+        self._aim_miss = ""
+        self._made_count = 0
+        self._natural: collections.deque[int] = collections.deque(maxlen=_GAIN_NEED)
         # Grafting: the latest outputs and the latest that brought a new grammar edge, for
         # each nonterminal with an unused edge below it the latest output that holds it, the
         # edges used so far, per unused edge its failed grafts and the number of outputs
@@ -1264,6 +1269,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
         gain = [0.0] * len(sources)
         seen = self._seen_edges = set()
         reached = self._reached = set()
+        self._made_count = 0
+        self._natural.clear()
         shapes = self._shapes = set()
         fresh_seconds = fresh_made = 0.0
         source_seconds = source_fresh = 0.0
@@ -1422,8 +1429,12 @@ class TablaoAlgorithm(GeneticAlgorithm):
             # the first to hold stands in an option or an iteration no output had taken).
             found = 0
             for edges, fresh, kind, goals in outputs:
-                found += len(goals - reached)
-                reached |= goals
+                self._made_count += 1
+                if not goals <= reached:
+                    found += len(goals - reached)
+                    reached |= goals
+                    if kinds[pick] != "graft":
+                        self._natural.append(self._made_count)
                 seen |= edges
                 tally = self.shape_tally.setdefault((pick, kind), [0, 0])
                 tally[0] += 1
@@ -1705,7 +1716,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
         # Only the parents of unused edges and the rules of goals not taken need an output
         # kept for them.
         self._open = {parent for parent, _ in unused} | {
-            goal[1] for goal in self._goals.all - self._reached}
+            goal[1] for goal in self._goals.all - self._reached
+            if self._aim_due.get(goal, 0) != math.inf}
         for name in [name for name in self._holder if name not in self._open]:
             del self._holder[name]
         seeds = [*self._rare, *self._seeds]
@@ -1924,8 +1936,16 @@ class TablaoAlgorithm(GeneticAlgorithm):
         except Exception:
             tree = None
         if tree is None:
-            fails = self._aim_fails[goal] = self._aim_fails.get(goal, 0) + 1
-            self._aim_due[goal] = self._seeded + _GRAFT_WAIT ** fails
+            # A goal that never reads as itself is not one a later output will hold: it
+            # gets no further try. Any other waits three times longer after each failure
+            # and is given up after `_AIM_FAILS`, where an aim that the repair undid
+            # counts for two: the tries of a goal the constraints rule out are spread over
+            # outputs that differ, and then cost nothing.
+            fails = self._aim_fails[goal] = self._aim_fails.get(goal, 0) + (
+                _AIM_FAILS if self._aim_miss == "unread" else
+                2 if self._aim_miss == "undone" else 1)
+            self._aim_due[goal] = math.inf if fails >= _AIM_FAILS else (
+                self._seeded + _AIM_WAIT * _GRAFT_WAIT ** (fails - 1))
             return None
         self.aims[1] += 1
         self._sampler._emitted.add(str(tree))
@@ -1935,11 +1955,20 @@ class TablaoAlgorithm(GeneticAlgorithm):
         """An option or an iteration count that no output has taken and that is due for a
         try, and an output that holds its rule.
 
-        A goal whose try failed n times waits for `_GRAFT_WAIT ** n` more outputs: what the
-        constraints rule out, or the specification's own generators (a length drawn between
-        250 and 500 never gives two blocks of 256 bytes), costs a few tries and then next
-        to nothing.
+        Aims wait until the partition sampler and Fandango's algorithm have stopped
+        finding such goals by themselves (fewer than `_GAIN_NEED` finds in the last
+        `_GAIN_WINDOW` outputs). Early in a run every output takes something new, and an
+        aim only takes their time; its turn is for what they leave.
+
+        A goal whose aim failed waits (`_aim`), and is given up after a few tries: what
+        the constraints rule out, or the specification's own generators (a length drawn
+        between 250 and 500 never gives two blocks of 256 bytes), costs those tries and
+        then nothing.
         """
+        if self._made_count < _GAIN_WINDOW or (
+                len(self._natural) == _GAIN_NEED
+                and self._made_count - self._natural[0] < _GAIN_WINDOW):
+            return None
         key = (self.aims[0], len(self._reached), self._seeded)
         if self._aim_key == key and (
                 self._aim_choice is not None or time.monotonic() < self._aim_idle):
@@ -1989,6 +2018,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
             if node.symbol == symbol:
                 found.append(node)
             pending.extend(node.children)
+        self._aim_miss = "invalid"
         if not found:
             return None
         node = random.choice(found)
@@ -2009,6 +2039,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 occurrence = drawn
                 break
         if occurrence is None:
+            self._aim_miss = "unread"
             return None
         steps = []
         at = node
@@ -2026,10 +2057,13 @@ class TablaoAlgorithm(GeneticAlgorithm):
             variant = _separate_instances(mender.mend(variant))
         finally:
             local.DEADLINE[0] = None
+        # The repair may have changed the node again.
+        if goal not in self._goals.of(variant):
+            self._aim_miss = "undone"
+            return None
         if str(variant) in self._sampler._emitted or not self._passes(variant):
             return None
-        # The repair may have changed the node again.
-        return variant if goal in self._goals.of(variant) else None
+        return variant
 
     def _keep_parts(self, old: DerivationTree, drawn: DerivationTree, child: str | None,
                     spare: str | None = None,
@@ -2628,8 +2662,12 @@ _SEEDS = 24
 # repair of one graft may take, the base of the wait after a failed graft (in outputs), and
 # seconds between looks for an edge to aim at while there is none.
 _GRAFT_DRAWS = 16
-# Derivations of a rule's node drawn for an aim until one reads as the goal.
+# Derivations of a rule's node drawn for an aim until one reads as the goal; the outputs a
+# goal waits after its first failed aim (three times longer after each further one), and
+# the failed aims after which it is given up.
 _AIM_DRAWS = 4
+_AIM_WAIT = 10
+_AIM_FAILS = 5
 _GRAFT_CAP = 3.0
 _GRAFT_SEARCH_STEPS = 64
 _GRAFT_WAIT = 3
