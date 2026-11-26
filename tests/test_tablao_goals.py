@@ -222,3 +222,53 @@ def test_aim_that_fails_waits_longer_each_time_and_is_given_up():
     assert algorithm._aim_due[goal] == math.inf  # given up
     algorithm._aim_key = None
     assert algorithm._aim_target() is None
+
+
+# Two places for a pair, and a length the first place must match.
+NESTED = r"""
+<start> ::= <n> <left> <right>
+<n> ::= <digit>
+<left> ::= 'L' <pair>
+<right> ::= 'R' <pair>
+<pair> ::= <x> | <y>
+<x> ::= 'x'
+<y> ::= 'yy'
+<digit> ::= '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9'
+where forall <s> in <start>: int(str(<s>.<n>)) == len(str(<s>.<left>))
+"""
+
+
+def test_link_puts_a_part_where_no_output_has_it():
+    """One output holds x on the left and y on the right. A link gives the left the pair
+    of the right, or the right the pair of the left, and the length follows."""
+    import random
+
+    from fandango.constraints.constraint import Constraint
+    from fandango.evolution.algorithm.tablao.sampler import _nesting
+
+    random.seed(5)
+    grammar, constraints = parse(NESTED, use_cache=False, use_stdlib=False)
+    hard = [constraint for constraint in constraints if isinstance(constraint, Constraint)]
+    algorithm = TablaoAlgorithm(grammar, constraints)
+    assert ("<left>", "<pair>", "<y>") in algorithm._chains_left
+    seed = next(iter(grammar.parse_forest("2LxRyy")))
+    algorithm._note_nesting(seed)
+    assert ("<left>", "<pair>", "<x>") not in algorithm._chains_left
+    assert algorithm._chain_target() is None  # the other sources may still find it
+    algorithm._made_count = 1000
+    wanted = {("<left>", "<pair>", "<y>"), ("<right>", "<pair>", "<x>")}
+    assert wanted <= algorithm._chains_left
+    found = set()
+    for _ in range(40):
+        algorithm._chain_due.clear()
+        algorithm._chain_key = None
+        tree = algorithm._link()
+        if tree is None:
+            continue
+        assert all(constraint.check(tree) for constraint in hard)
+        new = _nesting(tree) & algorithm._chains_left
+        assert new  # each one holds a chain no output held
+        found |= new
+        algorithm._note_nesting(tree)
+    assert found == wanted
+    assert algorithm.links[1] == 2

@@ -1089,11 +1089,31 @@ class TablaoAlgorithm(GeneticAlgorithm):
         # again, and the tries made and put out.
         self._reached: set[Goal] = set()
         self._aim_fails: dict[Goal, int] = {}
-        self._aim_due: dict[Goal, int] = {}
+        self._aim_due: dict[Goal, float] = {}
         self._aim_key: tuple | None = None
         self._aim_choice: tuple[Goal, _Seed] | None = None
         self._aim_idle = 0.0
         self.aims = [0, 0]
+        # Links: the chains of three nested nonterminals an output can hold and those no
+        # output made holds yet, the latest output with each edge and the latest part with
+        # each edge at its top, per chain its failed tries and the number of outputs from
+        # which it is tried again, and the tries made and put out.
+        by_parent: dict[str, list[str]] = {}
+        for parent, child in self._all_edges:
+            by_parent.setdefault(parent, []).append(child)
+        self._all_chains = frozenset((first, second, third)
+                                     for first, second in self._all_edges
+                                     for third in by_parent.get(second, ()))
+        self._chains_left = set(self._all_chains)
+        self._chain_count = len(self._all_chains)
+        self._edge_tree: dict[tuple[str, str], DerivationTree] = {}
+        self._edge_part: dict[tuple[str, str], DerivationTree] = {}
+        self._chain_fails: dict[tuple[str, str, str], int] = {}
+        self._chain_due: dict[tuple[str, str, str], float] = {}
+        self._chain_key: tuple | None = None
+        self._chain_choice: tuple | None = None
+        self._chain_idle = 0.0
+        self.links = [0, 0]
         # Why the last aim failed, the outputs made, and the count of them at each of the
         # latest finds of the partition sampler and of Fandango's algorithm.
         self._aim_miss = ""
@@ -1271,6 +1291,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
         reached = self._reached = set()
         self._made_count = 0
         self._natural.clear()
+        self._chains_left = set(self._all_chains)
+        self._edge_tree.clear()
+        self._edge_part.clear()
         shapes = self._shapes = set()
         fresh_seconds = fresh_made = 0.0
         source_seconds = source_fresh = 0.0
@@ -1322,7 +1345,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 kinds[i] == "genetic"
                 or kinds[i] == "graft" and (
                     not complete and self._graft_target() is not None
-                    or self._aim_target() is not None)
+                    or self._aim_target() is not None
+                    or self._chain_target() is not None)
                 or kinds[i] == "partition" and not self._sampler.spent)] or list(
                     range(len(sources)))
             total = sum(rates[i] for i in ready)
@@ -1372,7 +1396,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
             # copies with new shapes go out.
             stands = directed[pick] and (kinds[pick] != "partition" or self._stands)
             if fresh or stands or self._repeats_welcome(made=True):
-                outputs = [(edges, fresh, "output", self._goals.of(tree))]
+                outputs = [(edges, fresh, "output", self._goals.of(tree), tree)]
                 self.made_by = f"source {pick}"
                 self._keep_seed(tree, edges)
                 handed = time.monotonic()
@@ -1398,7 +1422,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
                     if draws <= 0:
                         return
                     draws -= 1
-                outputs.append((edges, fresh, "copy", self._goals.of(variant)))
+                outputs.append((edges, fresh, "copy", self._goals.of(variant), variant))
                 handed = time.monotonic()
                 self._put += 1
                 if fresh:
@@ -1412,7 +1436,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
             if _TRACE:
                 import sys
                 print(f"tablao-portfolio yields={self.yields} spent={[round(t) for t in spent]}"
-                      f" gain={gain} complete={complete} rejected={self.rejected} restarts={self.genetic_restarts} errors={self.genetic_errors} held={self.held} grafts={self.grafts} aims={self.aims} reached={len(self._reached)}/{len(self._goals.all)} kinds={kinds} barren={[round(b) for b in barren]} mb={_footprint_mb()} grown={len(self._sampler._grown)}", file=sys.stderr)
+                      f" gain={gain} complete={complete} rejected={self.rejected} restarts={self.genetic_restarts} errors={self.genetic_errors} held={self.held} grafts={self.grafts} aims={self.aims} links={self.links} chains_left={len(self._chains_left)}/{self._chain_count} reached={len(self._reached)}/{len(self._goals.all)} kinds={kinds} barren={[round(b) for b in barren]} mb={_footprint_mb()} grown={len(self._sampler._grown)}", file=sys.stderr)
             # Directed growth: every `_GROW_EVERY` seconds, classes aimed at unused edges.
             if self._grow and time.monotonic() >= next_growth:
                 growing = time.monotonic()
@@ -1428,8 +1452,10 @@ class TablaoAlgorithm(GeneticAlgorithm):
             # new grammar edge is one of them or comes with one (a child that an output is
             # the first to hold stands in an option or an iteration no output had taken).
             found = 0
-            for edges, fresh, kind, goals in outputs:
+            for edges, fresh, kind, goals, made in outputs:
                 self._made_count += 1
+                if self._chains_left:
+                    self._note_nesting(made)
                 if not goals <= reached:
                     found += len(goals - reached)
                     reached |= goals
@@ -1457,7 +1483,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
             taken_by = taken_by * decay + len(outputs)
             self._taking_cost = taking / taken_by if taken_by > 0 else 0.0
             recent_gain[pick] += found
-            recent_fresh[pick] += sum(fresh for _, fresh, _, _ in outputs)
+            recent_fresh[pick] += sum(output[1] for output in outputs)
             recent_spent[pick] += taken
             barren[pick] = 0.0 if found else barren[pick] + taken
             if found and not complete:
@@ -1465,7 +1491,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
             source_seconds *= decay
             source_fresh *= decay
             fresh_seconds = fresh_seconds * decay + taken - self._fill_spent
-            fresh_made = fresh_made * decay + sum(fresh for _, fresh, _, _ in outputs)
+            fresh_made = fresh_made * decay + sum(output[1] for output in outputs)
             self._fresh_cost = fresh_seconds / fresh_made if fresh_made > 0 else math.inf
             # Fandango's algorithm can grow without bound on a large specification (computed
             # counts it draws at random); past the memory budget the sampler goes on alone.
@@ -1643,10 +1669,16 @@ class TablaoAlgorithm(GeneticAlgorithm):
         emitted = self._sampler._emitted
         while mender is not None:
             target = self._graft_target()
-            # Grafts and aims take turns while both have something due.
-            if target is None or (
-                    self.aims[0] < self.grafts[0] and self._aim_target() is not None):
-                yield self._aim(mender)
+            # Grafts, aims and links take turns while each has something due: the one
+            # with the fewest tries so far goes.
+            ways = [(self.grafts[0], 0)] if target is not None else []
+            if self._aim_target() is not None:
+                ways.append((self.aims[0], 1))
+            if self._chain_target() is not None:
+                ways.append((self.links[0], 2))
+            way = min(ways)[1] if ways else 1
+            if way:
+                yield self._aim(mender) if way == 1 else self._link()
                 continue
             edge, seed = target
             self.grafts[0] += 1
@@ -1951,6 +1983,116 @@ class TablaoAlgorithm(GeneticAlgorithm):
         self._sampler._emitted.add(str(tree))
         return tree
 
+    def _stalled(self) -> bool:
+        """Whether the partition sampler and Fandango's algorithm have stopped finding new
+        options and iteration counts by themselves: fewer than `_GAIN_NEED` finds in the
+        last `_GAIN_WINDOW` outputs."""
+        return self._made_count >= _GAIN_WINDOW and not (
+            len(self._natural) == _GAIN_NEED
+            and self._made_count - self._natural[0] < _GAIN_WINDOW)
+
+    def _note_nesting(self, tree: DerivationTree) -> None:
+        """Take the chains `tree` holds off those left, and keep `tree` and its parts for
+        the links of the chains that start or end with an edge it has."""
+        left, trees, parts = self._chains_left, self._edge_tree, self._edge_part
+        pending: list[tuple[DerivationTree, DerivationTree | None, str, str]] = [
+            (tree, None, "", "")]
+        while pending:
+            node, above, parent, higher = pending.pop()
+            symbol = node.symbol
+            if not isinstance(symbol, NonTerminal):
+                continue
+            name = symbol.name()
+            if above is not None:
+                edge = (parent, name)
+                trees[edge] = tree
+                # A generator's output is derived from its sources, not part by part.
+                if not above.read_only and not above.sources:
+                    parts[edge] = above
+                if higher:
+                    left.discard((higher, parent, name))
+            pending.extend((child, node, name, parent) for child in node.children)
+
+    def _link(self) -> DerivationTree | None:
+        """An output that holds a chain of three nested nonterminals no output has held,
+        or None.
+
+        Outputs hold a part B under A, and other outputs hold C under B, and none holds C
+        under B under A: a rule is used, but not there. The B of an output that has it
+        under A is replaced by a B that has C from another output, and the tree is mended
+        and checked. Links wait for the other sources as aims do (`_stalled`), and a chain
+        whose link failed waits and is given up as a goal is (`_aim`).
+        """
+        target = self._chain_target()
+        if target is None:
+            return None
+        chain, tree, donor = target
+        self.links[0] += 1
+        try:
+            linked = self._linked(tree, chain, donor)
+        except Exception:
+            linked = None
+        if linked is None:
+            fails = self._chain_fails[chain] = self._chain_fails.get(chain, 0) + 1
+            self._chain_due[chain] = math.inf if fails >= _AIM_FAILS else (
+                self._seeded + _AIM_WAIT * _GRAFT_WAIT ** (fails - 1))
+            return None
+        self.links[1] += 1
+        self._sampler._emitted.add(str(linked))
+        return linked
+
+    def _chain_target(self) -> tuple | None:
+        """A chain no output holds that is due for a try, an output that holds its first
+        two nonterminals nested, and a part that holds its last two."""
+        if not self._chains_left or not self._stalled():
+            return None
+        key = (self.links[0], len(self._chains_left), self._seeded)
+        if self._chain_key == key and (
+                self._chain_choice is not None or time.monotonic() < self._chain_idle):
+            return self._chain_choice
+        choice = None
+        trees, parts, wait = self._edge_tree, self._edge_part, self._chain_due
+        due = [chain for chain in self._chains_left
+               if chain[:2] in trees and chain[1:] in parts
+               and wait.get(chain, 0) <= self._seeded]
+        if due:
+            least = min(self._chain_fails.get(chain, 0) for chain in due)
+            chain = random.choice(sorted(
+                c for c in due if self._chain_fails.get(c, 0) == least))
+            choice = (chain, trees[chain[:2]], parts[chain[1:]])
+        self._chain_key, self._chain_choice = key, choice
+        self._chain_idle = time.monotonic() + _GRAFT_POLL
+        return choice
+
+    def _linked(self, tree: DerivationTree, chain: tuple[str, str, str],
+                donor: DerivationTree) -> DerivationTree | None:
+        """A valid copy of `tree` in which a part named `chain[1]` under one named
+        `chain[0]` is a copy of `donor`, which has a part named `chain[2]`; or None."""
+        first, second = NonTerminal(chain[0]), NonTerminal(chain[1])
+        found: list[DerivationTree] = []
+        pending = [tree]
+        while pending:
+            node = pending.pop()
+            if not node.symbol.is_non_terminal or node.read_only or node.sources:
+                continue
+            if node.symbol == first:
+                found.extend(child for child in node.children if child.symbol == second
+                             and not child.read_only and not child.sources)
+            pending.extend(node.children)
+        if not found:
+            return None
+        old = random.choice(found)
+        new = _fresh_copies([donor])[0]
+        # The new part stands where the old one stood, in the same repetition.
+        new.origin_repetitions = list(old.origin_repetitions)
+        variant = self._mended(tree.replace_multiple(self._sampler_args[0], [(old, new)]))
+        if variant is None or str(variant) in self._sampler._emitted:
+            return None
+        # The repair may have changed the part again.
+        if chain in self._chains_left and chain not in _nesting(variant):
+            return None
+        return variant if self._passes(variant) else None
+
     def _aim_target(self) -> tuple[Goal, _Seed] | None:
         """An option or an iteration count that no output has taken and that is due for a
         try, and an output that holds its rule.
@@ -1965,9 +2107,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
         between 250 and 500 never gives two blocks of 256 bytes), costs those tries and
         then nothing.
         """
-        if self._made_count < _GAIN_WINDOW or (
-                len(self._natural) == _GAIN_NEED
-                and self._made_count - self._natural[0] < _GAIN_WINDOW):
+        if not self._stalled():
             return None
         key = (self.aims[0], len(self._reached), self._seeded)
         if self._aim_key == key and (
@@ -2497,6 +2637,22 @@ def _deep_graph(grammar: Grammar, start_symbol: str
                 hidden.update((name, child) for child in names if child in graph)
                 pending.extend(names)
     return graph, hidden
+
+
+def _nesting(tree: DerivationTree) -> set[tuple[str, str, str]]:
+    """The chains of three nested nonterminals that `tree` holds."""
+    chains = set()
+    pending = [(tree, "", "")]
+    while pending:
+        node, parent, higher = pending.pop()
+        symbol = node.symbol
+        if not isinstance(symbol, NonTerminal):
+            continue
+        name = symbol.name()
+        if higher:
+            chains.add((higher, parent, name))
+        pending.extend((child, name, parent) for child in node.children)
+    return chains
 
 
 def _drawn_through(node, parent: DerivationTree, grammar: Grammar, budget: int, target,
