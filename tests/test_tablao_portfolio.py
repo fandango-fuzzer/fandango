@@ -289,8 +289,10 @@ def test_rare_part_stays_within_reach_of_grafts():
             assert seed.tree is rare
     assert ("<k7>", "<digit>") in aimed
 
-    # Once the edge is used, the output is kept no longer.
+    # Once the edge is used and every use of the rule is taken (an aim starts from an
+    # output that holds the rule of its goal), the output is kept no longer.
     algorithm._seen_edges.add(("<k7>", "<digit>"))
+    algorithm._reached |= {goal for goal in algorithm._goals.all if goal[1] == "<k7>"}
     algorithm._graft_key = None
     algorithm._graft_target()
     assert "<k7>" not in algorithm._holder
@@ -309,6 +311,8 @@ def test_failed_graft_is_tried_again_soon_while_its_part_is_within_its_budget():
     seed = next(iter(grammar.parse_forest("1p1p")))
     algorithm._keep_seed(seed, _profile(seed)[0])
     algorithm._seen_edges |= _profile(seed)[0]
+    # Grafts alone: no option or iteration count is left for an aim.
+    algorithm._reached |= algorithm._goals.all
     grafts = algorithm._graft_outputs()
     counted = 0
     for tries in (1, 2, 3):

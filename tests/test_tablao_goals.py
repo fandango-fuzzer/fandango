@@ -123,3 +123,81 @@ def test_goals_are_read_off_outputs_whose_rule_tablao_has_changed():
         "<head>: ('h' | 'H') option 'h'", "<head>: ('h' | 'H') option 'H'",
         "<start>: <item>{0,3} none", "<start>: <item>{0,3} several",
         "<start>: <tail>? none", "<start>: <tail>? one"}
+
+
+# A length that the body must match, so that a changed segment needs a repair.
+AIMED = r"""
+<start> ::= <seg>{1,4}
+<seg> ::= <len> <body> <tail>?
+<len> ::= <digit>
+<body> ::= <plain> | <rich>
+<plain> ::= 'p' | 'q'
+<rich> ::= 'r' <digit>{2,5}
+<tail> ::= ';'
+<digit> ::= '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9'
+where forall <s> in <seg>: int(str(<s>.<len>)) == len(str(<s>.<body>))
+"""
+
+
+def test_aim_takes_an_option_or_a_count_no_output_took():
+    """From one small output, aims reach the other option of a literal choice, the
+    optional part, several segments and the long body, each in a valid output."""
+    import random
+
+    from fandango.constraints.constraint import Constraint
+    from fandango.evolution.algorithm.tablao.sampler import _profile
+
+    random.seed(3)
+    grammar, constraints = parse(AIMED, use_cache=False, use_stdlib=False)
+    hard = [constraint for constraint in constraints if isinstance(constraint, Constraint)]
+    algorithm = TablaoAlgorithm(grammar, constraints)
+    goals, mender = algorithm._goals, algorithm.sampler.mender
+    assert mender is not None
+    seed = next(iter(grammar.parse_forest("1p")))
+    algorithm._keep_seed(seed, _profile(seed)[0])
+    algorithm._reached |= goals.of(seed)
+    assert algorithm._aim_target() is not None
+    for _ in range(300):
+        algorithm._aim_due.clear()  # no waiting between the tries of this test
+        algorithm._aim_key = None
+        tree = algorithm._aim(mender)
+        if tree is None:
+            continue
+        assert all(constraint.check(tree) for constraint in hard)
+        # Each one takes something no output before it took.
+        assert goals.of(tree) - algorithm._reached
+        algorithm._reached |= goals.of(tree)
+        algorithm._keep_seed(tree, _profile(tree)[0])
+    assert algorithm.aims[1] >= 4
+    taken = {goals.describe(goal) for goal in algorithm._reached}
+    assert {"<plain>: ('p' | 'q') option 'q'", "<seg>: <tail>? one",
+            "<start>: <seg>{1,4} several", "<body>: (<plain> | <rich>) option <rich>",
+            "<rich>: <digit>{2,5} several"} <= taken
+
+
+def test_aim_that_fails_waits_longer_each_time():
+    import random
+
+    from fandango.evolution.algorithm.tablao.sampler import _GRAFT_WAIT, _profile
+
+    random.seed(1)
+    # No body is that long: the long body is out of reach, and so is its option.
+    grammar, constraints = parse(
+        AIMED + "where forall <r> in <rich>: len(str(<r>)) > 9\n",
+        use_cache=False, use_stdlib=False)
+    algorithm = TablaoAlgorithm(grammar, constraints)
+    goals, mender = algorithm._goals, algorithm.sampler.mender
+    seed = next(iter(grammar.parse_forest("1p")))
+    algorithm._keep_seed(seed, _profile(seed)[0])
+    goal = next(goal for goal in goals.all
+                if goals.describe(goal) == "<body>: (<plain> | <rich>) option <rich>")
+    # Every other goal counts as taken: the aim has this one left.
+    algorithm._reached |= goals.all - {goal}
+    for tries in (1, 2, 3):
+        algorithm._aim_key = None
+        assert algorithm._aim(mender) is None
+        assert algorithm._aim_fails[goal] == tries
+        assert algorithm._aim_due[goal] == algorithm._seeded + _GRAFT_WAIT ** tries
+        algorithm._aim_key = None
+        assert algorithm._aim_target() is None  # not due
+        algorithm._aim_due[goal] = algorithm._seeded

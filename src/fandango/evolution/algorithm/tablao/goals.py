@@ -57,7 +57,7 @@ class Goals:
 
     def __init__(self, grammar: Grammar, start: str = "<start>") -> None:
         rules = {symbol.name(): rule for symbol, rule in grammar.rules.items()}
-        below = {name: {node.symbol.name() for node in _nodes(rule)
+        below = {name: {node.symbol.name() for node in rule_nodes(rule)
                         if isinstance(node, NonTerminalNode)}
                  for name, rule in rules.items()}
         reachable: set[str] = set()
@@ -74,7 +74,7 @@ class Goals:
         # draw their counts first (`repetition.py`); a shape stays as the rule was read.
         self._busy: dict[str, tuple[_Shape, list[Node]]] = {}
         for name in sorted(reachable):
-            nodes = _nodes(rules[name])
+            nodes = rule_nodes(rules[name])
             places: dict[int, int] = {}
             for place, node in enumerate(nodes):
                 if isinstance(node, (Alternative, Repetition)):
@@ -115,6 +115,13 @@ class Goals:
             pending.extend(children)
         self._latest = (tree, found)
         return found
+
+    def at(self, node: DerivationTree) -> frozenset[Goal]:
+        """The options and iteration counts that `node` itself takes in its rule."""
+        symbol = node.symbol
+        if not isinstance(symbol, NonTerminal) or symbol.name() not in self._busy:
+            return _NONE
+        return self._taken(symbol.name(), node.children)
 
     def describe(self, goal: Goal) -> str:
         """A goal in words: `<rule>: (<a> | <b>) option <b>`, `<rule>: <c>* several`."""
@@ -245,8 +252,8 @@ def _forward(way: Iterator[tuple[int, frozenset[Goal]]],
     return None
 
 
-def _nodes(rule: Node) -> list[Node]:
-    """The nodes of a rule's right-hand side."""
+def rule_nodes(rule: Node) -> list[Node]:
+    """The nodes of a rule's right-hand side, in the order that gives a goal its place."""
     pending, found = [rule], []
     while pending:
         node = pending.pop()

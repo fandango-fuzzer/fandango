@@ -45,7 +45,7 @@ from fandango.evolution.algorithm.tablao.diversity import (
     profile_distance,
     value_profile,
 )
-from fandango.evolution.algorithm.tablao.goals import Goal, Goals
+from fandango.evolution.algorithm.tablao.goals import Goal, Goals, rule_nodes
 from fandango.evolution.algorithm.tablao.inference import (
     base_turns,
     count_groups,
@@ -1084,6 +1084,16 @@ class TablaoAlgorithm(GeneticAlgorithm):
         # places (`_generated`).
         self._goals = Goals(grammar, start_symbol)
         self.surplus = 0
+        # Aims: the options and iteration counts the outputs made have taken, per goal
+        # not taken its failed tries and the number of outputs from which it is tried
+        # again, and the tries made and put out.
+        self._reached: set[Goal] = set()
+        self._aim_fails: dict[Goal, int] = {}
+        self._aim_due: dict[Goal, int] = {}
+        self._aim_key: tuple | None = None
+        self._aim_choice: tuple[Goal, _Seed] | None = None
+        self._aim_idle = 0.0
+        self.aims = [0, 0]
         # Grafting: the latest outputs and the latest that brought a new grammar edge, for
         # each nonterminal with an unused edge below it the latest output that holds it, the
         # edges used so far, per unused edge its failed grafts and the number of outputs
@@ -1253,7 +1263,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
         spent = [0.0] * len(sources)
         gain = [0.0] * len(sources)
         seen = self._seen_edges = set()
-        reached: set[Goal] = set()
+        reached = self._reached = set()
         shapes = self._shapes = set()
         fresh_seconds = fresh_made = 0.0
         source_seconds = source_fresh = 0.0
@@ -1290,9 +1300,10 @@ class TablaoAlgorithm(GeneticAlgorithm):
             # find counts as so many of them.
             worth = min(_EDGE_WORTH, max(1.0, float(len(shapes))))
             finds = [min(g, _BARREN_EDGES * (t + 5.0) / (b + 5.0))
-                     for g, t, b in zip(recent_gain, recent_spent, barren)]
-            gains = ([f + worth * g for g, f in zip(finds, recent_fresh)] if complete
-                     else [g + f / worth for g, f in zip(finds, recent_fresh)])
+                     for g, t, b in zip(recent_gain, recent_spent, barren, strict=True)]
+            pairs = list(zip(finds, recent_fresh, strict=True))
+            gains = ([f + worth * g for g, f in pairs] if complete
+                     else [g + f / worth for g, f in pairs])
             rates = [((g + 0.1) / (t + 5.0)) ** _SHARPNESS
                      for g, t in zip(gains, recent_spent)]
             # Grafting takes turns only while it has an unused edge to aim at. The time is
@@ -1302,7 +1313,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
             # Nor does the sampler while every one of its classes has retired.
             ready = [i for i in range(len(sources)) if (
                 kinds[i] == "genetic"
-                or kinds[i] == "graft" and not complete and self._graft_target() is not None
+                or kinds[i] == "graft" and (
+                    not complete and self._graft_target() is not None
+                    or self._aim_target() is not None)
                 or kinds[i] == "partition" and not self._sampler.spent)] or list(
                     range(len(sources)))
             total = sum(rates[i] for i in ready)
@@ -1392,7 +1405,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
             if _TRACE:
                 import sys
                 print(f"tablao-portfolio yields={self.yields} spent={[round(t) for t in spent]}"
-                      f" gain={gain} complete={complete} rejected={self.rejected} restarts={self.genetic_restarts} errors={self.genetic_errors} held={self.held} grafts={self.grafts} kinds={kinds} barren={[round(b) for b in barren]} mb={_footprint_mb()} grown={len(self._sampler._grown)}", file=sys.stderr)
+                      f" gain={gain} complete={complete} rejected={self.rejected} restarts={self.genetic_restarts} errors={self.genetic_errors} held={self.held} grafts={self.grafts} aims={self.aims} reached={len(self._reached)}/{len(self._goals.all)} kinds={kinds} barren={[round(b) for b in barren]} mb={_footprint_mb()} grown={len(self._sampler._grown)}", file=sys.stderr)
             # Directed growth: every `_GROW_EVERY` seconds, classes aimed at unused edges.
             if self._grow and time.monotonic() >= next_growth:
                 growing = time.monotonic()
@@ -1619,8 +1632,10 @@ class TablaoAlgorithm(GeneticAlgorithm):
         emitted = self._sampler._emitted
         while mender is not None:
             target = self._graft_target()
-            if target is None:
-                yield None
+            # Grafts and aims take turns while both have something due.
+            if target is None or (
+                    self.aims[0] < self.grafts[0] and self._aim_target() is not None):
+                yield self._aim(mender)
                 continue
             edge, seed = target
             self.grafts[0] += 1
@@ -1687,8 +1702,10 @@ class TablaoAlgorithm(GeneticAlgorithm):
             return self._graft_choice
         choice = None
         unused = self._all_edges - self._seen_edges
-        # Only the parents of unused edges need an output kept for them.
-        self._open = {parent for parent, _ in unused}
+        # Only the parents of unused edges and the rules of goals not taken need an output
+        # kept for them.
+        self._open = {parent for parent, _ in unused} | {
+            goal[1] for goal in self._goals.all - self._reached}
         for name in [name for name in self._holder if name not in self._open]:
             del self._holder[name]
         seeds = [*self._rare, *self._seeds]
@@ -1888,7 +1905,135 @@ class TablaoAlgorithm(GeneticAlgorithm):
             self._aim_grammars[key] = aimed
         return self._aim_grammars[key]
 
-    def _keep_parts(self, old: DerivationTree, drawn: DerivationTree, child: str) -> int:
+    def _aim(self, mender: Producer) -> DerivationTree | None:
+        """An output that takes an option or an iteration count no output has taken, or None.
+
+        A graft reaches a part of the grammar no output holds. An aim reaches a use of a
+        rule that outputs hold: the option of an alternative that is a literal or the same
+        nonterminals in another order, a list with no element, with one, with several. One
+        node of the rule in a valid output is derived anew so that it takes the goal
+        (`_drawn_through`), keeps the parts it had, and the tree is mended as after a graft.
+        """
+        target = self._aim_target()
+        if target is None:
+            return None
+        goal, seed = target
+        self.aims[0] += 1
+        try:
+            tree = self._aimed_at(seed.tree, goal, mender)
+        except Exception:
+            tree = None
+        if tree is None:
+            fails = self._aim_fails[goal] = self._aim_fails.get(goal, 0) + 1
+            self._aim_due[goal] = self._seeded + _GRAFT_WAIT ** fails
+            return None
+        self.aims[1] += 1
+        self._sampler._emitted.add(str(tree))
+        return tree
+
+    def _aim_target(self) -> tuple[Goal, _Seed] | None:
+        """An option or an iteration count that no output has taken and that is due for a
+        try, and an output that holds its rule.
+
+        A goal whose try failed n times waits for `_GRAFT_WAIT ** n` more outputs: what the
+        constraints rule out, or the specification's own generators (a length drawn between
+        250 and 500 never gives two blocks of 256 bytes), costs a few tries and then next
+        to nothing.
+        """
+        key = (self.aims[0], len(self._reached), self._seeded)
+        if self._aim_key == key and (
+                self._aim_choice is not None or time.monotonic() < self._aim_idle):
+            return self._aim_choice
+        choice = None
+        seeds = [*self._rare, *self._seeds]
+        if seeds or self._holder:
+            names = set(self._holder).union(*(seed.names for seed in seeds))
+            due = [goal for goal in self._goals.all - self._reached
+                   if goal[1] in names and self._aim_due.get(goal, 0) <= self._seeded]
+            if due:
+                least = min(self._aim_fails.get(goal, 0) for goal in due)
+                goal = random.choice(sorted(
+                    g for g in due if self._aim_fails.get(g, 0) == least))
+                holders = [seed for seed in seeds if goal[1] in seed.names]
+                kept = self._holder.get(goal[1])
+                if kept is not None and all(kept is not seed for seed in holders):
+                    holders.append(kept)
+                choice = (goal, random.choice(holders))
+        self._aim_key, self._aim_choice = key, choice
+        self._aim_idle = time.monotonic() + _GRAFT_POLL
+        return choice
+
+    def _aimed_at(self, tree: DerivationTree, goal: Goal,
+                  mender: Producer) -> DerivationTree | None:
+        """A valid copy of `tree` in which one node of the goal's rule takes the goal, or
+        None."""
+        from fandango.evolution.algorithm.tablao.resolvers import local
+        from fandango.language.grammar.nodes.alternative import Alternative
+        from fandango.language.grammar.nodes.repetition import Repetition
+
+        grammar = self._sampler_args[0]
+        kind, name, place, value = goal
+        symbol = NonTerminal(name)
+        rule = grammar.rules[symbol]
+        nodes = rule_nodes(rule)
+        target = nodes[place] if place < len(nodes) else None
+        if not isinstance(target, Alternative if kind == "a" else Repetition):
+            return None  # the rule is no longer the one the goal was read from
+        found = []
+        pending = [tree]
+        while pending:
+            node = pending.pop()
+            # A generator's output is derived from its sources, not part by part.
+            if not node.symbol.is_non_terminal or node.read_only or node.sources:
+                continue
+            if node.symbol == symbol:
+                found.append(node)
+            pending.extend(node.children)
+        if not found:
+            return None
+        node = random.choice(found)
+        occurrence = None
+        for _ in range(_AIM_DRAWS):
+            drawn = DerivationTree(symbol)
+            marks: list[DerivationTree] = []
+            _drawn_through(rule, drawn, grammar, fuzz_budget(minimal_size(rule)),
+                           target, value, marks)
+            # An iteration count keeps the elements the node had, as far as they go; a new
+            # option stays as drawn.
+            self._keep_parts(
+                node, drawn, None,
+                spare=target.id if kind == "r" else None,
+                protect=frozenset(id(part) for part in marks) if kind == "a" else frozenset())
+            # Where two options derive the same children, the first is the one read.
+            if goal in self._goals.at(drawn):
+                occurrence = drawn
+                break
+        if occurrence is None:
+            return None
+        steps = []
+        at = node
+        while at is not tree and at.parent is not None:
+            steps.append(next(i for i, c in enumerate(at.parent.children) if c is at))
+            at = at.parent
+        variant = tree.replace_multiple(grammar, [(node, occurrence)])
+        placed = variant
+        for step in reversed(steps):
+            placed = placed.children[step]
+        _keep_sources(placed, occurrence)
+        variant = _separate_instances(variant)
+        local.DEADLINE[0] = time.monotonic() + _GRAFT_CAP
+        try:
+            variant = _separate_instances(mender.mend(variant))
+        finally:
+            local.DEADLINE[0] = None
+        if str(variant) in self._sampler._emitted or not self._passes(variant):
+            return None
+        # The repair may have changed the node again.
+        return variant if goal in self._goals.of(variant) else None
+
+    def _keep_parts(self, old: DerivationTree, drawn: DerivationTree, child: str | None,
+                    spare: str | None = None,
+                    protect: frozenset[int] = frozenset()) -> int:
         """Give `drawn`, a new derivation of the node `old`, the parts of `old`.
 
         A graft is after one new part, the first of `drawn` named `child`. Every other part
@@ -1913,6 +2058,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
             name = part.symbol.name()
             if aimed is None and name == child:
                 aimed = part
+            elif id(part) in protect:
+                pass  # what an aim is after: it stays as drawn
             elif available.get(name):
                 copy_ = _fresh_copies([available[name].popleft()])[0]
                 copy_.origin_repetitions = list(part.origin_repetitions)
@@ -1927,8 +2074,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
         gone: set[int] = set()
         for (identifier, iteration), by_index in rounds.items():
             repetition = self._repetitions.get(identifier)
-            if repetition is None:
-                continue  # a fixed or a computed number of elements
+            if repetition is None or identifier == spare:
+                continue  # a fixed or a computed number of elements, or the one aimed at
             count = sum(any(id(p) not in gone for p in group) for group in by_index.values())
             for index in sorted(by_index, reverse=True):
                 group = [p for p in by_index[index] if id(p) not in gone]
@@ -2318,6 +2465,54 @@ def _deep_graph(grammar: Grammar, start_symbol: str
     return graph, hidden
 
 
+def _drawn_through(node, parent: DerivationTree, grammar: Grammar, budget: int, target,
+                   value: int, marks: list[DerivationTree]) -> None:
+    """Derive the grammar node `node` into `parent` as Fandango's fuzzer does, except that
+    `target`, an alternative or a repetition at or below `node`, takes `value`: that
+    option, or no, one or several iterations. The parts `target` derives go to `marks`."""
+    from fandango.language.grammar.nodes.alternative import Alternative
+    from fandango.language.grammar.nodes.concatenation import Concatenation
+    from fandango.language.grammar.nodes.repetition import Repetition
+
+    def holds(inner) -> bool:
+        return any(below is target for below in rule_nodes(inner))
+
+    before = len(parent.children)
+    if node is target:
+        if isinstance(node, Alternative):
+            node.alternatives[value].fuzz(parent, grammar, budget)
+        else:
+            count = value if value < 2 else random.randint(2, max(2, min(4, node.max)))
+            node.fuzz(parent, grammar, budget, override_iterations_to_perform=count)
+        marks.extend(parent.children[before:])
+    elif isinstance(node, Concatenation):
+        for item in node.nodes:
+            if holds(item):
+                _drawn_through(item, parent, grammar, budget, target, value, marks)
+            else:
+                item.fuzz(parent, grammar, budget)
+    elif isinstance(node, Alternative):
+        option = random.choice([option for option in node.alternatives if holds(option)])
+        _drawn_through(option, parent, grammar, budget, target, value, marks)
+    elif isinstance(node, Repetition):
+        # The target stands in one iteration of a repetition around it.
+        node.iteration += 1
+        iteration = node.iteration
+        low = max(1, node.min)
+        rounds = random.randint(low, max(low, min(3, node.max)))
+        chosen = random.randrange(rounds)
+        for index in range(rounds):
+            start = len(parent.children)
+            if index == chosen:
+                _drawn_through(node.node, parent, grammar, budget, target, value, marks)
+            else:
+                node.node.fuzz(parent, grammar, budget)
+            for child in parent.children[start:]:
+                child.origin_repetitions.insert(0, (node.id, iteration, index))
+    else:
+        node.fuzz(parent, grammar, budget)
+
+
 def _keep_sources(placed: DerivationTree, drawn: DerivationTree) -> None:
     """Give `placed`, the copy of `drawn` that stands in a tree, the sources of `drawn`.
 
@@ -2433,6 +2628,8 @@ _SEEDS = 24
 # repair of one graft may take, the base of the wait after a failed graft (in outputs), and
 # seconds between looks for an edge to aim at while there is none.
 _GRAFT_DRAWS = 16
+# Derivations of a rule's node drawn for an aim until one reads as the goal.
+_AIM_DRAWS = 4
 _GRAFT_CAP = 3.0
 _GRAFT_SEARCH_STEPS = 64
 _GRAFT_WAIT = 3
