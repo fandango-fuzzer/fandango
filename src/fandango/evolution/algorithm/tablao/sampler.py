@@ -1069,11 +1069,14 @@ class TablaoAlgorithm(GeneticAlgorithm):
         self.genetic_restarts = 0
         self.genetic_errors: dict[str, int] = {}
         self.held = 0  # outputs of Fandango's algorithm kept back as repeats
-        # Grafting: the latest outputs and the latest that brought a new grammar edge, the
+        # Grafting: the latest outputs and the latest that brought a new grammar edge, for
+        # each nonterminal with an unused edge below it the latest output that holds it, the
         # edges used so far, per unused edge its failed grafts and the number of outputs
         # from which it is tried again, and the grafts tried and put out.
         self._seeds: collections.deque[_Seed] = collections.deque(maxlen=_SEEDS)
         self._rare: collections.deque[_Seed] = collections.deque(maxlen=_SEEDS)
+        self._open = {parent for parent, _ in self._all_edges}
+        self._holder: dict[str, _Seed] = {}
         self._seen_edges: set[tuple[str, str]] = set()
         self._seeded = 0
         self._graft_fails: dict[tuple[str, str], int] = {}
@@ -1243,13 +1246,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
             if fresh or stands or self._repeats_welcome(made=True):
                 outputs = [(edges, fresh, "output")]
                 self.made_by = f"source {pick}"
-                # A graft starts from one of the latest outputs, or from one of the latest
-                # that brought a new edge (a rare part of the grammar to graft into).
-                seed = _Seed(tree, edges)
-                self._seeds.append(seed)
-                self._seeded += 1
-                if not edges <= seen:
-                    self._rare.append(seed)
+                self._keep_seed(tree, edges)
                 handed = time.monotonic()
                 self._put += 1
                 if fresh:
@@ -1502,6 +1499,24 @@ class TablaoAlgorithm(GeneticAlgorithm):
             emitted.add(str(tree))
             yield tree
 
+    def _keep_seed(self, tree: DerivationTree, edges: set[tuple[str, str]]) -> None:
+        """Keep an output for grafts to start from.
+
+        A graft starts from one of the latest outputs, from one of the latest that brought
+        a new edge, or from the latest that holds the parent of the edge it aims at. The
+        last is what keeps a rare part of the grammar within reach: the one palette image
+        of a PNG run that held a chunk list had left the latest outputs before the grafts
+        of that list's chunks had their turns, and two chunks that graft into such an image
+        58 times in 60 stayed unused for the 9,800 outputs that followed.
+        """
+        seed = _Seed(tree, edges)
+        self._seeds.append(seed)
+        self._seeded += 1
+        if not edges <= self._seen_edges:
+            self._rare.append(seed)
+        for name in seed.names & self._open:
+            self._holder[name] = seed
+
     def _graft_target(self) -> tuple[tuple[str, str], _Seed] | None:
         """An unused grammar edge that is due for a graft, and an output holding its parent.
 
@@ -1514,16 +1529,24 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 self._graft_choice is not None or time.monotonic() < self._graft_idle):
             return self._graft_choice
         choice = None
+        unused = self._all_edges - self._seen_edges
+        # Only the parents of unused edges need an output kept for them.
+        self._open = {parent for parent, _ in unused}
+        for name in [name for name in self._holder if name not in self._open]:
+            del self._holder[name]
         seeds = [*self._rare, *self._seeds]
-        if seeds:
-            names = set().union(*(seed.names for seed in seeds))
-            due = [edge for edge in self._all_edges - self._seen_edges
+        if seeds or self._holder:
+            names = set(self._holder).union(*(seed.names for seed in seeds))
+            due = [edge for edge in unused
                    if edge[0] in names and self._graft_due.get(edge, 0) <= self._seeded]
             if due:
                 least = min(self._graft_fails.get(edge, 0) for edge in due)
                 edge = random.choice(sorted(
                     e for e in due if self._graft_fails.get(e, 0) == least))
                 holders = [seed for seed in seeds if edge[0] in seed.names]
+                kept = self._holder.get(edge[0])
+                if kept is not None and all(kept is not seed for seed in holders):
+                    holders.append(kept)
                 choice = (edge, random.choice(holders))
         self._graft_key, self._graft_choice = key, choice
         self._graft_idle = time.monotonic() + _GRAFT_POLL
@@ -1555,7 +1578,13 @@ class TablaoAlgorithm(GeneticAlgorithm):
         alternatives = getattr(rule, "alternatives", None)
         holding = [a for a in alternatives if child in _direct_nonterminals(a)] if (
             alternatives and len(alternatives) > 1) else [rule]
-        occurrence, least = None, 0
+        # Every other try of an edge takes the smallest of the draws, not the first that
+        # keeps the node's parts: a rule that bounds the new part by what the output holds
+        # is an opaque call as often as not, and no repair sees it. A PNG transparency
+        # chunk may have no more entries than the palette, and a drawn one seldom has (16
+        # grafts in 60 held); the smallest of the draws has none or one.
+        smallest = self._graft_fails.get(edge, 0) % 2 == 1
+        occurrence, least = None, (0, 0)
         for _ in range(_GRAFT_DRAWS):
             # Where the child stands in an optional part, draws until it is there.
             taken = random.choice(holding)
@@ -1565,9 +1594,10 @@ class TablaoAlgorithm(GeneticAlgorithm):
                        for c in drawn.children):
                 continue
             anew = self._keep_parts(node, drawn, child)
-            if occurrence is None or anew < least:
-                occurrence, least = drawn, anew
-            if not anew:
+            size = (anew, drawn.size() if smallest else 0)
+            if occurrence is None or size < least:
+                occurrence, least = drawn, size
+            if not anew and not smallest:
                 break
         if occurrence is None:
             return None

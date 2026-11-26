@@ -117,6 +117,33 @@ def test_graft_brings_an_alternative_into_a_valid_output():
     assert grafted
 
 
+# The rich body may have two digits at most, and only a call says so.
+BOUNDED = SEGMENTS.replace("<start> ::=", "def short(r): return len(str(r)) <= 3\n\n<start> ::=") + (
+    "where forall <r> in <rich>: short(<r>)\n")
+
+
+def test_graft_that_failed_is_tried_with_the_smallest_draw():
+    """A rule that bounds the new part is often a call no repair sees into. Every other
+    try of an edge grafts the smallest of the draws, which meets such a rule where a
+    random draw seldom does."""
+    random.seed(3)
+    grammar, constraints, hard = _spec(BOUNDED)
+    algorithm = TablaoAlgorithm(grammar, constraints)
+    edge = ("<body>", "<rich>")
+    held = {}
+    for fails in (0, 1, 2):
+        algorithm._graft_fails[edge] = fails
+        held[fails] = 0
+        for _ in range(40):
+            seed = next(iter(grammar.parse_forest("1p1p1p")))
+            tree = algorithm._grafted(seed, edge, algorithm.sampler.mender)
+            if tree is not None:
+                assert all(_meets(c, tree) for c in hard)
+                held[fails] += 1
+    assert held[1] >= 36  # the smallest rich body has two digits
+    assert held[0] < held[1] and held[2] < held[1]  # a random one has two to five
+
+
 def test_grafts_reach_the_alternatives_no_output_used():
     random.seed(5)
     grammar, constraints, hard = _spec(KINDS)
@@ -132,6 +159,46 @@ def test_grafts_reach_the_alternatives_no_output_used():
     assert len(kinds) == 40
     tried, put_out = algorithm.grafts
     assert 1 <= put_out <= tried
+
+
+def test_rare_part_stays_within_reach_of_grafts():
+    """A graft starts from an output that holds the parent of the edge it aims at. The
+    latest output that holds a nonterminal is kept while an edge below it is unused,
+    however many outputs without it follow."""
+    grammar, constraints, _ = _spec(KINDS)
+    algorithm = TablaoAlgorithm(grammar, constraints)
+    assert algorithm._graft_target() is None  # no output yet to start from
+
+    def put_out(text):
+        tree = next(iter(grammar.parse_forest(text)))
+        edges = _profile(tree)[0]
+        algorithm._keep_seed(tree, edges)
+        algorithm._seen_edges |= edges
+        return tree
+
+    rare = put_out("3H073H07")  # two items of kind 7, without digits
+    assert ("<k7>", "<digit>") not in algorithm._seen_edges
+    # Thirty outputs of other kinds follow, each with a new edge: more than the latest
+    # outputs and the latest with a new edge that are kept.
+    for kind in range(8, 38):
+        put_out(f"4{chr(65 + kind % 26)}{kind:02d}54{chr(65 + kind % 26)}{kind:02d}5")
+    assert all(rare is not seed.tree for seed in [*algorithm._seeds, *algorithm._rare])
+    assert algorithm._holder["<k7>"].tree is rare
+    aimed = set()
+    for _ in range(200):
+        algorithm._graft_key = None
+        edge, seed = algorithm._graft_target()
+        aimed.add(edge)
+        assert edge[0] in seed.names
+        if edge == ("<k7>", "<digit>"):
+            assert seed.tree is rare
+    assert ("<k7>", "<digit>") in aimed
+
+    # Once the edge is used, the output is kept no longer.
+    algorithm._seen_edges.add(("<k7>", "<digit>"))
+    algorithm._graft_key = None
+    algorithm._graft_target()
+    assert "<k7>" not in algorithm._holder
 
 
 def test_repeat_takes_no_place_a_new_shape_could_have():
