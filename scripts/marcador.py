@@ -41,7 +41,8 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CAMPAIGN = os.path.join(os.path.dirname(ROOT), "campaign")
 HOME = os.path.join(CAMPAIGN, "marcador")
-MEASURES = ("nonterminals", "alternatives", "repetitions", "constraints", "lines", "branches")
+MEASURES = ("nonterminals", "alternatives", "repetitions", "constraints", "lines", "branches",
+            "chains")
 COUNTS = ("shapes", "outputs")
 SPECS = ("icc", "jpg", "json", "ogg", "pcap", "php", "png", "woff2", "xml", "zlib")
 lock = threading.Lock()
@@ -187,11 +188,19 @@ def table(args) -> None:
             runs = cells.get((spec, asked, stop, tag), [])
             if not runs:
                 continue
-            values = {measure: [run[measure][0] for run in runs] for measure in MEASURES}
+            # A measure added to cobertura.py after a run was measured is left out of it.
+            measures = [measure for measure in MEASURES
+                        if all(measure in run for run in runs)]
+            values = {measure: [run[measure][0] for run in runs] for measure in measures}
             values.update({count: [run[count] for run in runs] for count in COUNTS})
-            totals = {measure: runs[0][measure][1] for measure in MEASURES}
+            # Covered options and iteration counts that a single output holds.
+            if all("held" in run for run in runs):
+                values["alone"] = [run["held"][0] for run in runs]
+            totals = {measure: runs[0][measure][1] for measure in measures}
             text = "  ".join(f"{measure[:5]} {spread(values[measure])}/{totals[measure]}"
-                             for measure in MEASURES)
+                             for measure in measures)
+            if "alone" in values:
+                text += f"  alone {spread(values['alone'])}"
             text += "  " + "  ".join(f"{count} {spread(values[count])}" for count in COUNTS)
             invalid = sum(run["samples"] - run["valid"] for run in runs)
             times = "" if stop != "end" else (
@@ -204,6 +213,8 @@ def table(args) -> None:
                 first = values
                 continue
             for measure in (*MEASURES, *COUNTS):
+                if measure not in values or measure not in first:
+                    continue
                 if min(values[measure]) > max(first[measure]):
                     above[tag, stop, "above"] += 1
                 elif max(values[measure]) < min(first[measure]):

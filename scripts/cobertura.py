@@ -23,12 +23,19 @@ covered and total:
 and three counts: `valid`, the outputs that meet every constraint; `outputs`, the distinct
 byte strings; `shapes`, the distinct derivations with their terminal values left out.
 
+Two measures go beyond the study's. `chains` are the chains of three nested nonterminals
+(a rule used inside a rule used inside a rule) that the grammar allows and some output
+holds: where a part stands, not only that it occurs. `held` says how many of the options
+and iteration counts covered are held by 1, by 2 or 3, by 4 to 9, by 10 to 99 and by 100 or
+more outputs: what one output alone covers is tested once.
+
 The totals are those of the coverage study of base Fandango (363, 395, 254, 84, 224 and 64
 for PNG). An output does not record which option or how many iterations it took, so each
 node's children are matched against its rule: options in the order they are written, each
 repetition as long as it can be. `unmatched` counts the nodes no derivation was found for.
 """
 
+import collections
 import glob
 import hashlib
 import json
@@ -118,6 +125,9 @@ class Targets:
             if name not in self.nonterminals and name in below:
                 self.nonterminals.add(name)
                 todo.extend(below[name])
+        self.chains = {(first, second, third) for first in self.nonterminals
+                       for second in below[first] if second in below
+                       for third in below[second] if third in below}
         # (node, option) and (node, iterations: 0, 1 or 2 for several), by a number per node.
         self.alternatives: set[tuple[int, int]] = set()
         self.repetitions: set[tuple[int, int]] = set()
@@ -346,6 +356,8 @@ def measure(spec, directory, stops):
         hard = [c for c in constraints if isinstance(c, Constraint)]
         nonterminals: set[str] = set()
         taken: set = set()
+        chains: set[tuple[str, str, str]] = set()
+        holders: collections.Counter = collections.Counter()
         outputs: set[bytes] = set()
         shapes: set[bytes] = set()
         samples = valid = 0
@@ -379,6 +391,9 @@ def measure(spec, directory, stops):
                                 len(targets.repetitions)),
                 "constraints": (len(worked.done), len(worked.nodes)),
                 "lines": lines, "branches": branches,
+                "chains": (len(chains & targets.chains), len(targets.chains)),
+                "held": [sum(low <= number <= high for number in holders.values())
+                         for low, high in ((1, 1), (2, 3), (4, 9), (10, 99), (100, samples))],
                 "unmatched": targets.unmatched,
             }), flush=True)
 
@@ -392,21 +407,29 @@ def measure(spec, directory, stops):
             samples += 1
             outputs.add(hashlib.sha1(tree.to_bytes()).digest())
             shape = hashlib.sha1()
-            pending = [tree]
+            mine: set = set()
+            pending = [(tree, "", "")]
             while pending:
-                node = pending.pop()
+                node, parent, grandparent = pending.pop()
                 if not isinstance(node.symbol, NonTerminal):
                     shape.update(b"t")
                     continue
-                shape.update(f"({node.symbol.name()}{len(node.children)}".encode())
-                nonterminals.add(node.symbol.name())
+                name = node.symbol.name()
+                shape.update(f"({name}{len(node.children)}".encode())
+                nonterminals.add(name)
+                if grandparent:
+                    chains.add((grandparent, parent, name))
                 for origin in node.origin_repetitions:
                     worked.repetition(origin[0])
                 events = targets.taken(node)
                 if events:
-                    taken.update(events)
-                pending.extend(node.children)
+                    mine.update(events)
+                pending.extend((child, name, parent) for child in node.children)
             shapes.add(shape.digest())
+            taken |= mine
+            holders.update(event for event in mine if (
+                event[1:] in targets.alternatives if event[0] == "a"
+                else event[1:] in targets.repetitions))
             valid += all([_holds(constraint, tree) for constraint in hard])
             if samples in stops:
                 report()
