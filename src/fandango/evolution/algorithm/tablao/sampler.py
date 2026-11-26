@@ -1253,6 +1253,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
         spent = [0.0] * len(sources)
         gain = [0.0] * len(sources)
         seen = self._seen_edges = set()
+        reached: set[Goal] = set()
         shapes = self._shapes = set()
         fresh_seconds = fresh_made = 0.0
         source_seconds = source_fresh = 0.0
@@ -1268,7 +1269,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
         next_growth = time.monotonic() + _GROW_EVERY
         next_weighing = 0.0
         recent_spent = [0.0] * len(sources)
-        # Seconds of its own each source has run since its last new edge.
+        # Seconds of its own each source has run since its last find (see below).
         barren = [0.0] * len(sources)
         while sources and (draws is None or draws > 0):
             # A turn begins: outputs that have waited their time can go out (`_generated`).
@@ -1277,19 +1278,21 @@ class TablaoAlgorithm(GeneticAlgorithm):
             ticked = time.monotonic() - handed
             # A source that ends takes its seconds out of `spent`: the run's do not go back.
             self._ran = max(self._ran, sum(spent))
-            # While grammar edges are left, a new edge counts as `_EDGE_WORTH` new shapes,
-            # or as all the shapes found so far where those are fewer; once every edge is
-            # used, new shapes alone share the time. A source that has run `b` seconds
-            # without a new edge finds at most about one per `b` seconds now, whatever it
-            # found before: its first output brings dozens at once, and that credit would
-            # otherwise keep its share for the whole run. Where an output takes seconds
-            # (WOFF2), a thousand shapes are more than the run finds: counted at that, an
-            # edge left the sources that had run as long without one equal shares, whatever
-            # shapes each made of its time.
+            # What a source finds is an option or an iteration count no output had taken
+            # (`goals.py`). One counts as `_EDGE_WORTH` new shapes, or as all the shapes
+            # found so far where those are fewer. A source that has run `b` seconds without
+            # one finds at most about one per `b` seconds now, whatever it found before: its
+            # first output brings dozens at once, and that credit would otherwise keep its
+            # share for the whole run. Where an output takes seconds (WOFF2), a thousand
+            # shapes are more than the run finds: counted at that, a find left the sources
+            # that had run as long without one equal shares, whatever shapes each made of
+            # its time. Once every grammar edge is used, new shapes share the time, and a
+            # find counts as so many of them.
             worth = min(_EDGE_WORTH, max(1.0, float(len(shapes))))
-            gains = recent_fresh if complete else [
-                min(g, _BARREN_EDGES * (t + 5.0) / (b + 5.0)) + f / worth
-                for g, f, t, b in zip(recent_gain, recent_fresh, recent_spent, barren)]
+            finds = [min(g, _BARREN_EDGES * (t + 5.0) / (b + 5.0))
+                     for g, t, b in zip(recent_gain, recent_spent, barren)]
+            gains = ([f + worth * g for g, f in zip(finds, recent_fresh)] if complete
+                     else [g + f / worth for g, f in zip(finds, recent_fresh)])
             rates = [((g + 0.1) / (t + 5.0)) ** _SHARPNESS
                      for g, t in zip(gains, recent_spent)]
             # Grafting takes turns only while it has an unused edge to aim at. The time is
@@ -1349,7 +1352,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
             # copies with new shapes go out.
             stands = directed[pick] and (kinds[pick] != "partition" or self._stands)
             if fresh or stands or self._repeats_welcome(made=True):
-                outputs = [(edges, fresh, "output")]
+                outputs = [(edges, fresh, "output", self._goals.of(tree))]
                 self.made_by = f"source {pick}"
                 self._keep_seed(tree, edges)
                 handed = time.monotonic()
@@ -1375,7 +1378,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
                     if draws <= 0:
                         return
                     draws -= 1
-                outputs.append((edges, fresh, "copy"))
+                outputs.append((edges, fresh, "copy", self._goals.of(variant)))
                 handed = time.monotonic()
                 self._put += 1
                 if fresh:
@@ -1401,9 +1404,13 @@ class TablaoAlgorithm(GeneticAlgorithm):
                     import sys
                     print(f"tablao-grow {time.monotonic() - growing:.1f}s", file=sys.stderr)
                 next_growth = time.monotonic() + _GROW_EVERY
+            # What a turn found: the options and iteration counts no output had taken. A
+            # new grammar edge is one of them or comes with one (a child that an output is
+            # the first to hold stands in an option or an iteration no output had taken).
             found = 0
-            for edges, fresh, kind in outputs:
-                found += len(edges - seen)
+            for edges, fresh, kind, goals in outputs:
+                found += len(goals - reached)
+                reached |= goals
                 seen |= edges
                 tally = self.shape_tally.setdefault((pick, kind), [0, 0])
                 tally[0] += 1
@@ -1426,7 +1433,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
             taken_by = taken_by * decay + len(outputs)
             self._taking_cost = taking / taken_by if taken_by > 0 else 0.0
             recent_gain[pick] += found
-            recent_fresh[pick] += sum(fresh for _, fresh, _ in outputs)
+            recent_fresh[pick] += sum(fresh for _, fresh, _, _ in outputs)
             recent_spent[pick] += taken
             barren[pick] = 0.0 if found else barren[pick] + taken
             if found and not complete:
@@ -1434,7 +1441,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
             source_seconds *= decay
             source_fresh *= decay
             fresh_seconds = fresh_seconds * decay + taken - self._fill_spent
-            fresh_made = fresh_made * decay + sum(fresh for _, fresh, _ in outputs)
+            fresh_made = fresh_made * decay + sum(fresh for _, fresh, _, _ in outputs)
             self._fresh_cost = fresh_seconds / fresh_made if fresh_made > 0 else math.inf
             # Fandango's algorithm can grow without bound on a large specification (computed
             # counts it draws at random); past the memory budget the sampler goes on alone.

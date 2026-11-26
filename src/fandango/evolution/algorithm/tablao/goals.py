@@ -94,9 +94,13 @@ class Goals:
                 self._busy[name] = (_shape(rules[name], places, numbers), terminals)
         self._kept: dict[tuple, frozenset[Goal]] = {}
         self._steps = 0
+        # The latest tree read, with what it takes: an output is asked about twice.
+        self._latest: tuple[DerivationTree, set[Goal]] | None = None
 
     def of(self, tree: DerivationTree) -> set[Goal]:
         """The options and iteration counts that the nodes of `tree` take."""
+        if self._latest is not None and self._latest[0] is tree:
+            return self._latest[1]
         found: set[Goal] = set()
         busy = self._busy
         pending = [tree]
@@ -109,6 +113,7 @@ class Goals:
             if symbol.name() in busy:
                 found |= self._taken(symbol.name(), children)
             pending.extend(children)
+        self._latest = (tree, found)
         return found
 
     def describe(self, goal: Goal) -> str:
