@@ -55,7 +55,9 @@ def sources(tag: str, where: str) -> str:
     if os.path.isdir(where):
         return where
     if where == "WORK":
-        target = os.path.join(HOME, "snapshots", f"work-{tag}-{time.strftime('%d%H%M%S')}")
+        # Two experiments started in the same second each get a copy of their own.
+        target = os.path.join(HOME, "snapshots",
+                              f"work-{tag}-{time.strftime('%d%H%M%S')}-{os.getpid()}")
         os.makedirs(target)
         subprocess.run(["rsync", "-a", "--exclude", "__pycache__",
                         os.path.join(ROOT, "src"), target], check=True)
