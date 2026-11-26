@@ -21,11 +21,15 @@ from fandango.evolution.algorithm.tablao.resolvers import local as _local
 from fandango.evolution.algorithm.tablao.resolvers.base import GenerationContext
 from fandango.evolution.algorithm.tablao.sampler import (
     _FIRST_TRIES,
+    _GRAFT_OUT_TRIES,
+    _GRAFT_SECONDS,
+    _GRAFT_WAIT,
     PartitionSampler,
     TablaoAlgorithm,
     _meets,
     _profile,
     _reachable_edges,
+    _source_edges,
 )
 from fandango.language.parse.parse import parse
 from fandango.language.symbols.non_terminal import NonTerminal
@@ -199,6 +203,106 @@ def test_rare_part_stays_within_reach_of_grafts():
     algorithm._graft_key = None
     algorithm._graft_target()
     assert "<k7>" not in algorithm._holder
+
+
+def test_failed_graft_is_tried_again_soon_while_its_part_is_within_its_budget():
+    """A part that holds in one graft of thirty is not reached by a handful of tries. A
+    failed graft comes again `_GRAFT_WAIT` outputs later until the failed grafts of its
+    new part have taken `_GRAFT_SECONDS`; from then on it waits three times longer after
+    each failure, so a part no input can hold costs seconds and no more."""
+    random.seed(4)
+    # No rich body is that long: the edge to it cannot be used.
+    grammar, constraints, _ = _spec(SEGMENTS + "where forall <r> in <rich>: len(str(<r>)) > 9\n")
+    algorithm = TablaoAlgorithm(grammar, constraints)
+    edge = ("<body>", "<rich>")
+    seed = next(iter(grammar.parse_forest("1p1p")))
+    algorithm._keep_seed(seed, _profile(seed)[0])
+    algorithm._seen_edges |= _profile(seed)[0]
+    grafts = algorithm._graft_outputs()
+    counted = 0
+    for tries in (1, 2, 3):
+        assert next(grafts) is None
+        assert algorithm._graft_fails[edge] == tries
+        # A graft whose repair took the new part out again counts for several tries.
+        counted += _GRAFT_OUT_TRIES if algorithm._taken_out else 1
+        assert algorithm._graft_tried["<rich>"] == counted
+        assert algorithm._graft_due[edge] == algorithm._seeded + _GRAFT_WAIT
+        assert next(grafts) is None  # not due: no try
+        assert algorithm._graft_fails[edge] == tries
+        algorithm._graft_due[edge] = algorithm._seeded
+        algorithm._graft_key = None  # look for a target again at once
+    assert 0 < algorithm._graft_took["<rich>"] < _GRAFT_SECONDS
+    algorithm._graft_took["<rich>"] = _GRAFT_SECONDS
+    assert next(grafts) is None
+    assert algorithm._graft_due[edge] == algorithm._seeded + _GRAFT_WAIT ** 4
+
+
+# A file's blob is made from a view no output shows: the source of the blob's generator. A
+# rare file holds only with a rare view, which one draw of a view in 32 is. The decoder is a
+# stand-in, as where the bytes alone do not say what they were made from.
+HIDDEN = r"""
+def enc(view): return str(view).upper()
+def dec(blob): return 'c'
+def kinds_agree(blob):
+    view = blob.sources[0] if blob.sources else None
+    if view is None:
+        return True
+    part = view.children[0]
+    while part.symbol.name().startswith('<rung'):
+        part = part.children[0]
+    return (blob.parent.symbol.name() == '<rare_file>') == (part.symbol.name() == '<rare>')
+
+<start> ::= <file>
+<file> ::= <plain_file> | <rare_file>
+<plain_file> ::= 'P' <blob>
+<rare_file> ::= 'R' <blob>
+<blob> ::= r'[A-Z]{1,3}' := enc(<view>)
+<view> ::= <common> | <rung1> := dec(<blob>)
+<rung1> ::= <common> | <rung2>
+<rung2> ::= <common> | <rung3>
+<rung3> ::= <common> | <rung4>
+<rung4> ::= <common> | <rare>
+<common> ::= 'c' r'[a-b]{0,2}'
+<rare> ::= 'x' r'[a-b]{0,2}'
+where forall <b> in <blob>: kinds_agree(<b>)
+"""
+
+
+def test_graft_aims_its_draw_at_a_part_only_a_source_holds():
+    """A part may hold only with another one below it, in the source of a generator, that
+    a draw seldom takes (a WOFF2 collection file needs a collection table block inside its
+    compressed data). A try in three draws the new part from a grammar that takes every
+    choice on the way to an unused edge below it, and the part keeps the source it was
+    drawn with, where Fandango would decode one from its value."""
+    random.seed(5)
+    grammar, constraints, hard = _spec(HIDDEN)
+    algorithm = TablaoAlgorithm(grammar, constraints)
+    edge = ("<file>", "<rare_file>")
+    assert ("<rung4>", "<rare>") in algorithm._hidden_open
+    assert not algorithm._hidden_open & algorithm._all_edges
+    # As after outputs with common views of every depth: the rare view alone is unused.
+    algorithm._hidden_open = {("<rung4>", "<rare>")}
+    seeds = [next(iter(grammar.parse_forest(text))) for text in ("PC", "PCA", "PCAB", "PCB")]
+    held = {0: 0, 1: 0}
+    for turn in range(40):
+        for fails in held:
+            algorithm._graft_fails[edge] = fails
+            algorithm._graft_aimed.clear()
+            algorithm._graft_came.clear()
+            tree = algorithm._grafted(seeds[turn % len(seeds)], edge, algorithm.sampler.mender)
+            if tree is None:
+                continue
+            held[fails] += 1
+            assert str(tree).startswith("RX")
+            assert all(_meets(c, tree) for c in hard)
+            assert ("<rung4>", "<rare>") in _source_edges(tree)
+    assert held[1] >= 36  # aimed
+    assert held[0] <= 6  # as drawn: one view in 32 is rare
+    # Each aim is taken a few times, then the tries go on without one.
+    algorithm._graft_fails[edge] = 1
+    algorithm._graft_aimed.clear()
+    aims = [algorithm._graft_way(edge)[1] is not None for _ in range(5)]
+    assert aims == [True, True, True, False, False]
 
 
 def test_repeat_takes_no_place_a_new_shape_could_have():

@@ -23,6 +23,7 @@ Key entry points:
 from __future__ import annotations
 
 import collections
+import copy
 import itertools
 import math
 import os
@@ -1081,6 +1082,19 @@ class TablaoAlgorithm(GeneticAlgorithm):
         self._seeded = 0
         self._graft_fails: dict[tuple[str, str], int] = {}
         self._graft_due: dict[tuple[str, str], int] = {}
+        # Per new part, the seconds and the number of its failed grafts; per unused edge,
+        # the edges its failed draws held and the aims its draws have taken (`_aims`).
+        self._graft_took: dict[str, float] = {}
+        self._graft_tried: dict[str, int] = {}
+        self._taken_out = False  # whether the repair of the last graft dropped its new part
+        self._graft_came: dict[tuple[str, str], set[tuple[str, str]]] = {}
+        self._graft_aimed: dict[tuple[str, str], dict[frozenset, int]] = {}
+        self._aim_grammars: dict[frozenset, Grammar | None] = {}
+        # The grammar's choices with the sources of generators as parts, and the edges
+        # only sources use that no output has used.
+        self._deep, hidden = _deep_graph(grammar, start_symbol)
+        self._hidden_open = hidden - self._all_edges
+        self._below: dict[str, dict[str, tuple[str | None, int]]] = {}
         self._graft_choice: tuple[tuple[str, str], _Seed] | None = None
         self._graft_key: tuple | None = None
         self._graft_idle = 0.0
@@ -1486,13 +1500,25 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 continue
             edge, seed = target
             self.grafts[0] += 1
+            began = time.monotonic()
+            self._taken_out = False
             try:
                 tree = self._grafted(seed.tree, edge, mender)
             except Exception:
                 tree = None
             if tree is None:
                 fails = self._graft_fails[edge] = self._graft_fails.get(edge, 0) + 1
-                self._graft_due[edge] = self._seeded + _GRAFT_WAIT ** fails
+                part = edge[1]
+                took = self._graft_took[part] = (
+                    self._graft_took.get(part, 0.0) + time.monotonic() - began)
+                # A repair that made the tree valid by taking the new part out again says
+                # more against the part than a constraint missed: it counts for several.
+                tried = self._graft_tried[part] = self._graft_tried.get(part, 0) + (
+                    _GRAFT_OUT_TRIES if self._taken_out else 1)
+                wait = _GRAFT_WAIT ** fails
+                if took < _GRAFT_SECONDS and tried < _GRAFT_TRIES:
+                    wait = min(wait, _GRAFT_WAIT)
+                self._graft_due[edge] = self._seeded + wait
                 yield None
                 continue
             self.grafts[1] += 1
@@ -1516,13 +1542,20 @@ class TablaoAlgorithm(GeneticAlgorithm):
             self._rare.append(seed)
         for name in seed.names & self._open:
             self._holder[name] = seed
+        if self._hidden_open:
+            self._hidden_open -= _source_edges(tree)
 
     def _graft_target(self) -> tuple[tuple[str, str], _Seed] | None:
         """An unused grammar edge that is due for a graft, and an output holding its parent.
 
-        An edge whose graft failed n times waits for `_GRAFT_WAIT ** n` more outputs: the
-        first tries come at once, and an edge that no input can use (the constraints rule
-        it out) soon costs next to nothing.
+        A failed graft is tried again `_GRAFT_WAIT` outputs later while the failed grafts
+        of its new part have taken less than `_GRAFT_SECONDS` in fewer than `_GRAFT_TRIES`
+        tries: a part that holds in one graft of thirty (an ICC colour table between its
+        curves, which an opaque check of the whole profile admits or not) is reached within
+        that, where the handful of tries it got before reached it in one run of four. Past
+        that, an edge whose graft failed n times waits for `_GRAFT_WAIT ** n` more outputs,
+        so an edge that no input can use (the constraints rule it out) costs a few seconds
+        and then next to nothing.
         """
         key = (self.grafts[0], len(self._seen_edges))
         if self._graft_key == key and (
@@ -1582,14 +1615,15 @@ class TablaoAlgorithm(GeneticAlgorithm):
         # keeps the node's parts: a rule that bounds the new part by what the output holds
         # is an opaque call as often as not, and no repair sees it. A PNG transparency
         # chunk may have no more entries than the palette, and a drawn one seldom has (16
-        # grafts in 60 held); the smallest of the draws has none or one.
-        smallest = self._graft_fails.get(edge, 0) % 2 == 1
+        # grafts in 60 held); the smallest of the draws has none or one. While there is a
+        # further unused edge below the new part, a try in three aims its draws at one.
+        smallest, aimed = self._graft_way(edge)
         occurrence, least = None, (0, 0)
         for _ in range(_GRAFT_DRAWS):
             # Where the child stands in an optional part, draws until it is there.
             taken = random.choice(holding)
             drawn = DerivationTree(symbol)
-            taken.fuzz(drawn, grammar, fuzz_budget(minimal_size(taken)))
+            taken.fuzz(drawn, aimed or grammar, fuzz_budget(minimal_size(taken)))
             if not any(isinstance(c.symbol, NonTerminal) and c.symbol.name() == child
                        for c in drawn.children):
                 continue
@@ -1601,7 +1635,21 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 break
         if occurrence is None:
             return None
-        variant = _separate_instances(tree.replace_multiple(grammar, [(node, occurrence)]))
+        if aimed is None:
+            # What a draw takes by itself needs no aim.
+            self._graft_came.setdefault(edge, set()).update(
+                _profile(occurrence)[0] | _source_edges(occurrence))
+        steps = []
+        at = node
+        while at is not tree and at.parent is not None:
+            steps.append(next(i for i, c in enumerate(at.parent.children) if c is at))
+            at = at.parent
+        variant = tree.replace_multiple(grammar, [(node, occurrence)])
+        placed = variant
+        for step in reversed(steps):
+            placed = placed.children[step]
+        _keep_sources(placed, occurrence)
+        variant = _separate_instances(variant)
         local.DEADLINE[0] = time.monotonic() + _GRAFT_CAP
         try:
             variant = _separate_instances(mender.mend(variant))
@@ -1610,7 +1658,108 @@ class TablaoAlgorithm(GeneticAlgorithm):
         if str(variant) in self._sampler._emitted or not self._passes(variant):
             return None
         # The repair may have taken the new part out again.
-        return variant if edge in _profile(variant)[0] else None
+        if edge in _profile(variant)[0]:
+            return variant
+        self._taken_out = True
+        return None
+
+    def _graft_way(self, edge: tuple[str, str]) -> tuple[bool, Grammar | None]:
+        """How the next graft of `edge` draws its new part: whether it takes the smallest
+        of its draws, and the grammar that aims them, if any. The tries take turns: as
+        drawn, aimed while there is an aim (`_aims`), the smallest."""
+        fails = self._graft_fails.get(edge, 0)
+        aims = self._aims(edge) if fails else []
+        if not aims:
+            return fails % 2 == 1, None
+        if fails % 3 == 1:
+            key, aimed = aims[0]
+            taken = self._graft_aimed.setdefault(edge, {})
+            taken[key] = taken.get(key, 0) + 1
+            return False, aimed
+        return fails % 3 == 2, None
+
+    def _aims(self, edge: tuple[str, str]) -> list[tuple[frozenset, Grammar]]:
+        """Grammars that draw the new part of `edge` with a further unused edge in it.
+
+        A part may hold only together with another one below it that a draw seldom
+        takes. A WOFF2 collection file holds only if the table block inside its compressed
+        data, the source of a generator, is a collection's, which one draw in 128 is: no
+        graft of the collection file held, and a sixth of the grammar stayed unused. For
+        each unused edge below the new part that the failed draws did not hold, sources
+        of generators included, the aim is the choices on the way from the new part to
+        that edge; its grammar takes each of them. The aim a draw is least likely to take
+        by itself comes first, and each is taken `_AIM_TRIES` times at most.
+        """
+        parent, child = edge
+        ways = self._below.get(child)
+        if ways is None:
+            # Shortest ways from the child: name -> (the name before it, the choice there).
+            ways = self._below[child] = {child: (None, -1)}
+            frontier = [child]
+            while frontier:
+                following = []
+                for name in frontier:
+                    for index, targets in self._deep.get(name, ()):
+                        for target in sorted(targets):
+                            if target not in ways:
+                                ways[target] = (name, index)
+                                following.append(target)
+                frontier = following
+        unused = (self._all_edges - self._seen_edges) | self._hidden_open
+        unused -= self._graft_came.get(edge, set())
+        taken = self._graft_aimed.setdefault(edge, {})
+        odds: dict[frozenset, float] = {}
+        for a, b in unused:
+            if a not in ways or (a, b) == edge:
+                continue
+            choices: dict[str, int] = {}
+            for index, targets in self._deep.get(a, ()):
+                if index >= 0 and b in targets:
+                    choices[a] = index
+                    break
+            before, via = ways[a]
+            while before is not None:
+                if via >= 0:
+                    choices.setdefault(before, via)
+                before, via = ways[before]
+            key = frozenset(choices.items())
+            if key and taken.get(key, 0) < _AIM_TRIES:
+                odds[key] = math.prod(
+                    1 / sum(index >= 0 for index, _ in self._deep[name]) for name in choices)
+        aims = []
+        for key in sorted(odds, key=lambda key: (odds[key], sorted(key))):
+            aimed = self._aimed(key)
+            if aimed is not None:
+                aims.append((key, aimed))
+                break
+            taken[key] = _AIM_TRIES
+        return aims
+
+    def _aimed(self, key: frozenset) -> Grammar | None:
+        """The grammar that takes each choice of `key` (name, alternative), or None if a
+        fixed symbol has no derivation that ends in it."""
+        if key not in self._aim_grammars:
+            from fandango.evolution.algorithm.tablao.inference import _copy, ending
+            from fandango.language.grammar.nodes.alternative import Alternative
+
+            grammar = self._sampler_args[0]
+            aimed = None
+            try:
+                rules = copy.deepcopy(grammar.rules)
+                for name, index in key:
+                    rule = rules[NonTerminal(name)]
+                    assert isinstance(rule, Alternative)
+                    rules[NonTerminal(name)] = rule.alternatives[index]
+                aimed = _copy(grammar, rules)
+                ends = ending(aimed)
+                if any(NonTerminal(name) not in ends for name, _ in key):
+                    aimed = None
+            except Exception:
+                aimed = None
+            if len(self._aim_grammars) >= _AIM_GRAMMARS:
+                self._aim_grammars.clear()
+            self._aim_grammars[key] = aimed
+        return self._aim_grammars[key]
 
     def _keep_parts(self, old: DerivationTree, drawn: DerivationTree, child: str) -> int:
         """Give `drawn`, a new derivation of the node `old`, the parts of `old`.
@@ -2007,6 +2156,80 @@ def _reachable_edges(grammar: Grammar, start_symbol: str) -> set[tuple[str, str]
     return {(parent, child) for parent, child in edges if child in graph}
 
 
+def _deep_graph(grammar: Grammar, start_symbol: str
+                ) -> tuple[dict[str, list[tuple[int, set[str]]]], set[tuple[str, str]]]:
+    """`_choice_graph` with the sources of generators as parts, and the edges below them.
+
+    A nonterminal whose value a generator computes from other nonterminals (WOFF2's
+    compressed data, from a table block) is derived with those: they are drawn from the
+    grammar and kept as its sources, outside the output's own tree. For each such
+    nonterminal an output can hold, the graph has its sources under the index -2; the
+    edges returned are those to the sources and all below them.
+    """
+    graph = {name: list(alternatives) for name, alternatives in _choice_graph(grammar).items()}
+    held = {start_symbol} | {child for _, child in _reachable_edges(grammar, start_symbol)}
+    hidden: set[tuple[str, str]] = set()
+    pending: list[str] = []
+    for symbol, generator in grammar.generators.items():
+        name = symbol.name()
+        sources = {node.symbol.name() for node in generator.nonterminals.values()} & set(graph)
+        if name in held and name in graph and sources:
+            graph[name].append((-2, sources))
+            hidden.update((name, source) for source in sources)
+            pending.extend(sources)
+    reached: set[str] = set()
+    while pending:
+        name = pending.pop()
+        if name in reached or name not in graph:
+            continue
+        reached.add(name)
+        for index, names in graph[name]:
+            # A source's own generator reads the nonterminal it is the source of.
+            if index != -2:
+                hidden.update((name, child) for child in names if child in graph)
+                pending.extend(names)
+    return graph, hidden
+
+
+def _keep_sources(placed: DerivationTree, drawn: DerivationTree) -> None:
+    """Give `placed`, the copy of `drawn` that stands in a tree, the sources of `drawn`.
+
+    Fandango derives the sources of a part it puts into a tree again, from the part's
+    value through the generator that decodes it. Where that generator reads other parts of
+    the tree as well (a WOFF2 table block is cut out of the decompressed data by the table
+    directory, which the new tree has not settled yet), the value decodes to something
+    else than it was made from: the collection table block a draw was aimed at came back
+    as the specification's stand-in, a lone head table. The sources a part was drawn with
+    are the ones its value encodes.
+    """
+    pending = [(placed, drawn)]
+    while pending:
+        new, old = pending.pop()
+        if new.symbol != old.symbol or len(new.children) != len(old.children):
+            continue
+        if old.sources:
+            new.sources = [source.deepcopy(copy_parent=False) for source in old.sources]
+        pending.extend(zip(new.children, old.children, strict=True))
+
+
+def _source_edges(tree: DerivationTree) -> set[tuple[str, str]]:
+    """The grammar edges to and inside the sources of the generators of `tree`."""
+    edges = set()
+    pending: list[tuple[DerivationTree, str | None, bool]] = [(tree, None, False)]
+    while pending:
+        node, parent, inside = pending.pop()
+        if not isinstance(node.symbol, NonTerminal):
+            continue
+        name = node.symbol.name()
+        if inside and parent is not None:
+            edges.add((parent, name))
+        for child in node.children:
+            pending.append((child, name, inside))
+        for source in node.sources:
+            pending.append((source, name, True))
+    return edges
+
+
 # Earlier outputs whose parts a copy may take.
 _DONORS = 16
 # Outputs a graft may start from: the latest, and as many of the latest that brought a new
@@ -2020,6 +2243,14 @@ _GRAFT_CAP = 3.0
 _GRAFT_SEARCH_STEPS = 64
 _GRAFT_WAIT = 3
 _GRAFT_POLL = 0.25
+# Seconds and tries the failed grafts of one new part may take before they wait longer each
+# time, the tries a graft counts for whose repair took the new part out, the tries one aim
+# gets, and the grammars kept for aimed draws.
+_GRAFT_SECONDS = 8.0
+_GRAFT_TRIES = 64
+_GRAFT_OUT_TRIES = 4
+_AIM_TRIES = 3
+_AIM_GRAMMARS = 8
 # Numbers for the repetition instances of copied parts: a computed count groups the
 # elements it counts by instance, so two parts of one output must not share one.
 _INSTANCES = itertools.count(1 << 40)
