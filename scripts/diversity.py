@@ -4,7 +4,7 @@
 
 Each DIR holds `*.pickle` files written by `fandango fuzz --format pickle`. Per DIR it reports:
 
-  samples      number of pickles read
+  samples      number of pickles read (one cut short by the end of a run is left out)
   unique_out   distinct output byte strings
   unique_str   distinct derivation structures (the tree with terminal values removed)
   nt_cov       nonterminals reachable from <start> that occur in some sample
@@ -79,18 +79,24 @@ def walk(tree, nts: set[str], edges: set[tuple[str, str]]) -> str:
 def measure(spec_targets, directory: str) -> dict:
     reachable, grammar_edges, hard = spec_targets
     nts, edges, outputs, shapes = set(), set(), set(), collections.Counter()
-    valid = 0
+    valid = samples = 0
     files = sorted(glob.glob(os.path.join(directory, "**", "*.pickle"), recursive=True))
     for path in files:
-        with open(path, "rb") as fp:
-            tree = pickle.load(fp)
+        try:
+            with open(path, "rb") as fp:
+                tree = pickle.load(fp)
+        except (EOFError, pickle.UnpicklingError):
+            # The file a run was writing when its time ran out.
+            print(f"{path}: cut short, not counted", file=sys.stderr)
+            continue
+        samples += 1
         shapes[walk(tree, nts, edges)] += 1
         outputs.add(hashlib.sha1(tree.to_bytes()).hexdigest())
         valid += all(c.check(tree) for c in hard)
-    n = max(len(files), 1)
+    n = max(samples, 1)
     return {
         "dir": directory,
-        "samples": len(files),
+        "samples": samples,
         "unique_out": len(outputs),
         "unique_str": len(shapes),
         "nt_cov": round(len(nts & reachable) / max(len(reachable), 1), 4),
