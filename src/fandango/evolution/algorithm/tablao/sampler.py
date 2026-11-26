@@ -2212,6 +2212,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
         target = nodes[place] if place < len(nodes) else None
         if not isinstance(target, Alternative if kind == "a" else Repetition):
             return None  # the rule is no longer the one the goal was read from
+        self._aim_miss = "invalid"
+        if kind == "r" and target.bounds_constraint is not None:
+            return self._aimed_through_field(tree, goal, target, mender)
         found = []
         pending = [tree]
         while pending:
@@ -2262,6 +2265,95 @@ class TablaoAlgorithm(GeneticAlgorithm):
         finally:
             local.DEADLINE[0] = None
         # The repair may have changed the node again.
+        if goal not in self._goals.of(variant):
+            self._aim_miss = "undone"
+            return None
+        if str(variant) in self._sampler._emitted or not self._passes(variant):
+            return None
+        return variant
+
+    def _aimed_through_field(self, tree: DerivationTree, goal: Goal, target,
+                             mender: Producer) -> DerivationTree | None:
+        """A valid copy of `tree` in which a repetition with a computed count takes the
+        goal's number of iterations, or None.
+
+        The count is read from a field (`<entry>{n(<count>)}`), and the repair of a tree
+        fits the repetition to the field: elements drawn to the number wanted are taken
+        out again. So the field is given a value for which the count is none, one or
+        several, and the repair adds or takes out the elements. A field that a generator
+        makes is left alone: the specification decides its values.
+        """
+        from fandango.evolution.algorithm.tablao.producer import _count_with
+        from fandango.evolution.algorithm.tablao.repetition import (
+            empty_slots,
+            slot_bound,
+        )
+        from fandango.evolution.algorithm.tablao.resolvers import local
+
+        grammar = self._sampler_args[0]
+        value = goal[3]
+        constraint = target.bounds_constraint
+        # The field each instance of the repetition reads its count from.
+        fields: list[DerivationTree] = []
+        try:
+            groups = constraint.group_by_repetition_id(tree.find_by_origin(target.id))
+        except Exception:
+            groups = {}
+        for rounds in groups.values():
+            try:
+                fields.append(constraint.min(rounds[min(rounds)][0],
+                                             context_includes_end=False)[1])
+            except Exception:
+                continue
+        for holder, at, item in empty_slots(tree, mender._count_slots):
+            if item.id == target.id and at <= len(holder.children):
+                try:
+                    fields.append(slot_bound(holder, at, item)[1])
+                except Exception:
+                    continue
+        fields = [field for field in fields
+                  if field is not None and isinstance(field.symbol, NonTerminal)
+                  and not field.read_only and not field.sources
+                  and not grammar.is_use_generator(field)]
+        if not fields:
+            return None
+        field = random.choice(fields)
+        symbol = field.symbol
+        assert isinstance(symbol, NonTerminal)
+        as_bytes = field.contains_bytes()
+        width = len(bytes(field) if as_bytes else str(field))
+        fitting = []
+        for number in _COUNT_VALUES:
+            words: list[bytes | str]
+            if as_bytes:
+                if number >= 256 ** width:
+                    continue
+                words = [number.to_bytes(width, "big"), number.to_bytes(width, "little")]
+            else:
+                words = [str(number).zfill(width), str(number)]
+            for word in dict.fromkeys(words):
+                try:
+                    fresh = grammar.parse(word, symbol)
+                    if fresh is None:
+                        continue
+                    least = _count_with(constraint, constraint.expr_data_min, fresh)
+                    most = _count_with(constraint, constraint.expr_data_max, fresh)
+                except Exception:
+                    continue
+                if least == most and (least == value if value < 2 else 2 <= least <= _COUNT_MOST):
+                    fitting.append((least, fresh))
+        if not fitting:
+            # No value of the field gives the count: nor will it in another output.
+            self._aim_miss = "unread"
+            return None
+        fewest = min(count for count, _fresh in fitting)
+        fresh = random.choice([fresh for count, fresh in fitting if count == fewest])
+        variant = _separate_instances(tree.replace_multiple(grammar, [(field, fresh)]))
+        local.DEADLINE[0] = time.monotonic() + _GRAFT_CAP
+        try:
+            variant = _separate_instances(mender.mend(variant))
+        finally:
+            local.DEADLINE[0] = None
         if goal not in self._goals.of(variant):
             self._aim_miss = "undone"
             return None
@@ -2888,6 +2980,11 @@ _GRAFT_DRAWS = 16
 _AIM_DRAWS = 4
 _AIM_WAIT = 10
 _AIM_FAILS = 5
+# The values tried for the field a computed count is read from, as a number of the field's
+# width in either byte order or in digits, and the most iterations "several" may mean.
+_COUNT_VALUES = (0, 1, 2, 3, 4, 5, 6, 8, 12, 16, 17, 24, 32, 48, 64, 100, 128, 255, 256,
+                 257, 300, 511, 512, 600, 768, 1000, 1024, 4096)
+_COUNT_MOST = 8
 # An option or an iteration count that at most this many outputs hold gets further
 # variants of an output that holds it (`_thicken`).
 _THIN = 3

@@ -320,3 +320,50 @@ def test_what_few_outputs_hold_gets_further_variants():
         assert goals.of(variant) & (goals.of(rare) - goals.of(common))
     assert len({str(variant) for variant in made}) == len(made)
 
+
+# A count read from a field: the repair fits the items to the digit, not the digit to them.
+COUNTED_ITEMS = r"""
+<start> ::= <n> <item>{int(str(<n>))} <end>
+<n> ::= <digit>
+<item> ::= 'a' <digit>
+<end> ::= ';' | '.'
+<digit> ::= '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9'
+where forall <s> in <start>: str(<s>.<end>) != '!'
+"""
+
+
+def test_aim_at_a_computed_count_sets_the_field_it_is_read_from():
+    import random
+
+    from fandango.constraints.constraint import Constraint
+    from fandango.evolution.algorithm.tablao.sampler import _profile
+
+    random.seed(7)
+    grammar, constraints = parse(COUNTED_ITEMS, use_cache=False, use_stdlib=False)
+    hard = [constraint for constraint in constraints if isinstance(constraint, Constraint)]
+    algorithm = TablaoAlgorithm(grammar, constraints)
+    goals, mender = algorithm._goals, algorithm.sampler.mender
+    assert mender is not None
+    seed = next(iter(grammar.parse_forest("3a1a2a3;")))
+    assert all(constraint.check(seed) for constraint in hard)
+    algorithm._keep_seed(seed, _profile(seed)[0])
+    counts = {goals.describe(goal): goal for goal in goals.all if goal[0] == "r"}
+    assert set(counts) == {"<start>: <item>{int(str(<n>))} " + count
+                           for count in ("none", "one", "several")}
+    # Every other goal counts as taken: the aims have none and one item left.
+    wanted = {goal for name, goal in counts.items() if not name.endswith("several")}
+    algorithm._reached |= goals.all - wanted
+    algorithm._made_count = 1000
+    texts = set()
+    for _ in range(40):
+        algorithm._aim_due.clear()
+        algorithm._aim_key = None
+        tree = algorithm._aim(mender)
+        if tree is None:
+            continue
+        assert all(constraint.check(tree) for constraint in hard)
+        assert goals.of(tree) & wanted - algorithm._reached
+        algorithm._reached |= goals.of(tree)
+        texts.add(str(tree)[:1])
+    assert texts == {"0", "1"}
+    assert wanted <= algorithm._reached
