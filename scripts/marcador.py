@@ -1,12 +1,13 @@
 """The scorecard of an experiment: versions of the sources run side by side and measured.
 
-    python scripts/marcador.py run NAME --tags old=7026b712 new=WORK [--specs php png ...]
-        [--asked 200 1000] [--seeds 1 2 3] [--arm tablao] [--groups 2] [--minutes 30] [--keep]
+    python scripts/marcador.py run NAME --tags base=7026b712:simple old=7026b712 new=WORK
+        [--specs php png ...] [--asked 200 1000] [--seeds 1 2 3] [--groups 2] [--minutes 30]
+        [--keep]
     python scripts/marcador.py table NAME [--stop 200]
 
 `run` asks each version (a tag and where its sources are: a commit, WORK for the working
-tree as it is now, or the path of a `src` directory) for `--asked` outputs of each
-specification with each seed. The versions of one specification, number and seed run at the
+tree as it is now, or the path of a `src` directory; `:simple` after it for Fandango's own
+algorithm instead of Tablao) for `--asked` outputs of each specification with each seed. The versions of one specification, number and seed run at the
 same time, so that they share the load of the machine; `--groups` such sets run at once.
 Each run is measured with `cobertura.py` after 200 and 1,000 outputs and at its end, and its
 outputs are deleted unless `--keep` is given. One JSON line per run and stop goes to
@@ -78,13 +79,14 @@ def blocked() -> str | None:
     return None
 
 
-def one(args, name: str, tag: str, src: str, spec: str, asked: int, seed: int) -> None:
+def one(args, name: str, tag: str, src: str, arm: str, spec: str, asked: int,
+        seed: int) -> None:
     out = os.path.join(HOME, name, tag, f"{spec}_{asked}_s{seed}")
     shutil.rmtree(out, ignore_errors=True)
     os.makedirs(os.path.dirname(out), exist_ok=True)
     fan = os.path.join(args.spec_dir, spec + ".fan")
     command = [os.path.join(ROOT, ".venv/bin/python"), os.path.join(ROOT, "scripts/snaprun.py"),
-               src, "fandango", "fuzz", "-f", fan, "--algorithm", args.arm, "-n", str(asked),
+               src, "fandango", "fuzz", "-f", fan, "--algorithm", arm, "-n", str(asked),
                "--max-generations", "1000000", "--random-seed", str(seed),
                "--progress-bar", "off", "--format", "pickle", "--directory", out]
     began, wall = time.monotonic(), time.time()
@@ -99,7 +101,7 @@ def one(args, name: str, tag: str, src: str, spec: str, asked: int, seed: int) -
     seconds = time.monotonic() - began
     slept = (time.time() - wall) - seconds
     made = sorted(os.path.getmtime(path) for path in glob.glob(os.path.join(out, "*.pickle")))
-    row = {"name": name, "tag": tag, "arm": args.arm, "spec": spec, "asked": asked,
+    row = {"name": name, "tag": tag, "arm": arm, "spec": spec, "asked": asked,
            "seed": seed, "exit": process.returncode, "seconds": round(seconds, 1),
            "first": round(made[0] - wall, 1) if made else None,
            "slept": round(slept) if slept > 5 else 0,
@@ -123,10 +125,13 @@ def one(args, name: str, tag: str, src: str, spec: str, asked: int, seed: int) -
 
 def run(args) -> None:
     os.makedirs(os.path.join(HOME, args.name), exist_ok=True)
-    tags = [(tag, sources(tag, where)) for tag, where in
-            (item.split("=", 1) for item in args.tags)]
+    tags = []
+    for item in args.tags:
+        tag, where = item.split("=", 1)
+        where, _, arm = where.partition(":")
+        tags.append((tag, sources(tag, where), arm or "tablao"))
     with open(os.path.join(HOME, args.name, "tags.json"), "w") as fp:
-        json.dump(dict(tags), fp)
+        json.dump({tag: [src, arm] for tag, src, arm in tags}, fp)
     sets = [(spec, asked, seed) for asked in args.asked for spec in args.specs
             for seed in args.seeds]
     gate = threading.Semaphore(args.groups)
@@ -136,8 +141,9 @@ def run(args) -> None:
             while (why := blocked()) is not None:
                 print(f"waiting: {why}", flush=True)
                 time.sleep(60)
-            side = [threading.Thread(target=one, args=(args, args.name, tag, src, spec,
-                                                       asked, seed)) for tag, src in tags]
+            side = [threading.Thread(target=one, args=(args, args.name, tag, src, arm, spec,
+                                                       asked, seed))
+                    for tag, src, arm in tags]
             for thread in side:
                 thread.start()
             for thread in side:
@@ -218,7 +224,6 @@ if __name__ == "__main__":
     running.add_argument("--specs", nargs="+", default=list(SPECS))
     running.add_argument("--asked", nargs="+", type=int, default=[200, 1000])
     running.add_argument("--seeds", nargs="+", type=int, default=[1, 2, 3])
-    running.add_argument("--arm", default="tablao")
     running.add_argument("--groups", type=int, default=2)
     running.add_argument("--minutes", type=float, default=30)
     running.add_argument("--spec-dir", default=os.path.join(CAMPAIGN, "specs_nopdf"))
