@@ -1,14 +1,16 @@
 """The scorecard of an experiment: versions of the sources run side by side and measured.
 
     python scripts/marcador.py run NAME --tags base=7026b712:simple old=7026b712 new=WORK
-        [--specs php png ...] [--asked 200 1000] [--seeds 1 2 3] [--groups 2] [--minutes 30]
-        [--keep]
+        [--specs php png ...] [--asked 200 1000] [--seeds 1 2 3] [--groups 2] [--side 3]
+        [--minutes 30] [--keep]
     python scripts/marcador.py table NAME [--stop 200]
 
 `run` asks each version (a tag and where its sources are: a commit, WORK for the working
 tree as it is now, or the path of a `src` directory; `:simple` after it for Fandango's own
 algorithm instead of Tablao) for `--asked` outputs of each specification with each seed. The versions of one specification, number and seed run at the
-same time, so that they share the load of the machine; `--groups` such sets run at once.
+same time, so that they share the load of the machine (`--side` of them at a time, in the
+order of the tags, where all at once would hold too much memory); `--groups` such sets run
+at once.
 Each run is measured with `cobertura.py` after 200 and 1,000 outputs and at its end, and its
 outputs are deleted unless `--keep` is given. One JSON line per run and stop goes to
 `../campaign/marcador/NAME/results.jsonl`:
@@ -145,10 +147,13 @@ def run(args) -> None:
             side = [threading.Thread(target=one, args=(args, args.name, tag, src, arm, spec,
                                                        asked, seed))
                     for tag, src, arm in tags]
-            for thread in side:
-                thread.start()
-            for thread in side:
-                thread.join()
+            # All at once, or `--side` at a time where their memory adds up to too much.
+            size = args.side or len(side)
+            for start in range(0, len(side), size):
+                for thread in side[start:start + size]:
+                    thread.start()
+                for thread in side[start:start + size]:
+                    thread.join()
 
     threads = [threading.Thread(target=group, args=item) for item in sets]
     for thread in threads:
@@ -236,6 +241,7 @@ if __name__ == "__main__":
     running.add_argument("--asked", nargs="+", type=int, default=[200, 1000])
     running.add_argument("--seeds", nargs="+", type=int, default=[1, 2, 3])
     running.add_argument("--groups", type=int, default=2)
+    running.add_argument("--side", type=int, default=0)
     running.add_argument("--minutes", type=float, default=30)
     running.add_argument("--spec-dir", default=os.path.join(CAMPAIGN, "specs_nopdf"))
     running.add_argument("--keep", action="store_true")
