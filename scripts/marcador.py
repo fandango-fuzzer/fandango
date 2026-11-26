@@ -1,0 +1,232 @@
+"""The scorecard of an experiment: versions of the sources run side by side and measured.
+
+    python scripts/marcador.py run NAME --tags old=7026b712 new=WORK [--specs php png ...]
+        [--asked 200 1000] [--seeds 1 2 3] [--arm tablao] [--groups 2] [--minutes 30] [--keep]
+    python scripts/marcador.py table NAME [--stop 200]
+
+`run` asks each version (a tag and where its sources are: a commit, WORK for the working
+tree as it is now, or the path of a `src` directory) for `--asked` outputs of each
+specification with each seed. The versions of one specification, number and seed run at the
+same time, so that they share the load of the machine; `--groups` such sets run at once.
+Each run is measured with `cobertura.py` after 200 and 1,000 outputs and at its end, and its
+outputs are deleted unless `--keep` is given. One JSON line per run and stop goes to
+`../campaign/marcador/NAME/results.jsonl`:
+
+  seconds, first   the run's time and the time to its first output (time the machine was
+                   awake; `slept` says how long it was not)
+  rss_mb           the most memory the run held
+  the measures of `cobertura.py`: nonterminals, alternatives, repetitions, constraints,
+  lines, branches (covered and total), valid, outputs and shapes (distinct)
+
+`table` prints, per specification, number asked for and stop, the median over the seeds of
+each measure for each tag, with the least and the most where they differ, and counts the
+measures in which a tag is above or below the first one with every seed.
+
+A run is not started while base Fandango's PNG run is going (it holds 9 GB, and the memory
+guard would stop it) or while no memory guard is running.
+"""
+
+import argparse
+import collections
+import glob
+import json
+import os
+import shutil
+import statistics
+import subprocess
+import threading
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CAMPAIGN = os.path.join(os.path.dirname(ROOT), "campaign")
+HOME = os.path.join(CAMPAIGN, "marcador")
+MEASURES = ("nonterminals", "alternatives", "repetitions", "constraints", "lines", "branches")
+COUNTS = ("shapes", "outputs")
+SPECS = ("icc", "jpg", "json", "ogg", "pcap", "php", "png", "woff2", "xml", "zlib")
+lock = threading.Lock()
+
+
+def sources(tag: str, where: str) -> str:
+    """The `src` directory of a version: a path, the working tree copied now, or a commit."""
+    if os.path.isdir(where):
+        return where
+    if where == "WORK":
+        target = os.path.join(HOME, "snapshots", f"work-{tag}-{time.strftime('%d%H%M%S')}")
+        os.makedirs(target)
+        subprocess.run(["rsync", "-a", "--exclude", "__pycache__",
+                        os.path.join(ROOT, "src"), target], check=True)
+        return os.path.join(target, "src")
+    commit = subprocess.run(["git", "-C", ROOT, "rev-parse", "--short=8", where],
+                            check=True, capture_output=True, text=True).stdout.strip()
+    target = os.path.join(HOME, "snapshots", commit)
+    if not os.path.isdir(os.path.join(target, "src")):
+        os.makedirs(target, exist_ok=True)
+        archive = subprocess.Popen(["git", "-C", ROOT, "archive", commit, "src"],
+                                   stdout=subprocess.PIPE)
+        subprocess.run(["tar", "-x", "-C", target], stdin=archive.stdout, check=True)
+        archive.wait()
+    return os.path.join(target, "src")
+
+
+def blocked() -> str | None:
+    """Why no run may start now, if so."""
+    running = subprocess.run(["ps", "-axo", "command="], capture_output=True, text=True).stdout
+    if any("png.fan --algorithm simple" in line for line in running.splitlines()):
+        return "base Fandango's PNG run is going"
+    if "memguard.sh" not in running:
+        return "no memory guard is running"
+    return None
+
+
+def one(args, name: str, tag: str, src: str, spec: str, asked: int, seed: int) -> None:
+    out = os.path.join(HOME, name, tag, f"{spec}_{asked}_s{seed}")
+    shutil.rmtree(out, ignore_errors=True)
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    fan = os.path.join(args.spec_dir, spec + ".fan")
+    command = [os.path.join(ROOT, ".venv/bin/python"), os.path.join(ROOT, "scripts/snaprun.py"),
+               src, "fandango", "fuzz", "-f", fan, "--algorithm", args.arm, "-n", str(asked),
+               "--max-generations", "1000000", "--random-seed", str(seed),
+               "--progress-bar", "off", "--format", "pickle", "--directory", out]
+    began, wall = time.monotonic(), time.time()
+    with open(out + ".log", "w") as log:
+        process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT,
+                                   env={**os.environ, "PYTHONHASHSEED": "1"})
+        timer = threading.Timer(args.minutes * 60, process.terminate)
+        timer.start()
+        _pid, status, usage = os.wait4(process.pid, 0)
+        timer.cancel()
+        process.returncode = os.waitstatus_to_exitcode(status)
+    seconds = time.monotonic() - began
+    slept = (time.time() - wall) - seconds
+    made = sorted(os.path.getmtime(path) for path in glob.glob(os.path.join(out, "*.pickle")))
+    row = {"name": name, "tag": tag, "arm": args.arm, "spec": spec, "asked": asked,
+           "seed": seed, "exit": process.returncode, "seconds": round(seconds, 1),
+           "first": round(made[0] - wall, 1) if made else None,
+           "slept": round(slept) if slept > 5 else 0,
+           "rss_mb": round(usage.ru_maxrss / (1 << 20))}
+    stops = [str(stop) for stop in (200, 1000) if stop < asked] + ["0"]
+    measured = subprocess.run(
+        ["uv", "run", "--no-sync", "--with", "coverage", "python",
+         os.path.join(ROOT, "scripts/cobertura.py"), fan, out, *stops],
+        capture_output=True, text=True, cwd=ROOT)
+    lines = [line for line in measured.stdout.splitlines() if line.startswith("{")]
+    with lock, open(os.path.join(HOME, name, "results.jsonl"), "a") as results:
+        for line in lines:
+            results.write(json.dumps({**row, **json.loads(line)}) + "\n")
+        if not lines:
+            results.write(json.dumps({**row, "samples": 0, "unmeasured": True}) + "\n")
+    if not args.keep:
+        shutil.rmtree(out, ignore_errors=True)
+    print(f"{time.strftime('%H:%M:%S')} {tag:10} {spec:6} asked {asked:6} seed {seed}: "
+          f"{row['seconds']} s, exit {row['exit']}, {row['rss_mb']} MB", flush=True)
+
+
+def run(args) -> None:
+    os.makedirs(os.path.join(HOME, args.name), exist_ok=True)
+    tags = [(tag, sources(tag, where)) for tag, where in
+            (item.split("=", 1) for item in args.tags)]
+    with open(os.path.join(HOME, args.name, "tags.json"), "w") as fp:
+        json.dump(dict(tags), fp)
+    sets = [(spec, asked, seed) for asked in args.asked for spec in args.specs
+            for seed in args.seeds]
+    gate = threading.Semaphore(args.groups)
+
+    def group(spec: str, asked: int, seed: int) -> None:
+        with gate:
+            while (why := blocked()) is not None:
+                print(f"waiting: {why}", flush=True)
+                time.sleep(60)
+            side = [threading.Thread(target=one, args=(args, args.name, tag, src, spec,
+                                                       asked, seed)) for tag, src in tags]
+            for thread in side:
+                thread.start()
+            for thread in side:
+                thread.join()
+
+    threads = [threading.Thread(target=group, args=item) for item in sets]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+
+def spread(values: list[float], digits: int = 0) -> str:
+    if not values:
+        return "-"
+    middle = statistics.median(values)
+    text = f"{middle:.{digits}f}"
+    if min(values) != max(values):
+        text += f" ({min(values):.{digits}f}-{max(values):.{digits}f})"
+    return text
+
+
+def table(args) -> None:
+    rows = [json.loads(line) for line in open(os.path.join(HOME, args.name, "results.jsonl"))]
+    tags = list(dict.fromkeys(row["tag"] for row in rows))
+    cells: dict = collections.defaultdict(list)
+    for row in rows:
+        if row.get("unmeasured"):
+            continue
+        stop = row["samples"] if row["samples"] in (200, 1000) and row["samples"] < row[
+            "asked"] else "end"
+        cells[row["spec"], row["asked"], stop, row["tag"]].append(row)
+    above: collections.Counter = collections.Counter()
+    keys = sorted({key[:3] for key in cells}, key=lambda key: (key[1], str(key[2]), key[0]))
+    for spec, asked, stop in keys:
+        if args.stop is not None and str(stop) != str(args.stop):
+            continue
+        print(f"\n{spec}, asked {asked}, after {stop}")
+        first = None
+        for tag in tags:
+            runs = cells.get((spec, asked, stop, tag), [])
+            if not runs:
+                continue
+            values = {measure: [run[measure][0] for run in runs] for measure in MEASURES}
+            values.update({count: [run[count] for run in runs] for count in COUNTS})
+            totals = {measure: runs[0][measure][1] for measure in MEASURES}
+            text = "  ".join(f"{measure[:5]} {spread(values[measure])}/{totals[measure]}"
+                             for measure in MEASURES)
+            text += "  " + "  ".join(f"{count} {spread(values[count])}" for count in COUNTS)
+            invalid = sum(run["samples"] - run["valid"] for run in runs)
+            times = "" if stop != "end" else (
+                f"  {spread([run['seconds'] for run in runs], 1)} s"
+                f"  {spread([run['rss_mb'] for run in runs])} MB")
+            print(f"  {tag:10} n={len(runs)}  {text}{times}" + (
+                f"  INVALID {invalid}" if invalid else "") + (
+                "  SLEPT" if any(run["slept"] for run in runs) else ""))
+            if first is None:
+                first = values
+                continue
+            for measure in (*MEASURES, *COUNTS):
+                if min(values[measure]) > max(first[measure]):
+                    above[tag, stop, "above"] += 1
+                elif max(values[measure]) < min(first[measure]):
+                    above[tag, stop, "below"] += 1
+                else:
+                    above[tag, stop, "within"] += 1
+    print(f"\nagainst {tags[0]} (every seed above, every seed below, or overlapping):")
+    for (tag, stop, how), number in sorted(above.items(), key=str):
+        print(f"  {tag} after {stop}: {how} in {number} measures")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    running = commands.add_parser("run")
+    running.add_argument("name")
+    running.add_argument("--tags", nargs="+", required=True)
+    running.add_argument("--specs", nargs="+", default=list(SPECS))
+    running.add_argument("--asked", nargs="+", type=int, default=[200, 1000])
+    running.add_argument("--seeds", nargs="+", type=int, default=[1, 2, 3])
+    running.add_argument("--arm", default="tablao")
+    running.add_argument("--groups", type=int, default=2)
+    running.add_argument("--minutes", type=float, default=30)
+    running.add_argument("--spec-dir", default=os.path.join(CAMPAIGN, "specs_nopdf"))
+    running.add_argument("--keep", action="store_true")
+    running.set_defaults(action=run)
+    showing = commands.add_parser("table")
+    showing.add_argument("name")
+    showing.add_argument("--stop")
+    showing.set_defaults(action=table)
+    arguments = parser.parse_args()
+    arguments.action(arguments)

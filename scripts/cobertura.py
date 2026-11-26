@@ -20,6 +20,9 @@ covered and total:
   branches       specification was loaded and every constraint was checked on every output,
                  and the branches between them (coverage.py)
 
+and three counts: `valid`, the outputs that meet every constraint; `outputs`, the distinct
+byte strings; `shapes`, the distinct derivations with their terminal values left out.
+
 The totals are those of the coverage study of base Fandango (363, 395, 254, 84, 224 and 64
 for PNG). An output does not record which option or how many iterations it took, so each
 node's children are matched against its rule: options in the order they are written, each
@@ -27,6 +30,7 @@ repetition as long as it can be. `unmatched` counts the nodes no derivation was 
 """
 
 import glob
+import hashlib
 import json
 import os
 import pickle
@@ -342,6 +346,8 @@ def measure(spec, directory, stops):
         hard = [c for c in constraints if isinstance(c, Constraint)]
         nonterminals: set[str] = set()
         taken: set = set()
+        outputs: set[bytes] = set()
+        shapes: set[bytes] = set()
         samples = valid = 0
         # Without an AT of 0 the outputs after the last AT are not read.
         last = None if not stops or 0 in stops else max(stops)
@@ -364,6 +370,7 @@ def measure(spec, directory, stops):
             repetitions = {(k, i) for kind, k, i in taken if kind == "r"}
             print(json.dumps({
                 "dir": directory, "samples": samples, "valid": valid,
+                "outputs": len(outputs), "shapes": len(shapes),
                 "nonterminals": (len(nonterminals & targets.nonterminals),
                                  len(targets.nonterminals)),
                 "alternatives": (len(alternatives & targets.alternatives),
@@ -383,11 +390,15 @@ def measure(spec, directory, stops):
                 # The file a run was writing when its time ran out.
                 continue
             samples += 1
+            outputs.add(hashlib.sha1(tree.to_bytes()).digest())
+            shape = hashlib.sha1()
             pending = [tree]
             while pending:
                 node = pending.pop()
                 if not isinstance(node.symbol, NonTerminal):
+                    shape.update(b"t")
                     continue
+                shape.update(f"({node.symbol.name()}{len(node.children)}".encode())
                 nonterminals.add(node.symbol.name())
                 for origin in node.origin_repetitions:
                     worked.repetition(origin[0])
@@ -395,6 +406,7 @@ def measure(spec, directory, stops):
                 if events:
                     taken.update(events)
                 pending.extend(node.children)
+            shapes.add(shape.digest())
             valid += all([_holds(constraint, tree) for constraint in hard])
             if samples in stops:
                 report()
