@@ -52,7 +52,7 @@ from fandango.evolution.algorithm.tablao.inference import (
     infer_partition,
     value_turns,
 )
-from fandango.evolution.algorithm.tablao.ladder import direct
+from fandango.evolution.algorithm.tablao.ladder import direct, lookarounds
 from fandango.evolution.algorithm.tablao.lift import lift, with_helpers
 from fandango.evolution.algorithm.tablao.plan import GenerationPlan
 from fandango.evolution.algorithm.tablao.producer import (
@@ -1049,6 +1049,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
         if empty.slots:
             self._gate.append(empty)
         self._free_cache: dict[int, bool] = {}
+        # Symbols whose regular expression Fandango draws without its lookarounds: a leaf
+        # of theirs is checked against the expression before an output goes out.
+        self._lookarounds = lookarounds(grammar)
         # Symbols whose derivation can take more than one shape, and the shapes put out.
         self._shapely = _shapely(grammar)
         self._shapes: set[int] = set()
@@ -1390,7 +1393,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 continue
             finally:
                 local.DEADLINE[0] = None
-            if not all(_meets(c, tree) for c in self._hard):
+            if not all(_meets(c, tree) for c in self._hard) or not self._leaves_match(tree):
                 self.rejected += 1
                 yield None
                 continue
@@ -1484,6 +1487,32 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 continue
             if not _meets(constraint, tree):
                 return False
+        return self._leaves_match(tree)
+
+    def _leaves_match(self, tree: DerivationTree) -> bool:
+        """Whether every leaf drawn from a regular expression with a lookaround matches it.
+
+        No constraint says so, and Fandango's check passes a tree whose leaf misses its
+        own terminal: the output then has no derivation (`ladder.lookarounds`; one PHP
+        output in about 10,000 holds a reserved word for an identifier). Free where no
+        rule has a lookaround.
+        """
+        if not self._lookarounds:
+            return True
+        pending = [tree]
+        while pending:
+            node = pending.pop()
+            symbol = node.symbol
+            if not isinstance(symbol, NonTerminal):
+                continue
+            check = self._lookarounds.get(symbol)
+            children = node.children
+            if check is not None and len(children) == 1 and children[0].symbol.is_terminal:
+                value = children[0].symbol._value
+                word = value.to_bytes() if check[0] is bytes else value.to_string()
+                if not check[1](word):
+                    return False
+            pending.extend(children)
         return True
 
     def _graft_outputs(self) -> Iterator[DerivationTree | None]:

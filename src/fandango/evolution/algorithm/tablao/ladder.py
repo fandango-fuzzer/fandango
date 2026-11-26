@@ -171,6 +171,60 @@ def _step(grammar: Grammar, part: Node) -> _Step | None:
     return inner.symbol, check, repetition, repetition.min, repetition.max
 
 
+def lookarounds(grammar: Grammar) -> dict[NonTerminal, _Check]:
+    """The symbols whose rule is one regular expression with a lookaround or an anchor,
+    each with the check of a value against it.
+
+    Fandango draws a regular expression's strings without its lookarounds: a negative one
+    is passed over, a positive one is written out, an anchor is dropped
+    (`regex_sampler.py`). A string drawn that way can miss the expression it was drawn
+    from. PHP's identifier is a label that is not a reserved word, said with a negative
+    lookahead; 3 of 400,000 draws are reserved words (`As`, `gOTo`, `Do`), and an output
+    that holds one meets every constraint and does not parse. An empty negative lookahead
+    (`(?!)`, which a specification puts before an alternative to weigh the others) changes
+    nothing that is drawn, and is no lookaround here.
+    """
+    found: dict[NonTerminal, _Check] = {}
+    for symbol, rule in grammar.rules.items():
+        if not isinstance(rule, TerminalNode) or not rule.symbol.is_regex:
+            continue
+        check = _check(rule.symbol)
+        if check is None:
+            continue
+        value = rule.symbol._value
+        text = value.to_bytes() if check[0] is bytes else value.to_string()
+        try:
+            if _looks_around(list(_regex_parser.parse(text))):
+                found[symbol] = check
+        except Exception:
+            continue
+    return found
+
+
+def _looks_around(items: list) -> bool:
+    """Whether a parsed pattern holds an anchor or a lookaround that is not empty."""
+    ops: Any = _regex_parser
+    for op, argument in items:
+        if op == ops.AT or op == ops.ASSERT:
+            return True
+        if op == ops.ASSERT_NOT:
+            if list(argument[1]):
+                return True
+        elif op == ops.SUBPATTERN:
+            if _looks_around(list(argument[3])):
+                return True
+        elif op == ops.BRANCH:
+            if any(_looks_around(list(branch)) for branch in argument[1]):
+                return True
+        elif op in (ops.MAX_REPEAT, ops.MIN_REPEAT) or op == getattr(ops, "POSSESSIVE_REPEAT", None):
+            if _looks_around(list(argument[2])):
+                return True
+        elif op == getattr(ops, "ATOMIC_GROUP", None):
+            if _looks_around(list(argument)):
+                return True
+    return False
+
+
 def _check(terminal: Terminal) -> _Check | None:
     """The type of value a terminal takes as it is, the test that a value is the whole of
     it, and its width if that is fixed; None for bits and for a terminal whose pattern

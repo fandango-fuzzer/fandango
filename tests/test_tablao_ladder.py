@@ -2,9 +2,14 @@
 
 import pytest
 
-from fandango.evolution.algorithm.tablao.ladder import built, direct
+from fandango import Fandango
+from fandango.evolution.algorithm.tablao.ladder import built, direct, lookarounds
+from fandango.evolution.algorithm.tablao.sampler import TablaoAlgorithm
 from fandango.language.grammar.grammar import Grammar
 from fandango.language.parse.parse import parse
+from fandango.language.symbols.non_terminal import NonTerminal
+from fandango.language.symbols.terminal import Terminal
+from fandango.language.tree import DerivationTree
 
 # A payload kept in few nodes: chunks of four bytes, then single ones.
 LADDER = r"""
@@ -106,3 +111,44 @@ def test_direct_way_is_open_inside_its_blocks_only():
         with direct():
             raise RuntimeError
     assert Grammar.parse is before
+
+
+# A word is two letters and not "no", and only a negative lookahead says so. The empty one
+# before the second "x" weighs the alternatives and excludes nothing.
+NEGATED = r"""
+<start> ::= <word> ' ' <word> <pad>
+<word> ::= r'(?!no)[a-z]{2}'
+<pad> ::= r'(?:x|(?!)x)?'
+"""
+
+# A third of what Fandango draws for a mark is the letter the lookahead excludes.
+MARKS = r"""
+<start> ::= <mark>{1,6}
+<mark> ::= r'(?!a)[abc]'
+"""
+
+
+def test_output_with_a_leaf_off_its_lookaround_is_refused():
+    """Fandango draws a regular expression's strings without its lookarounds, so a leaf
+    can miss the expression it was drawn from (a PHP identifier that is a reserved word).
+    No constraint says so and the output has no derivation: it does not go out."""
+    grammar, constraints = parse(NEGATED, use_cache=False, use_stdlib=False)
+    assert set(lookarounds(grammar)) == {NonTerminal("<word>")}
+    algorithm = TablaoAlgorithm(grammar, constraints)
+    tree = grammar.parse("ab cd")
+    assert algorithm._passes(tree)
+    word = tree.children[0]
+    assert word.symbol == NonTerminal("<word>")
+    word.set_children([DerivationTree(Terminal("no"))])
+    assert str(tree) == "no cd" and grammar.parse("no cd") is None
+    assert not algorithm._passes(tree)
+    word.set_children([DerivationTree(Terminal("on"))])
+    assert algorithm._passes(tree)
+
+
+def test_outputs_match_the_lookarounds_of_their_rules():
+    fandango = Fandango(MARKS, use_cache=False, use_stdlib=False)
+    solutions = fandango.fuzz(desired_solutions=4, algorithm="tablao", random_seed=1)
+    assert len(solutions) == 4
+    # Unchecked, a draw of n marks is free of the letter with probability (2 / 3) ** n.
+    assert all(set(str(solution)) <= {"b", "c"} for solution in solutions)
