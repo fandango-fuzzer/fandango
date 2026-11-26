@@ -31,7 +31,7 @@ import os
 import random
 import re
 import time
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 
 from fandango.constraints.constraint import Constraint
 from fandango.constraints.forall import ForallConstraint
@@ -45,6 +45,7 @@ from fandango.evolution.algorithm.tablao.diversity import (
     profile_distance,
     value_profile,
 )
+from fandango.evolution.algorithm.tablao.goals import Goal, Goals
 from fandango.evolution.algorithm.tablao.inference import (
     base_turns,
     count_groups,
@@ -1078,6 +1079,11 @@ class TablaoAlgorithm(GeneticAlgorithm):
         self.genetic_restarts = 0
         self.genetic_errors: dict[str, int] = {}
         self.held = 0  # outputs of Fandango's algorithm kept back as repeats
+        # The options and iteration counts of the grammar, for the order of the outputs,
+        # and the outputs left out because others that brought something new took their
+        # places (`_generated`).
+        self._goals = Goals(grammar, start_symbol)
+        self.surplus = 0
         # Grafting: the latest outputs and the latest that brought a new grammar edge, for
         # each nonterminal with an unused edge below it the latest output that holds it, the
         # edges used so far, per unused edge its failed grafts and the number of outputs
@@ -1158,7 +1164,79 @@ class TablaoAlgorithm(GeneticAlgorithm):
             yield from self._generated(max_generations)
 
     def _generated(self, max_generations):
-        """The outputs of `generate`."""
+        """The outputs of `generate`, in the order they go out: the order they are made in
+        without a number of outputs asked for, and that of `_ordered` with one."""
+        made = self._made(max_generations)
+        try:
+            if self.desired_solutions is None:
+                yield from (tree for tree in made if tree is not None)
+            else:
+                yield from self._ordered(made, self.desired_solutions)
+        finally:
+            made.close()
+
+    def _ordered(self, made: Iterator[DerivationTree | None], wanted: int,
+                 clock=time.monotonic) -> Iterator[DerivationTree]:
+        """The outputs `made`, those that bring something new first.
+
+        An output that takes an option of an alternative or a number of iterations of a
+        repetition that no output before it took (`goals.py`) goes out at once. Any other
+        waits for those to go first, until the run has taken `1 / (1 - _WAIT_SHARE)` times
+        as long as it had when the output was made, and for `_WAIT_LEAST` to `_WAIT_MOST`
+        seconds. The first outputs of a run are then the ones that differ in what they use
+        of the grammar; in the order they are made, a new output is followed by its close
+        copies.
+
+        When the outputs made fill the number asked for, those waiting go out and the rest
+        follows as it is made. While outputs that bring something new keep coming
+        (`_GAIN_NEED` of the last `_GAIN_WINDOW` made), the run goes on instead: each of
+        them takes the place of an output that brought nothing, and the others made
+        meanwhile are left out (`surplus`). No output waits longer than its time, so a run
+        ends at most `_WAIT_MOST` seconds later than it would, and the outputs it asked
+        for are the ones that cover the most of what it made.
+        """
+        began = clock()
+        known: set[Goal] = set()
+        everything = len(self._goals.all)
+        waiting: collections.deque[tuple[float, DerivationTree]] = collections.deque()
+        # Outputs put out and made, and the count of those made at each of the latest
+        # outputs that brought something new.
+        given = count = 0
+        gains: collections.deque[int] = collections.deque(maxlen=_GAIN_NEED)
+        ordering = True
+        for tree in made:
+            if not ordering:
+                if tree is not None:
+                    yield tree
+                continue
+            now = clock()
+            if tree is not None:
+                count += 1
+                goals = self._goals.of(tree)
+                if not goals <= known:
+                    known |= goals
+                    gains.append(count)
+                    given += 1
+                    yield tree
+                elif given + len(waiting) < wanted:
+                    waiting.append((now, tree))
+                else:
+                    self.surplus += 1
+            wait = min(_WAIT_MOST, max(_WAIT_LEAST, _WAIT_SHARE * (now - began)))
+            coming = len(gains) == _GAIN_NEED and count - gains[0] < _GAIN_WINDOW
+            if (len(known) >= everything or given >= wanted
+                    or given + len(waiting) >= wanted and not coming):
+                # Nothing new can come, or nothing is coming: no more waiting.
+                ordering = False
+                wait = 0.0
+            while waiting and now - waiting[0][0] >= wait:
+                given += 1
+                yield waiting.popleft()[1]
+        while waiting:
+            yield waiting.popleft()[1]
+
+    def _made(self, max_generations) -> Generator[DerivationTree | None, None, None]:
+        """The outputs of `generate` as they are made, and None as each turn begins."""
         draws = None if max_generations is None else max_generations * self._population_size
         self._put, self._ran, self._fresh_at = 0, 0.0, 0.0
         sources = [self._partition_outputs()]
@@ -1193,6 +1271,10 @@ class TablaoAlgorithm(GeneticAlgorithm):
         # Seconds of its own each source has run since its last new edge.
         barren = [0.0] * len(sources)
         while sources and (draws is None or draws > 0):
+            # A turn begins: outputs that have waited their time can go out (`_generated`).
+            handed = time.monotonic()
+            yield None
+            ticked = time.monotonic() - handed
             # A source that ends takes its seconds out of `spent`: the run's do not go back.
             self._ran = max(self._ran, sum(spent))
             # While grammar edges are left, a new edge counts as `_EDGE_WORTH` new shapes,
@@ -1340,7 +1422,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
             recent_gain[:] = [g * decay for g in recent_gain]
             recent_spent[:] = [t * decay for t in recent_spent]
             recent_fresh[:] = [f * decay for f in recent_fresh]
-            taking = taking * decay + self._waited
+            taking = taking * decay + self._waited + ticked
             taken_by = taken_by * decay + len(outputs)
             self._taking_cost = taking / taken_by if taken_by > 0 else 0.0
             recent_gain[pick] += found
@@ -2583,6 +2665,17 @@ _GENETIC_RESTARTS = 20
 # cheaper and repeats flow; where it takes milliseconds the ratio stays above this and the
 # outputs asked for are left to new shapes.
 _REPEAT_WORTH = 0.02
+# With a number of outputs asked for, an output that brings no new option or iteration
+# count waits for those that do to go first: this share of the time the run has taken (at
+# 0.8, until the run is five times as old as when the output was made), and never less nor
+# more than these seconds.
+_WAIT_SHARE = 0.8
+_WAIT_LEAST = 2.0
+_WAIT_MOST = 20.0
+# With the outputs asked for made, the run goes on while this many of the last
+# `_GAIN_WINDOW` outputs made brought something new.
+_GAIN_NEED = 2
+_GAIN_WINDOW = 100
 # How often a copy tries every move, whatever it has cost; tries after which a move's
 # tally is halved, so that it follows the recent past.
 _MOVE_RETRY = 0.05

@@ -1,0 +1,125 @@
+"""The options and iteration counts an output takes (`tablao/goals.py`), and the order
+Tablao puts its outputs out in when a number of them is asked for."""
+
+import itertools
+
+from fandango.evolution.algorithm.tablao.goals import Goals
+from fandango.evolution.algorithm.tablao.sampler import TablaoAlgorithm
+from fandango.language.parse.parse import parse
+
+# Three options, a repetition that can be empty, an optional part, a bounded repetition.
+RULES = r"""
+<start> ::= <a> <b>* <c>?
+<a> ::= 'x' | 'y' | <d>
+<b> ::= 'b'
+<c> ::= 'c'
+<d> ::= 'd'{1,3}
+"""
+
+
+def _spec():
+    return parse(RULES, use_cache=False, use_stdlib=False)
+
+
+def _taken(grammar, goals, word):
+    return {goals.describe(goal) for goal in goals.of(grammar.parse(word))}
+
+
+def test_goals_are_the_options_and_the_iteration_counts_the_bounds_allow():
+    grammar, _constraints = _spec()
+    goals = Goals(grammar)
+    assert {goals.describe(goal) for goal in goals.all} == {
+        "<a>: ('x' | 'y' | <d>) option 'x'",
+        "<a>: ('x' | 'y' | <d>) option 'y'",
+        "<a>: ('x' | 'y' | <d>) option <d>",
+        "<start>: <b>* none", "<start>: <b>* one", "<start>: <b>* several",
+        "<start>: <c>? none", "<start>: <c>? one",
+        # One iteration at least: there is no "none" to cover.
+        "<d>: 'd'{1,3} one", "<d>: 'd'{1,3} several",
+    }
+
+
+def test_output_takes_the_options_and_counts_of_its_nodes():
+    grammar, _constraints = _spec()
+    goals = Goals(grammar)
+    assert _taken(grammar, goals, "x") == {
+        "<a>: ('x' | 'y' | <d>) option 'x'", "<start>: <b>* none", "<start>: <c>? none"}
+    assert _taken(grammar, goals, "ybc") == {
+        "<a>: ('x' | 'y' | <d>) option 'y'", "<start>: <b>* one", "<start>: <c>? one"}
+    assert _taken(grammar, goals, "dddbbb") == {
+        "<a>: ('x' | 'y' | <d>) option <d>", "<d>: 'd'{1,3} several",
+        "<start>: <b>* several", "<start>: <c>? none"}
+    # Every goal an output takes is one of the grammar's.
+    assert goals.of(grammar.parse("dbbc")) <= goals.all
+
+
+def _stream(grammar, words):
+    # None stands for a turn that made no output.
+    trees = [None if word is None else grammar.parse(word) for word in words]
+    return trees, {id(tree): number for number, tree in enumerate(trees, 1)}
+
+
+def test_outputs_that_bring_something_new_go_out_first():
+    """Twelve outputs made a second apart. The copies of the first wait while the ones
+    with a new option or count go out; one has waited its time when the tenth is made, and
+    the rest go out when the eleventh leaves nothing new to wait for."""
+    grammar, constraints = _spec()
+    algorithm = TablaoAlgorithm(grammar, constraints)
+    trees, number = _stream(grammar, [
+        "x", "x", "x", "y", "xb", "x", "xbb", "xc", "d", "x", "dd", "x"])
+    clock = itertools.count().__next__
+    out = [number[id(tree)] for tree in algorithm._ordered(iter(trees), 100, clock)]
+    assert out == [1, 4, 5, 7, 8, 9, 2, 11, 3, 6, 10, 12]
+    assert algorithm.surplus == 0
+
+
+def test_run_ends_with_the_outputs_asked_for_when_nothing_new_is_coming():
+    grammar, constraints = _spec()
+    algorithm = TablaoAlgorithm(grammar, constraints)
+    trees, number = _stream(grammar, ["x", "x", "x", "x", "x"])
+    out = [number[id(tree)] for tree in algorithm._ordered(iter(trees), 3, lambda: 0.0)]
+    # The third output fills the number asked for: no waiting from there on.
+    assert out == [1, 2, 3, 4, 5]
+
+
+def test_output_that_brings_something_new_takes_the_place_of_one_that_does_not():
+    """Four outputs asked for and made, two of them with something new: the run goes on,
+    the next two that bring something new take the last two places, and the one made
+    meanwhile that brings nothing is left out."""
+    grammar, constraints = _spec()
+    algorithm = TablaoAlgorithm(grammar, constraints)
+    trees, number = _stream(grammar, ["x", "y", "x", "x", "x", "xb", None, "xc"])
+    out = [number[id(tree)] for tree in itertools.islice(
+        algorithm._ordered(iter(trees), 4, lambda: 0.0), 4)]
+    assert out == [1, 2, 6, 8]
+    assert algorithm.surplus == 1
+
+
+# Items of more than one character: Tablao draws the count of the repetition and the
+# presence of the tail first, with nodes of its own in the grammar's rule.
+COUNTED = r"""
+<start> ::= <head> <item>{0,3} <tail>?
+<head> ::= 'h' | 'H'
+<item> ::= 'ab' | 'cd'
+<tail> ::= 'end'
+"""
+
+
+def test_goals_are_read_off_outputs_whose_rule_tablao_has_changed():
+    from fandango import Fandango
+    from fandango.evolution.algorithm.tablao.repetition import CountedRepetition
+    from fandango.language.symbols.non_terminal import NonTerminal
+
+    fandango = Fandango(COUNTED, use_cache=False, use_stdlib=False)
+    goals = Goals(fandango.grammar)
+    solutions = fandango.fuzz(desired_solutions=12, algorithm="tablao", random_seed=1)
+    assert len(solutions) == 12 and len({str(solution) for solution in solutions}) == 12
+    rule = fandango.grammar.rules[NonTerminal("<start>")]
+    assert any(isinstance(node, CountedRepetition) for node in rule.children())
+    # The goals are those of the rule as it was written.
+    taken = set().union(*(goals.of(solution) for solution in solutions))
+    assert taken <= goals.all
+    assert {goals.describe(goal) for goal in taken} >= {
+        "<head>: ('h' | 'H') option 'h'", "<head>: ('h' | 'H') option 'H'",
+        "<start>: <item>{0,3} none", "<start>: <item>{0,3} several",
+        "<start>: <tail>? none", "<start>: <tail>? one"}
