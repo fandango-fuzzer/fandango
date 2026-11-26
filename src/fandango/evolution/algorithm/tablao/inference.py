@@ -165,6 +165,9 @@ Requirement = tuple[str, int, int, frozenset]
 # occurrence, which the producer meets by drawing again (`Producer.produce_one`).
 _SHARE_SAMPLES = 64
 _PRESENT_MIN = 0.5
+# The latest sets of those inputs, each with its grammar (`_share_samples`).
+_SAMPLE_SETS = 8
+_samples: dict[tuple, tuple[Grammar, list[DerivationTree]]] = {}
 
 
 @dataclass(frozen=True)
@@ -873,6 +876,35 @@ def _recognized(grammar: Grammar, symbol: NonTerminal, alternatives: list[Node],
         random.setstate(state)
 
 
+def _share_samples(grammar: Grammar, start: NonTerminal,
+                   minimum: float | None) -> list[DerivationTree]:
+    """The `_SHARE_SAMPLES` inputs a share is counted on: fuzzed from `start` with the
+    producer's budget for a smallest tree of `minimum` nodes (None: the plain budget).
+
+    The estimates restore the random state they start from, so one estimate after another
+    of the same grammar draws the same inputs again: PHP's 42 estimates draw 6 different
+    sets, and its inputs are dear (8.5 s of 15 s of start-up). A set is kept with the grammar
+    and the state it was drawn from, and counted again as it is.
+    """
+    from fandango.evolution.algorithm.tablao.producer import fuzz_budget
+
+    key = (id(grammar), start, minimum, random.getstate())
+    kept = _samples.get(key)
+    if kept is not None and kept[0] is grammar:
+        return kept[1]
+    trees: list[DerivationTree] = []
+    for _ in range(_SHARE_SAMPLES):
+        try:
+            budget = fuzz_budget() if minimum is None else fuzz_budget(minimum)
+            trees.append(grammar.fuzz(start, max_nodes=budget))
+        except Exception:
+            continue
+    while len(_samples) >= _SAMPLE_SETS:
+        del _samples[next(iter(_samples))]
+    _samples[key] = (grammar, trees)
+    return trees
+
+
 def _repeated_shares(grammar: Grammar, start: NonTerminal, symbol: NonTerminal,
                      homogeneous: bool = False,
                      site: NonTerminal | None = None) -> tuple[list[float], float]:
@@ -880,7 +912,7 @@ def _repeated_shares(grammar: Grammar, start: NonTerminal, symbol: NonTerminal,
     alternative, then the rest), from `_SHARE_SAMPLES` fuzzed inputs, smoothed by half an input
     each, and the share that holds the choice at all. The global random state is restored, so
     inference draws the same values with or without it."""
-    from fandango.evolution.algorithm.tablao.producer import fuzz_budget, minimal_size
+    from fandango.evolution.algorithm.tablao.producer import minimal_size
 
     alternatives = grammar.rules[symbol].alternatives
     counts = [0.5] * (len(alternatives) + 1)
@@ -889,11 +921,7 @@ def _repeated_shares(grammar: Grammar, start: NonTerminal, symbol: NonTerminal,
     minimum = minimal_size(grammar.rules.get(start))
     state = random.getstate()
     try:
-        for _ in range(_SHARE_SAMPLES):
-            try:
-                tree = grammar.fuzz(start, max_nodes=fuzz_budget(minimum))
-            except Exception:
-                continue
+        for tree in _share_samples(grammar, start, minimum):
             drawn += 1
             present += bool(tree.find_all_nodes(symbol, exclude_read_only=False))
             counts[_repeated_kind(tree, symbol, alternatives, homogeneous, site)] += 1
@@ -1569,18 +1597,14 @@ def _family_shares(grammar: Grammar, start: NonTerminal,
                    members: tuple[tuple[str, list[Node]], ...]) -> list[float]:
     """The share of the grammar fuzzer's inputs in each class of a family (every member takes
     one alternative, then mixed), as `_repeated_shares` finds them."""
-    from fandango.evolution.algorithm.tablao.producer import fuzz_budget, minimal_size
+    from fandango.evolution.algorithm.tablao.producer import minimal_size
 
     alternatives = len(members[0][1])
     counts = [0.5] * (alternatives + 1)
     minimum = minimal_size(grammar.rules.get(start))
     state = random.getstate()
     try:
-        for _ in range(_SHARE_SAMPLES):
-            try:
-                tree = grammar.fuzz(start, max_nodes=fuzz_budget(minimum))
-            except Exception:
-                continue
+        for tree in _share_samples(grammar, start, minimum):
             kind = _family_kind(tree, members)
             if kind is not None:
                 counts[alternatives if kind < 0 else kind] += 1
@@ -1997,16 +2021,10 @@ def _presence_shares(grammar: Grammar, start: NonTerminal,
                      chain: list[frozenset]) -> list[float]:
     """The share of the grammar fuzzer's inputs whose deepest level of `chain` is each level
     (none first), as `_repeated_shares` estimates a repeated choice's."""
-    from fandango.evolution.algorithm.tablao.producer import fuzz_budget
-
     counts = [0.5] * (len(chain) + 1)
     state = random.getstate()
     try:
-        for _ in range(_SHARE_SAMPLES):
-            try:
-                tree = grammar.fuzz(start, max_nodes=fuzz_budget())
-            except Exception:
-                continue
+        for tree in _share_samples(grammar, start, None):
             reached = 0
             for index, level in enumerate(chain, start=1):
                 if any(tree.find_all_nodes(s, exclude_read_only=False) for s in level):

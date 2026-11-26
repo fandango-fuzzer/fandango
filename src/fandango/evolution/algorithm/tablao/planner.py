@@ -50,6 +50,7 @@ class Planner:
         """
         self._grammar = grammar
         self._grammar_fields = {nt.name() for nt in grammar.rules}
+        self._reached: dict[tuple[str, frozenset[str]], frozenset[str]] = {}
 
     def create_plan(self, mode: Mode) -> GenerationPlan:
         """Compile one mode into a GenerationPlan.
@@ -228,6 +229,11 @@ class Planner:
         """
         if root not in self._grammar_fields:
             return frozenset()
+        # The orderings ask for the same field several times a plan (ICC: 4,191 walks of
+        # the grammar at start-up, a tenth of it).
+        known = self._reached.get((root, universe))
+        if known is not None:
+            return known
         result: set[str] = set()
         expanded = {root}
         stack = [self._grammar[root]]
@@ -244,7 +250,8 @@ class Planner:
                 else:
                     stack.append(child)
         result.discard(root)
-        return frozenset(result)
+        self._reached[(root, universe)] = frozenset(result)
+        return self._reached[(root, universe)]
 
 
 def _dependency_order(

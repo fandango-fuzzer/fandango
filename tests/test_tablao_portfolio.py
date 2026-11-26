@@ -15,7 +15,13 @@ from fandango.evolution.algorithm.tablao.caches import (
     shrink_caches,
 )
 from fandango.evolution.algorithm.tablao.collector import YOUNG, paced
-from fandango.evolution.algorithm.tablao.inference import _unbounded, ending, specialize
+from fandango.evolution.algorithm.tablao.inference import (
+    _SHARE_SAMPLES,
+    _repeated_shares,
+    _unbounded,
+    ending,
+    specialize,
+)
 from fandango.evolution.algorithm.tablao.reach import graph
 from fandango.evolution.algorithm.tablao.resolvers import local as _local
 from fandango.evolution.algorithm.tablao.resolvers.base import GenerationContext
@@ -430,6 +436,36 @@ def test_class_draws_keep_the_helpers_that_name_literals():
     # A repair parses and draws with the same grammar.
     mended = sampler.mender.mend(grammar.parse("A1"))
     assert [child.symbol.name() for child in mended.children[0].children] == ["<alto>"]
+
+
+def test_share_estimates_count_the_same_sample_inputs_again(monkeypatch):
+    """A share estimate restores the random state it starts from, so the next estimate of
+    the same grammar would fuzz the same inputs once more (PHP: 42 estimates, 6 different
+    sets of inputs, more than half of its start-up). The inputs are kept instead."""
+    grammar, _constraints, _hard = _spec(SEGMENTS)
+    start, body = NonTerminal("<start>"), NonTerminal("<body>")
+    fuzzed = []
+    fuzz = grammar.fuzz
+
+    def counted(*args, **kwargs):
+        fuzzed.append(args)
+        return fuzz(*args, **kwargs)
+
+    monkeypatch.setattr(grammar, "fuzz", counted)
+    random.seed(11)
+    state = random.getstate()
+    first = _repeated_shares(grammar, start, body)
+    assert len(fuzzed) == _SHARE_SAMPLES
+    # From the state the first estimate started from (the tests' type checks draw random
+    # numbers of their own, so it is set again here), the inputs are counted, not drawn.
+    random.setstate(state)
+    assert _repeated_shares(grammar, start, body) == first
+    assert len(fuzzed) == _SHARE_SAMPLES
+    # From another state the inputs are other ones, and they are drawn.
+    random.setstate(state)
+    random.random()
+    _repeated_shares(grammar, start, body)
+    assert len(fuzzed) == 2 * _SHARE_SAMPLES
 
 
 def test_search_gives_way_to_fresh_draws_and_back():
