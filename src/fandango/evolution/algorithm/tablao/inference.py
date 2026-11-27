@@ -2300,8 +2300,15 @@ def infer_partition(
     use_lift: bool = True,
     use_families: bool = True,
     values: bool = False,
+    trials: bool = True,
 ) -> tuple[list[InputClass], InferenceReport]:
     """Infer the classes of a specification (see the module docstring).
+
+    With `trials=False` no class is drawn here: every class that folding leaves alive is
+    returned unproven (`InputClass.proven`), and the sampler finds out with the class's own
+    outputs which of them have members. On the large binary formats the trial draws took
+    most of the inference (10 of 13 seconds on PNG) and dropped one class in ten
+    specifications.
 
     With `use_fold=False` (an ablation) modes are not partially evaluated: every mode stays
     alive in every structure, plans are made from the unfolded modes, and only the final
@@ -3006,13 +3013,14 @@ def infer_partition(
         for (index, mode, _folded), plan in zip(modes_alive, plans):
             producer = Producer(g, plan, start_symbol=start_symbol, local_search=local_search,
                                 count_weights=count_weights, requirement=member,
-                                search_steps=_PROBE_SEARCH_STEPS)
+                                search_steps=_PROBE_SEARCH_STEPS) if trials else None
             valid: list[DerivationTree] = []
             # One valid trial shows a class feasible; more are kept only to find the overlaps
             # between the modes of one structure.
             keep = _KEEP if len(modes_alive) > 1 else 1
             failed = drawn = unmet = 0
-            for draw in range(_RESIDUAL_TRIALS if plan.residual_fields else _TRIALS):
+            for draw in range((_RESIDUAL_TRIALS if plan.residual_fields else _TRIALS)
+                              if producer is not None else 0):
                 report.trial_draws += 1
                 drawn += 1
                 # A class whose first draws all fail to build (a derived value its grammar
@@ -3042,7 +3050,8 @@ def infer_partition(
             # draws only (TGA's run-length streams, which a helper function checks), so a few
             # draws drop feasible classes by chance. The sampler retires it if it yields no
             # valid input (`InputClass.proven`).
-            unproven = not valid and bool(plan.residual_fields) and failed < drawn
+            unproven = not valid and (
+                producer is None or (bool(plan.residual_fields) and failed < drawn))
             if not valid and not unproven:
                 report.infeasible.append(label + " (no valid trial)")
                 continue
@@ -3072,7 +3081,8 @@ def infer_partition(
             local_search=local_search, count_weights=count_weights, use_repeated=False,
             use_presence=use_presence, use_optional=use_optional, use_slots=use_slots,
             use_forms=use_forms, homogeneous=homogeneous, tokens=tokens, cases=cases,
-            members=members, use_lift=use_lift, use_families=use_families, values=values)
+            members=members, use_lift=use_lift, use_families=use_families, values=values,
+            trials=trials)
         report.seconds = time.perf_counter() - started
         return classes, report
     if not classes:

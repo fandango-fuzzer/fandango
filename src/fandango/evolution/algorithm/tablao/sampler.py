@@ -113,6 +113,9 @@ _SHARED_CLASSES = 3
 _GROWN_FLOOR = 2.0
 # Seconds the first searches of an inferred class get while no step has yielded yet.
 _FIRST_TRIES = (4.0, 8.0, 16.0)
+# Candidates of the first tries of a class that inference did not draw from (`use_trials`
+# off): as few as a trial would draw, more at each try that missed, then a step's own.
+_FIRST_DRAWS = (2, 4, 8)
 # Adaptive random testing inside a class (`use_art`): outputs of a class kept for the value
 # distance (the "forgetting" variant of Chan, Chen and Towey 2006 bounds the comparisons per
 # candidate), candidates per output when they are cheap, and the derivation-tree nodes per
@@ -337,12 +340,17 @@ class _Class:
             return True
         return self.duplicate_streak >= patience and self.duplicate_candidates >= _RETIRE_WINDOW
 
-    def holds(self, tree: DerivationTree) -> bool:
+    def member(self, tree: DerivationTree) -> bool:
         """Whether `tree` is not known to miss a constraint: it is not marked `unsolved`, and
-        for an unproven class it is a member (the first that is proves the class)."""
-        if not getattr(tree, "unsolved", False) and (self.unproven is None or (
-                _in_mode(tree, self.unproven)
-                and (self.requirement is None or self.requirement(tree)))):
+        for an unproven class it satisfies the class's mode and requirement."""
+        return not getattr(tree, "unsolved", False) and (self.unproven is None or (
+            _in_mode(tree, self.unproven)
+            and (self.requirement is None or self.requirement(tree))))
+
+    def holds(self, tree: DerivationTree) -> bool:
+        """Whether `tree` is not known to miss a constraint (`member`); the first output of
+        an unproven class that is not proves the class, and one that is counts as a miss."""
+        if self.member(tree):
             self.unproven = None
             return True
         if self.unproven is not None:
@@ -393,6 +401,7 @@ class PartitionSampler:
         use_counts: bool = True,
         use_run_memory: bool = True,
         use_blocked_turns: bool = True,
+        use_trials: bool = True,
         art_candidates: int = _ART_CANDIDATES,
     ) -> None:
         """Infer the classes of the specification and set up one producer per class.
@@ -475,6 +484,9 @@ class PartitionSampler:
                 turns within each class after its own draw: a choice held once takes each
                 alternative, a choice held several times or a family its least alternative at
                 every occurrence (`inference.base_turns`).
+            use_trials: Let inference draw from every class to drop the ones without a
+                member. Off, every class starts unproven and its own outputs prove or retire
+                it, which `TablaoAlgorithm` asks for when its other sources put out meanwhile.
             art_candidates: Candidates drawn per output with `use_art` while they are cheap.
         """
         # Lifted once here, so that the classes' repetition counts and the natural weights see
@@ -494,8 +506,9 @@ class PartitionSampler:
             use_optional=use_optional, use_slots=use_slots, use_forms=use_forms,
             homogeneous=use_homogeneous, tokens=use_tokens, cases=use_cases,
             members=use_members, use_lift=False, use_families=use_families,
-            values=use_values,
+            values=use_values, trials=use_trials,
         )
+        self._use_trials = use_trials
         self.inference.lifted_symbols = lifted
         self.inference.count_groups = sorted(grouped)
         # What `grow` needs to add classes during the run. Inference read a choice between
@@ -935,6 +948,12 @@ class PartitionSampler:
         draws = 0
         step_work = 0
         self._last_profile = None
+        # The first tries of a class without trial draws are as short as a trial: a few
+        # candidates, the first member of which is taken (`_FIRST_DRAWS`). Its later tries,
+        # and the tries of a class that trials left unproven, draw as a proven class does.
+        few = (_FIRST_DRAWS[class_.misses] if not self._use_trials
+               and class_.unproven is not None and class_.misses < len(_FIRST_DRAWS) else None)
+        first_member: tuple | None = None
 
         def limit() -> int:
             # With ART, candidates are drawn up to the larger set while they are cheap.
@@ -944,9 +963,15 @@ class PartitionSampler:
 
         from fandango.evolution.algorithm.tablao.resolvers import local as _local
 
-        while (draws == 0 or not _local._expired()) and (draws < limit() or (
-            best is None and draws < self._max_candidates + _EXCLUDED_RETRIES
-        ) or (best is not None and not solved_drawn and draws < limit() + _UNSOLVED_RETRIES)):
+        def more() -> bool:
+            if few is not None:
+                return draws < few and first_member is None
+            return (draws < limit() or (
+                best is None and draws < self._max_candidates + _EXCLUDED_RETRIES
+            ) or (best is not None and not solved_drawn
+                  and draws < limit() + _UNSOLVED_RETRIES))
+
+        while (draws == 0 or not _local._expired()) and more():
             draws += 1
             built = nodes_created()
             tree = class_.producer.produce_one()
@@ -965,6 +990,8 @@ class PartitionSampler:
             features = tree_features(tree)
             gain = sum(1 for feature in features if feature not in self._seen)
             class_.observe_candidate(gain > 0, unseen)
+            if few is not None and class_.member(tree):
+                first_member = (tree, unseen, key, features)
             if self._art:
                 profile = value_profile(tree)
                 pool.append((unseen, gain, class_.spread(profile, self._recent), tree, key,
@@ -980,6 +1007,11 @@ class PartitionSampler:
                 best_solved = solved
             if solved and unseen and (gain > 0 or class_.feature_saturated):
                 break
+        if first_member is not None:
+            tree, unseen, key, features = first_member
+            if pool:
+                self._last_profile = pool[-1][6]
+            return tree, unseen, key, features, None
         if best is None:
             assert foreign is not None
             tree, key, features, owner = foreign
@@ -1033,6 +1065,10 @@ class TablaoAlgorithm(GeneticAlgorithm):
         self._grow = options.pop("grow", not os.environ.get("TABLAO_NO_GROW"))
         # Reach unused grammar edges by grafting them into valid outputs (`_graft_outputs`).
         self._graft = options.pop("graft", not os.environ.get("TABLAO_NO_GRAFT"))
+        if self._portfolio:
+            # The other sources put out while the classes prove themselves, so inference
+            # draws no trials (`PartitionSampler`'s `use_trials`).
+            options.setdefault("use_trials", bool(os.environ.get("TABLAO_TRIALS")))
         self._ga_args = dict(population_size=population_size, start_symbol=start_symbol,
                              **{k: v for k, v in _ignored.items() if k in _GA_KEYS})
         self._sampler_args = (grammar, constraints, start_symbol, options)

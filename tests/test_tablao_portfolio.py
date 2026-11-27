@@ -20,12 +20,15 @@ from fandango.evolution.algorithm.tablao.inference import (
     _repeated_shares,
     _unbounded,
     ending,
+    infer_partition,
     specialize,
 )
+from fandango.evolution.algorithm.tablao.producer import Producer
 from fandango.evolution.algorithm.tablao.reach import graph
 from fandango.evolution.algorithm.tablao.resolvers import local as _local
 from fandango.evolution.algorithm.tablao.resolvers.base import GenerationContext
 from fandango.evolution.algorithm.tablao.sampler import (
+    _FIRST_DRAWS,
     _FIRST_TRIES,
     _GRAFT_OUT_TRIES,
     _GRAFT_SECONDS,
@@ -832,3 +835,84 @@ def test_graph_says_what_each_symbol_derives():
     assert found.names(NonTerminal("<absent>")) == {"<absent>"}
     # <e> leads back to itself: an input can hold any number of it and of what it derives.
     assert names(_unbounded(grammar)) == {"<e>", "<op>", "<n>", "<digit>"}
+
+
+def test_inference_without_trials_draws_from_no_class(monkeypatch):
+    grammar, constraints, _ = _spec(PAIRS)
+    drawn, _report = infer_partition(grammar, constraints, local_search=True)
+    assert len(drawn) == 12 and all(c.proven for c in drawn)
+
+    def draw(self):
+        raise AssertionError("a trial draw")
+
+    monkeypatch.setattr(Producer, "produce_one", draw)
+    classes, report = infer_partition(grammar, constraints, local_search=True, trials=False)
+    # The same classes, none of them shown to have a member yet.
+    assert [c.label for c in classes] == [c.label for c in drawn]
+    assert not any(c.proven for c in classes)
+    assert report.trial_draws == 0 and report.unproven == [c.label for c in classes]
+
+
+def test_class_without_trials_is_proven_by_its_first_output():
+    random.seed(1)
+    grammar, constraints, hard = _spec(PAIRS)
+    sampler = PartitionSampler(grammar, constraints, use_trials=False)
+    assert all(c.unproven is not None for c in sampler._classes)
+    tree = sampler.step()
+    assert all(_meets(c, tree) for c in hard)
+    proven = [c for c in sampler._classes if c.unproven is None]
+    assert proven == [sampler._classes[sampler.last_class]]
+    for _ in range(11):
+        sampler.step()
+    assert all(c.unproven is None for c in sampler._classes)  # each class by its own output
+
+
+def test_first_tries_of_a_class_without_trials_are_as_short_as_a_trial():
+    random.seed(1)
+    grammar, constraints, _ = _spec(PAIRS)
+    sampler = PartitionSampler(grammar, constraints, use_trials=False)
+    class_ = sampler._classes[0]
+    produce = class_.producer.produce_one
+    drawn = []
+
+    def counted():
+        drawn.append(produce())
+        return drawn[-1]
+
+    class_.producer.produce_one = counted
+    # The first member drawn is the try's candidate.
+    tree, *_rest = sampler._best_candidate(class_)
+    assert len(drawn) == 1 and tree is drawn[0]
+    # A class whose draws all miss: a few draws, more at each try, then a step's own.
+    class_.member = lambda tree: False
+    for misses, few in enumerate(_FIRST_DRAWS):
+        del drawn[:]
+        class_.misses = misses
+        sampler._best_candidate(class_)
+        assert len(drawn) == few
+    del drawn[:]
+    class_.misses = len(_FIRST_DRAWS)
+    sampler._best_candidate(class_)
+    assert len(drawn) >= sampler._max_candidates
+    # With trials, a class they left unproven draws as a proven one from its first try.
+    trialled = PartitionSampler(grammar, constraints)
+    other = trialled._classes[0]
+    other.unproven, other.member = object(), lambda tree: False
+    produce_other = other.producer.produce_one
+    del drawn[:]
+    other.producer.produce_one = lambda: drawn.append(produce_other()) or drawn[-1]
+    trialled._best_candidate(other)
+    assert len(drawn) >= trialled._max_candidates
+
+
+def test_algorithm_asks_for_no_trials_beside_its_other_sources(monkeypatch):
+    grammar, constraints, _ = _spec(PAIRS)
+    monkeypatch.delenv("TABLAO_TRIALS", raising=False)
+    monkeypatch.delenv("TABLAO_ALONE", raising=False)
+    mixed = TablaoAlgorithm(grammar, constraints)
+    assert all(c.unproven is not None for c in mixed.sampler._classes)
+    alone = TablaoAlgorithm(grammar, constraints, tablao_options={"portfolio": False})
+    assert all(c.unproven is None for c in alone.sampler._classes)
+    monkeypatch.setenv("TABLAO_TRIALS", "1")
+    trialled = TablaoAlgorithm(grammar, constraints)
+    assert all(c.unproven is None for c in trialled.sampler._classes)
