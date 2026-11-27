@@ -23,11 +23,15 @@ covered and total:
 and three counts: `valid`, the outputs that meet every constraint; `outputs`, the distinct
 byte strings; `shapes`, the distinct derivations with their terminal values left out.
 
-Two measures go beyond the study's. `chains` are the chains of three nested nonterminals
+Three measures go beyond the study's. `chains` are the chains of three nested nonterminals
 (a rule used inside a rule used inside a rule) that the grammar allows and some output
 holds: where a part stands, not only that it occurs. `held` says how many of the options
 and iteration counts covered are held by 1, by 2 or 3, by 4 to 9, by 10 to 99 and by 100 or
-more outputs: what one output alone covers is tested once.
+more outputs: what one output alone covers is tested once. `values` is how varied the
+values of the outputs' parts are: for every reachable nonterminal that can take more than
+one value, the distinct values its occurrences take, up to `VALUES` (10) or as many as it
+can take where that is fewer (three for a choice of three literals); covered is the sum
+over the nonterminals, total what it would be if each took all it can, up to `VALUES`.
 
 The totals are those of the coverage study of base Fandango (363, 395, 254, 84, 224 and 64
 for PNG). An output does not record which option or how many iterations it took, so each
@@ -67,6 +71,8 @@ BITS = TreeValueType.TRAILING_BITS_ONLY
 # children whose derivation is kept for the next node with the same children.
 STEPS = 2_000_000
 KEPT = 64
+# The distinct values of a nonterminal that `values` counts at most.
+VALUES = 10
 
 
 class TooHard(Exception):
@@ -111,6 +117,92 @@ def _fits(node, leaf) -> bool:
         return False
 
 
+def _regex_size(terminal, cap: int) -> int:
+    """How many values a regular expression terminal takes, up to `cap`: the characters of a
+    lone character class (`[\\xd0-\\xd7]`, eight), `cap` for anything else."""
+    text = terminal.value().to_string()
+    if not re.fullmatch(r"\[(?:[^\]\\]|\\.)+\]", text):
+        return cap
+    pattern = _compile(text)
+    found = 0
+    for code in range(256):
+        # The pattern is text; a byte stands for the character of its code.
+        if pattern.fullmatch(chr(code)) is not None:
+            found += 1
+    return min(cap, found) if found else cap
+
+
+def _sizes(grammar, cap: int) -> dict[str, int]:
+    """For every nonterminal with a rule, how many values it takes, up to `cap`. A computed
+    value (a generator), a computed or unbounded repetition, and recursion take `cap`."""
+    rules = {symbol.name(): rule for symbol, rule in grammar.rules.items()}
+    computed = {symbol.name() for symbol in getattr(grammar, "generators", {})}
+    memo: dict[str, int] = {}
+
+    def node_size(node, stack) -> int:
+        if isinstance(node, NonTerminalNode):
+            return symbol_size(node.symbol.name(), stack)
+        if isinstance(node, CharSet):
+            return min(cap, max(1, len(node.chars)))
+        if isinstance(node, TerminalNode):
+            return _regex_size(node.symbol, cap) if node.symbol.is_regex else 1
+        if isinstance(node, Alternative):
+            return min(cap, sum(node_size(option, stack) for option in node.alternatives))
+        if isinstance(node, Repetition):
+            low, high = _bounds(node)
+            inner = node_size(node.node, stack)
+            if high == INF or node.bounds_constraint is not None:
+                return cap if inner > 1 or high == INF else cap
+            total = 0
+            for count in range(low, int(high) + 1):
+                total += inner ** count
+                if total >= cap:
+                    return cap
+            return max(1, total)
+        product = 1
+        for child in node.children():
+            product *= node_size(child, stack)
+            if product >= cap:
+                return cap
+        return product
+
+    def symbol_size(name, stack) -> int:
+        if name in memo:
+            return memo[name]
+        if name in computed or name not in rules:
+            return cap
+        if name in stack:
+            return cap
+        size = node_size(rules[name], stack | {name})
+        memo[name] = size
+        return size
+
+    return {name: symbol_size(name, frozenset()) for name in rules}
+
+
+def _value(node) -> bytes:
+    """The value of a tree node as a key: its leaves in order, bits as such."""
+    parts = []
+    pending = [node]
+    while pending:
+        current = pending.pop()
+        children = current.children
+        if not children:
+            value = current.symbol._value if not isinstance(current.symbol, NonTerminal) else None
+            if value is None:
+                continue
+            if value.is_type(BITS):
+                parts.append(b"\x00b" + str(int(value)).encode())
+            else:
+                try:
+                    parts.append(value.to_bytes())
+                except Exception:
+                    parts.append(repr(value).encode())
+            continue
+        pending.extend(reversed(children))
+    return hashlib.sha1(b"\x01".join(parts)).digest()
+
+
 class Targets:
     """What there is to cover in a grammar, and what a tree's nodes cover of it."""
 
@@ -128,6 +220,10 @@ class Targets:
         self.chains = {(first, second, third) for first in self.nonterminals
                        for second in below[first] if second in below
                        for third in below[second] if third in below}
+        # The values each reachable nonterminal can take, up to `VALUES`, where more than one.
+        sizes = _sizes(grammar, VALUES)
+        self.sizes = {name: sizes[name] for name in self.nonterminals
+                      if sizes.get(name, VALUES) > 1}
         # (node, option) and (node, iterations: 0, 1 or 2 for several), by a number per node.
         self.alternatives: set[tuple[int, int]] = set()
         self.repetitions: set[tuple[int, int]] = set()
@@ -360,6 +456,9 @@ def measure(spec, directory, stops):
         holders: collections.Counter = collections.Counter()
         outputs: set[bytes] = set()
         shapes: set[bytes] = set()
+        # The distinct values taken per nonterminal, until it has as many as `values` counts.
+        values: dict[str, set[bytes]] = {name: set() for name in targets.sizes}
+        open_values = set(values)
         samples = valid = 0
         # Without an AT of 0 the outputs after the last AT are not read.
         last = None if not stops or 0 in stops else max(stops)
@@ -394,6 +493,9 @@ def measure(spec, directory, stops):
                 "chains": (len(chains & targets.chains), len(targets.chains)),
                 "held": [sum(low <= number <= high for number in holders.values())
                          for low, high in ((1, 1), (2, 3), (4, 9), (10, 99), (100, samples))],
+                "values": (sum(min(len(values[name]), size)
+                               for name, size in targets.sizes.items()),
+                           sum(targets.sizes.values())),
                 "unmatched": targets.unmatched,
             }), flush=True)
 
@@ -417,6 +519,11 @@ def measure(spec, directory, stops):
                 name = node.symbol.name()
                 shape.update(f"({name}{len(node.children)}".encode())
                 nonterminals.add(name)
+                if name in open_values:
+                    taken_values = values[name]
+                    taken_values.add(_value(node))
+                    if len(taken_values) >= targets.sizes[name]:
+                        open_values.discard(name)
                 if grandparent:
                     chains.add((grandparent, parent, name))
                 for origin in node.origin_repetitions:

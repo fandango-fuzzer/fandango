@@ -22,7 +22,7 @@ outputs are deleted unless `--keep` is given. One JSON line per run and stop goe
                    awake; `slept` says how long it was not)
   rss_mb           the most memory the run held
   the measures of `cobertura.py`: nonterminals, alternatives, repetitions, constraints,
-  lines, branches (covered and total), valid, outputs and shapes (distinct)
+  lines, branches, chains, values (covered and total), valid, outputs and shapes (distinct)
 
 `table` prints, per specification, number asked for and stop, the median over the seeds of
 each measure for each tag, with the least and the most where they differ, and counts the
@@ -54,7 +54,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CAMPAIGN = os.path.join(os.path.dirname(ROOT), "campaign")
 HOME = os.path.join(CAMPAIGN, "marcador")
 MEASURES = ("nonterminals", "alternatives", "repetitions", "constraints", "lines", "branches",
-            "chains")
+            "chains", "values")
 COUNTS = ("shapes", "outputs")
 SPECS = ("icc", "jpg", "json", "ogg", "pcap", "php", "png", "woff2", "xml", "zlib")
 lock = threading.Lock()
