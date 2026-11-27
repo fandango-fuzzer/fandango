@@ -46,6 +46,7 @@ from fandango.evolution.algorithm.tablao.diversity import (
     value_profile,
 )
 from fandango.evolution.algorithm.tablao.goals import Goal, Goals, rule_nodes
+from fandango.evolution.algorithm.tablao.guide import Guide, guided
 from fandango.evolution.algorithm.tablao.inference import (
     base_turns,
     count_groups,
@@ -1065,6 +1066,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
         self._grow = options.pop("grow", not os.environ.get("TABLAO_NO_GROW"))
         # Reach unused grammar edges by grafting them into valid outputs (`_graft_outputs`).
         self._graft = options.pop("graft", not os.environ.get("TABLAO_NO_GRAFT"))
+        # Steer derivations to the options no output has taken (`guide.py`).
+        guide = options.pop("guide", not os.environ.get("TABLAO_NO_GUIDE"))
         if self._portfolio:
             # The other sources put out while the classes prove themselves, so inference
             # draws no trials (`PartitionSampler`'s `use_trials`).
@@ -1121,6 +1124,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
         # places (`_generated`).
         self._goals = Goals(grammar, start_symbol)
         self.surplus = 0
+        # Derivations take the options no output has taken yet (`guide.py`).
+        self._guide = Guide(self._goals, grammar) if self._portfolio and guide else None
         # The specification's helper code, and for the outputs checked in the present turn
         # the lines and branches of it that the check of each one ran (`speccode.py`).
         self._watch = SpecCode(grammar)
@@ -1256,7 +1261,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
         the check of each output runs are recorded (`speccode.py`): an output that runs one
         no output ran brings something new, as one that takes a new option does.
         """
-        with paced(), direct(), self._watch.watched():
+        with paced(), direct(), self._watch.watched(), guided(self._guide):
             yield from self._generated(max_generations)
 
     def _generated(self, max_generations):
@@ -1367,6 +1372,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
         gain = [0.0] * len(sources)
         seen = self._seen_edges = set()
         reached = self._reached = set()
+        if self._guide is not None:
+            self._guide.reset(reached)
         self._made_count = 0
         self._natural.clear()
         # Sources that have put out an output: a source's first one takes the longest.
@@ -1402,6 +1409,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
             yield None
             ticked = time.monotonic() - handed
             self._code_of.clear()
+            if self._guide is not None:
+                self._guide.turn()
             # A source that ends takes its seconds out of `spent`: the run's do not go back.
             self._ran = max(self._ran, sum(spent))
             # What a source finds is an option or an iteration count no output had taken
@@ -1528,11 +1537,14 @@ class TablaoAlgorithm(GeneticAlgorithm):
             if _TRACE:
                 import sys
                 print(f"tablao-portfolio yields={self.yields} spent={[round(t) for t in spent]}"
-                      f" gain={gain} complete={complete} rejected={self.rejected} restarts={self.genetic_restarts} errors={self.genetic_errors} held={self.held} grafts={self.grafts} beats={self.beats} pool={len(self._pool)} aims={self.aims} links={self.links} thickened={self.thickened} thin={len(self._keepers)} chains_left={len(self._chains_left)}/{self._chain_count} reached={len(self._reached)}/{len(self._goals.all)} kinds={kinds} barren={[round(b) for b in barren]} mb={_footprint_mb()} grown={len(self._sampler._grown)}", file=sys.stderr)
+                      f" gain={gain} complete={complete} rejected={self.rejected} restarts={self.genetic_restarts} errors={self.genetic_errors} held={self.held} grafts={self.grafts} beats={self.beats} pool={len(self._pool)} aims={self.aims} links={self.links} thickened={self.thickened} thin={len(self._keepers)} chains_left={len(self._chains_left)}/{self._chain_count} reached={len(self._reached)}/{len(self._goals.all)} steered={(self._guide.steered, self._guide.led) if self._guide else None} kinds={kinds} barren={[round(b) for b in barren]} mb={_footprint_mb()} grown={len(self._sampler._grown)}", file=sys.stderr)
             # Directed growth: every `_GROW_EVERY` seconds, classes aimed at unused edges.
             if self._grow and time.monotonic() >= next_growth:
                 growing = time.monotonic()
-                self._sampler.grow_toward(seen)
+                # The classes it adds are judged by what the grammar derives by itself.
+                with (self._guide.paused() if self._guide is not None
+                      else contextlib.nullcontext()):
+                    self._sampler.grow_toward(seen)
                 # Building classes is the sampler's work: it counts toward its share.
                 spent[0] += time.monotonic() - growing
                 recent_spent[0] += time.monotonic() - growing

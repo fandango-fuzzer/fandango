@@ -69,12 +69,15 @@ class Goals:
                 pending.extend(below[name])
         self.all: set[Goal] = set()
         self._node: dict[tuple[str, int], Node] = {}
+        # The number of nodes of each rule, by which a copy of the rule is known (`guide.py`).
+        self.sizes: dict[str, int] = {}
         # The rules that hold an alternative or a repetition, each as a shape of its own
         # with the terminals it names. Tablao swaps nodes of the grammar for nodes that
         # draw their counts first (`repetition.py`); a shape stays as the rule was read.
         self._busy: dict[str, tuple[_Shape, list[Node]]] = {}
         for name in sorted(reachable):
             nodes = rule_nodes(rules[name])
+            self.sizes[name] = len(nodes)
             places: dict[int, int] = {}
             for place, node in enumerate(nodes):
                 if isinstance(node, (Alternative, Repetition)):
@@ -122,6 +125,10 @@ class Goals:
         if not isinstance(symbol, NonTerminal) or symbol.name() not in self._busy:
             return _NONE
         return self._taken(symbol.name(), node.children)
+
+    def node(self, name: str, place: int) -> Node | None:
+        """The alternative or repetition at `place` of the rule `name`, if there is one."""
+        return self._node.get((name, place))
 
     def describe(self, goal: Goal) -> str:
         """A goal in words: `<rule>: (<a> | <b>) option <b>`, `<rule>: <c>* several`."""
