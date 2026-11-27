@@ -38,6 +38,11 @@ class Graph:
         # `inference._occurrences`).
         self.unbounded: frozenset[NonTerminal] | None = None
         self.occurrences: dict[NonTerminal, dict[NonTerminal, float]] = {}
+        # The most and the least each symbol occurs in a derivation of a start symbol
+        # (`inference._most`, `fold._min_occurrences`): inference and folding ask for them
+        # for one grammar many times over (1.6 of the 7 seconds of PHP's inference).
+        self.most: dict[NonTerminal, dict[NonTerminal, float]] = {}
+        self.least: dict[NonTerminal, dict[NonTerminal, float]] = {}
 
     def _components(self) -> dict[NonTerminal, frozenset[NonTerminal]]:
         """For every symbol, itself and all it derives. The symbols of one strongly

@@ -99,7 +99,11 @@ def _fixed_node(grammar: Grammar, node: Node, fixed: set[NonTerminal]) -> bool:
 def _min_occurrences(grammar: Grammar, start: NonTerminal) -> dict[NonTerminal, float]:
     """Lower bound on how often each nonterminal occurs in one derivation of `start`."""
     from fandango.evolution.algorithm.tablao.inference import _generator_sources
+    from fandango.evolution.algorithm.tablao.reach import graph
 
+    kept = graph(grammar).least
+    if start in kept:
+        return dict(kept[start])
     memo: dict[NonTerminal, dict[NonTerminal, float]] = {}
 
     def node_profile(node: Node, stack: frozenset) -> dict[NonTerminal, float]:
@@ -140,7 +144,8 @@ def _min_occurrences(grammar: Grammar, start: NonTerminal) -> dict[NonTerminal, 
             memo[symbol] = profile
         return memo[symbol]
 
-    return {start: 1.0, **symbol_profile(start, frozenset())}
+    kept[start] = {start: 1.0, **symbol_profile(start, frozenset())}
+    return dict(kept[start])
 
 
 def _node_byte_length(grammar: Grammar, node: Node, memo: dict, stack: frozenset) -> int | None:
@@ -268,9 +273,9 @@ def literal_values(
 
 def _singletons(grammar: Grammar, start: NonTerminal) -> set[NonTerminal]:
     """Nonterminals occurring exactly once in every derivation of `start`."""
-    from fandango.evolution.algorithm.tablao.inference import _symbol_profile
+    from fandango.evolution.algorithm.tablao.inference import _most
 
-    most = {start: 1.0, **_symbol_profile(grammar, start, {}, frozenset())}
+    most = {start: 1.0, **_most(grammar, start)}
     least = _min_occurrences(grammar, start)
     return {s for s, count in most.items() if count == 1.0 and least.get(s, 0.0) == 1.0}
 

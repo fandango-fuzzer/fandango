@@ -15,8 +15,12 @@ from fandango.evolution.algorithm.tablao.caches import (
     shrink_caches,
 )
 from fandango.evolution.algorithm.tablao.collector import YOUNG, paced
+from fandango.evolution.algorithm.tablao.fold import _min_occurrences, _singletons
 from fandango.evolution.algorithm.tablao.inference import (
     _SHARE_SAMPLES,
+    _ambiguous,
+    _below,
+    _most,
     _repeated_shares,
     _unbounded,
     ending,
@@ -966,3 +970,37 @@ def test_sampler_step_gets_a_share_of_the_seconds_run():
     next(alone._partition_outputs())
     assert given[-1] is None
 
+
+def test_ambiguity_is_parsed_with_the_rules_below_the_symbol():
+    grammar, _, _ = _spec(NESTED)
+    n = NonTerminal("<n>")
+    part = _below(grammar, n)
+    assert {s.name() for s in part.rules} == {"<n>", "<digit>"}
+    assert part.rules[n] is grammar.rules[n]  # the grammar's own rules, not copies
+    assert str(part.parse("42", start=n)) == "42" and part.parse("4+2", start=n) is None
+    # Two alternatives that derive the same values are told as before, and two that do not.
+    same, _, _ = _spec("<start> ::= <v>\n<v> ::= <a> | <b>\n<a> ::= 'x' | 'y'\n<b> ::= 'y' | 'x'")
+    apart, _, _ = _spec("<start> ::= <v>\n<v> ::= <a> | <b>\n<a> ::= 'x'\n<b> ::= 'y'")
+    v = NonTerminal("<v>")
+    random.seed(1)
+    assert _ambiguous([specialize(same, v, 0), specialize(same, v, 1)], v)
+    assert not _ambiguous([specialize(apart, v, 0), specialize(apart, v, 1)], v)
+
+
+def test_occurrences_are_worked_out_once_per_grammar():
+    grammar, _, _ = _spec(SEGMENTS)
+    start = NonTerminal("<start>")
+    least = _min_occurrences(grammar, start)
+    assert least[NonTerminal("<seg>")] == 2.0 and least[start] == 1.0
+    assert NonTerminal("<rich>") not in least  # a segment need not be rich
+    most = _most(grammar, start)
+    assert most[NonTerminal("<seg>")] == 4.0 and most[NonTerminal("<rich>")] == 4.0
+    assert _most(grammar, start) is most
+    # What a caller does to its answer is not kept.
+    least.clear()
+    assert _min_occurrences(grammar, start)[NonTerminal("<seg>")] == 2.0
+    assert _singletons(grammar, start) == {start}
+    # Another grammar has its own.
+    other = specialize(grammar, NonTerminal("<body>"), 0)
+    assert NonTerminal("<rich>") not in _most(other, start)
+    assert _most(grammar, start)[NonTerminal("<rich>")] == 4.0

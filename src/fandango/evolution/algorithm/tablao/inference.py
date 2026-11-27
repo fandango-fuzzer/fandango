@@ -355,6 +355,14 @@ def _symbol_profile(
     return memo[symbol]
 
 
+def _most(grammar: Grammar, start: NonTerminal) -> dict[NonTerminal, float]:
+    """`_symbol_profile` of `start`, worked out once per grammar. Not to be changed."""
+    kept = _graph(grammar).most
+    if start not in kept:
+        kept[start] = _symbol_profile(grammar, start, {}, frozenset())
+    return kept[start]
+
+
 def _depths(grammar: Grammar, start: NonTerminal) -> dict[NonTerminal, int]:
     """Breadth-first nonterminal depth from the start symbol (reachable symbols only)."""
     depth = {start: 0}
@@ -428,7 +436,7 @@ def _occurrences(grammar: Grammar, start: NonTerminal) -> dict[NonTerminal, floa
     graph = _graph(grammar)
     occurrences = graph.occurrences.get(start)
     if occurrences is None:
-        occurrences = {start: 1.0, **_symbol_profile(grammar, start, {}, frozenset())}
+        occurrences = {start: 1.0, **_most(grammar, start)}
         for symbol in _unbounded(grammar):
             occurrences[symbol] = math.inf
         graph.occurrences[start] = occurrences
@@ -704,7 +712,7 @@ def _site(grammar: Grammar, start: NonTerminal, symbol: NonTerminal,
     def once(element: NonTerminal) -> bool:
         if element == symbol:
             return True
-        most = _symbol_profile(grammar, element, {}, frozenset()).get(symbol, 0.0)
+        most = _most(grammar, element).get(symbol, 0.0)
         return most == 1.0 and _min_occurrences(grammar, element).get(symbol, 0.0) >= 1.0
 
     return next((s for s in repetitions if isinstance(grammar.rules[s].node, NonTerminalNode)
@@ -2060,6 +2068,22 @@ def _reaches_computed_count(grammar: Grammar, symbol: NonTerminal) -> bool:
     return False
 
 
+def _below(grammar: Grammar, symbol: NonTerminal) -> Grammar:
+    """The rules of `grammar` that `symbol` derives, as a grammar to parse values of
+    `symbol` with: its parser is compiled from those rules alone."""
+    derived = _graph(grammar).reach(symbol) | {symbol}
+    part = Grammar(
+        grammar.grammar_settings,
+        {name: rule for name, rule in grammar.rules.items() if name in derived},
+        fuzzing_mode=grammar.fuzzing_mode,
+        local_variables=dict(grammar._local_variables),
+        global_variables=dict(grammar._global_variables),
+    )
+    part.generators = {name: generator for name, generator in grammar.generators.items()
+                       if name in derived}
+    return part
+
+
 def _ambiguous(grammars: list[Grammar], symbol: NonTerminal) -> bool:
     """Whether a value `symbol` derives under one alternative also derives under another.
 
@@ -2089,8 +2113,11 @@ def _ambiguous(grammars: list[Grammar], symbol: NonTerminal) -> bool:
     # One grammar after the other: a grammar's first parse compiles its parser, and only the
     # parsers of the grammars used last are kept (`Grammar._parser`). Taking the grammars
     # in turn for each value compiled a parser for nearly every parse where a symbol has
-    # more alternatives than parsers are kept.
-    for other, other_grammar in enumerate(grammars):
+    # more alternatives than parsers are kept. A parser is compiled from the rules the
+    # symbol derives only (`_below`): one of the whole grammar for each alternative took
+    # 1.8 of the 7 seconds of PHP's inference.
+    for other, whole in enumerate(grammars):
+        other_grammar = _below(whole, symbol)
         for position, values in enumerate(samples):
             if other == position:
                 continue
