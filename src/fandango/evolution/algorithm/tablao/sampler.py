@@ -71,6 +71,7 @@ from fandango.evolution.algorithm.tablao.repetition import (
 )
 from fandango.evolution.algorithm.tablao.resolvers import local as _local
 from fandango.evolution.algorithm.tablao.resolvers.local import SearchMode
+from fandango.evolution.algorithm.tablao.speccode import SpecCode
 from fandango.language.grammar import nodes, regex_sampler
 from fandango.language.grammar.grammar import Grammar
 from fandango.language.symbols.non_terminal import NonTerminal
@@ -1084,6 +1085,10 @@ class TablaoAlgorithm(GeneticAlgorithm):
         # places (`_generated`).
         self._goals = Goals(grammar, start_symbol)
         self.surplus = 0
+        # The specification's helper code, and for the outputs checked in the present turn
+        # the lines and branches of it that the check of each one ran (`speccode.py`).
+        self._watch = SpecCode(grammar)
+        self._code_of: dict[int, tuple[DerivationTree, frozenset[Goal]]] = {}
         # Aims: the options and iteration counts the outputs made have taken, per goal
         # not taken its failed tries and the number of outputs from which it is tried
         # again, and the tries made and put out.
@@ -1204,10 +1209,12 @@ class TablaoAlgorithm(GeneticAlgorithm):
         is worth its time and takes no place a new shape could have (`_repeats_welcome`).
 
         Python's cyclic collector keeps a slower pace until the generator ends or is closed
-        (`collector.py`), and the values whose rule needs no parser get their trees without
-        it (`ladder.py`).
+        (`collector.py`), the values whose rule needs no parser get their trees without
+        it (`ladder.py`), and the lines and branches of the specification's own code that
+        the check of each output runs are recorded (`speccode.py`): an output that runs one
+        no output ran brings something new, as one that takes a new option does.
         """
-        with paced(), direct():
+        with paced(), direct(), self._watch.watched():
             yield from self._generated(max_generations)
 
     def _generated(self, max_generations):
@@ -1245,7 +1252,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
         """
         began = clock()
         known: set[Goal] = set()
-        everything = len(self._goals.all)
+        # Options and iteration counts taken so far, of those the grammar has. Whether
+        # every line of the specification's code has run is not known.
+        everything, taken = len(self._goals.all), 0
         waiting: collections.deque[tuple[float, DerivationTree]] = collections.deque()
         # Outputs put out and made, and the count of those made at each of the latest
         # outputs that brought something new.
@@ -1260,8 +1269,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
             now = clock()
             if tree is not None:
                 count += 1
-                goals = self._goals.of(tree)
+                goals = self._taken_by(tree)
                 if not goals <= known:
+                    taken += sum(goal[0] in "ar" for goal in goals - known)
                     known |= goals
                     gains.append(count)
                     given += 1
@@ -1277,7 +1287,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
             # nonterminals where the others had 155.
             coming = self._warming or (
                 len(gains) == _GAIN_NEED and count - gains[0] < _GAIN_WINDOW)
-            if (len(known) >= everything or given >= wanted
+            if (taken >= everything and not self._watch.active or given >= wanted
                     or given + len(waiting) >= wanted and not coming):
                 # Nothing new can come, or nothing is coming: no more waiting.
                 ordering = False
@@ -1340,6 +1350,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
             handed = time.monotonic()
             yield None
             ticked = time.monotonic() - handed
+            self._code_of.clear()
             # A source that ends takes its seconds out of `spent`: the run's do not go back.
             self._ran = max(self._ran, sum(spent))
             # What a source finds is an option or an iteration count no output had taken
@@ -1424,7 +1435,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
             # copies with new shapes go out.
             stands = directed[pick] and (kinds[pick] != "partition" or self._stands)
             if fresh or stands or self._repeats_welcome(made=True):
-                outputs = [(edges, fresh, "output", self._goals.of(tree), tree)]
+                outputs = [(edges, fresh, "output", self._taken_by(tree), tree)]
                 self.made_by = f"source {pick}"
                 self._keep_seed(tree, edges)
                 handed = time.monotonic()
@@ -1450,7 +1461,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
                     if draws <= 0:
                         return
                     draws -= 1
-                outputs.append((edges, fresh, "copy", self._goals.of(variant), variant))
+                outputs.append((edges, fresh, "copy", self._taken_by(variant), variant))
                 handed = time.monotonic()
                 self._put += 1
                 if fresh:
@@ -1566,7 +1577,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 continue
             finally:
                 local.DEADLINE[0] = None
-            if not all(_meets(c, tree) for c in self._hard) or not self._leaves_match(tree):
+            if not self._checked(tree, lambda tree=tree: all(
+                    _meets(c, tree) for c in self._hard) and self._leaves_match(tree)):
                 self.rejected += 1
                 yield None
                 continue
@@ -1617,7 +1629,11 @@ class TablaoAlgorithm(GeneticAlgorithm):
                             yield None
                             continue
                         emitted.add(key)
-                        yield _unlocked(tree, grammar)
+                        unlocked = _unlocked(tree, grammar)
+                        ran = self._code_of.pop(id(tree), None)
+                        if ran is not None and unlocked is not tree:
+                            self._code_of[id(unlocked)] = (unlocked, ran[1])
+                        yield unlocked
                     return
                 except Exception as error:
                     # A generator's output that its own rule does not parse (WOFF2's brotli
@@ -1653,6 +1669,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
         that check walks the whole tree to find none: such counts are passed over, after
         one walk for all of them.
         """
+        return self._checked(tree, lambda: self._gate_holds(tree))
+
+    def _gate_holds(self, tree: DerivationTree) -> bool:
         present = repetitions_present(tree)
         for constraint in self._gate:
             counted = self._counted.get(id(constraint))
@@ -1661,6 +1680,26 @@ class TablaoAlgorithm(GeneticAlgorithm):
             if not _meets(constraint, tree):
                 return False
         return self._leaves_match(tree)
+
+    def _checked(self, tree: DerivationTree, check) -> bool:
+        """Whether `check()` holds for `tree`. The lines and branches of the
+        specification's code that the check ran are kept for the turn, if it holds."""
+        self._watch.begin()
+        try:
+            met = bool(check())
+        finally:
+            ran = self._watch.end()
+        if met and ran:
+            self._code_of[id(tree)] = (tree, ran)
+        return met
+
+    def _taken_by(self, tree: DerivationTree) -> set[Goal]:
+        """What an output brings: the options and iteration counts it takes (`goals.py`)
+        and the lines and branches of the specification's code that its check ran
+        (`speccode.py`)."""
+        goals = self._goals.of(tree)
+        ran = self._code_of.get(id(tree))
+        return goals | ran[1] if ran is not None and ran[0] is tree else goals
 
     def _leaves_match(self, tree: DerivationTree) -> bool:
         """Whether every leaf drawn from a regular expression with a lookaround matches it.
@@ -2058,7 +2097,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
             for variant, _edges, shape, fresh in self._variants(tree, deadline):
                 if not fresh:
                     break
-                if goal in self._goals.of(variant):
+                if goal in self._taken_by(variant):
                     # It goes out as an output of its own: its shape is new then.
                     self._shapes.discard(shape)
                     self.thickened[1] += 1
