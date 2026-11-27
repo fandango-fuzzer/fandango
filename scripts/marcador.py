@@ -2,7 +2,7 @@
 
     python scripts/marcador.py run NAME --tags base=7026b712:simple old=7026b712 new=WORK
         [--specs php png ...] [--asked 200 1000] [--seeds 1 2 3] [--groups 2] [--side 3]
-        [--minutes 30] [--keep]
+        [--minutes 30] [--env TABLAO_MEMORY_MB=1800] [--keep]
     python scripts/marcador.py table NAME [--stop 200]
 
 `run` asks each version (a tag and where its sources are: a commit, WORK for the working
@@ -10,7 +10,7 @@ tree as it is now, or the path of a `src` directory; `:simple` after it for Fand
 algorithm instead of Tablao) for `--asked` outputs of each specification with each seed. The versions of one specification, number and seed run at the
 same time, so that they share the load of the machine (`--side` of them at a time, in the
 order of the tags, where all at once would hold too much memory); `--groups` such sets run
-at once.
+at once. `--env` sets environment variables for every run (the same for all versions).
 Each run is measured with `cobertura.py` after 200 and 1,000 outputs and at its end, and its
 outputs are deleted unless `--keep` is given. One JSON line per run and stop goes to
 `../campaign/marcador/NAME/results.jsonl`:
@@ -99,7 +99,8 @@ def one(args, name: str, tag: str, src: str, arm: str, spec: str, asked: int,
     began, wall = time.monotonic(), time.time()
     with open(out + ".log", "w") as log:
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT,
-                                   env={**os.environ, "PYTHONHASHSEED": "1"})
+                                   env={**os.environ, "PYTHONHASHSEED": "1",
+                                        **dict(item.split("=", 1) for item in args.env)})
         timer = threading.Timer(args.minutes * 60, process.terminate)
         timer.start()
         _pid, status, usage = os.wait4(process.pid, 0)
@@ -109,6 +110,7 @@ def one(args, name: str, tag: str, src: str, arm: str, spec: str, asked: int,
     slept = (time.time() - wall) - seconds
     made = sorted(os.path.getmtime(path) for path in glob.glob(os.path.join(out, "*.pickle")))
     row = {"name": name, "tag": tag, "arm": arm, "spec": spec, "asked": asked,
+           "env": " ".join(args.env),
            "seed": seed, "exit": process.returncode, "seconds": round(seconds, 1),
            "first": round(made[0] - wall, 1) if made else None,
            "slept": round(slept) if slept > 5 else 0,
@@ -246,6 +248,7 @@ if __name__ == "__main__":
     running.add_argument("--seeds", nargs="+", type=int, default=[1, 2, 3])
     running.add_argument("--groups", type=int, default=2)
     running.add_argument("--side", type=int, default=0)
+    running.add_argument("--env", nargs="*", default=[])
     running.add_argument("--minutes", type=float, default=30)
     running.add_argument("--spec-dir", default=os.path.join(CAMPAIGN, "specs_nopdf"))
     running.add_argument("--keep", action="store_true")
