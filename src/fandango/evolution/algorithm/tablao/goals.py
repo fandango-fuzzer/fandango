@@ -42,7 +42,7 @@ _STEPS = 20_000
 # The longest list of children whose derivation is kept for the next node like it, and the
 # number of derivations kept.
 _KEPT_CHILDREN = 64
-_KEPT = 200_000
+_KEPT = 50_000
 
 _NONE: frozenset[Goal] = frozenset()
 _Shape = tuple[Any, ...]
@@ -134,36 +134,47 @@ class Goals:
 
     def _taken(self, name: str, children: list[DerivationTree]) -> frozenset[Goal]:
         shape, terminals = self._busy[name]
-        kinds: list[Any] = []
+        # Per child its nonterminal's name, or None and its terminal: a terminal of the
+        # rule is compared with a child only where a derivation puts it.
+        names: list[str | None] = []
+        leaves: list[Any] = []
+        key: list[Any] = [name]
         for child in children:
             symbol = child.symbol
             if isinstance(symbol, NonTerminal):
-                kinds.append(symbol.name())
-            elif isinstance(symbol, Terminal):
-                kinds.append(frozenset(number for number, node in enumerate(terminals)
-                                       if _fits(node, symbol)))
+                names.append(symbol.name())
+                leaves.append(None)
+                key.append(names[-1])
             else:
-                kinds.append(_NONE)  # a slice: no terminal of the rule
-        key = (name, tuple(kinds))
-        keep = len(kinds) <= _KEPT_CHILDREN
+                names.append(None)
+                leaves.append(symbol if isinstance(symbol, Terminal) else None)
+                # The value with its bits: a terminal of single bits has no bytes.
+                key.append((0, getattr(symbol, "_value", None)))
+        keep = len(names) <= _KEPT_CHILDREN
         if keep:
-            kept = self._kept.get(key)
+            try:
+                kept = self._kept.get(tuple(key))
+            except TypeError:
+                keep, kept = False, None  # a value that cannot be a key
             if kept is not None:
                 return kept
         self._steps = 0
         found = _NONE
         try:
-            for end, events in self._derive(shape, name, kinds, 0):
-                if end == len(kinds):
-                    found = events
+            for end, events in self._derive(shape, name, terminals, names, leaves, 0):
+                if end == len(names):
+                    # A repetition of three at least has no count among none, one and
+                    # several that its bounds allow: what it takes is no goal.
+                    found = events if events <= self.all else events & self.all
                     break
         except _TooHard:
             pass
         if keep and len(self._kept) < _KEPT:
-            self._kept[key] = found
+            self._kept[tuple(key)] = found
         return found
 
-    def _derive(self, shape: _Shape, name: str, kinds: list[Any],
+    def _derive(self, shape: _Shape, name: str, terminals: list[Node],
+                names: list[str | None], leaves: list[Any],
                 at: int) -> Iterator[tuple[int, frozenset[Goal]]]:
         """Each way `shape` derives the children from `at` on: where it ends, and the
         options and iteration counts it takes."""
@@ -171,31 +182,54 @@ class Goals:
         if self._steps > _STEPS:
             raise _TooHard
         kind = shape[0]
-        if kind == "n" or kind == "t":
-            if at < len(kinds) and (kinds[at] == shape[1] if kind == "n" else (
-                    isinstance(kinds[at], frozenset) and shape[1] in kinds[at])):
+        if kind == "n":
+            if at < len(names) and names[at] == shape[1]:
+                yield at + 1, _NONE
+        elif kind == "t":
+            if at < len(names) and leaves[at] is not None and _fits(
+                    terminals[shape[1]], leaves[at]):
                 yield at + 1, _NONE
         elif kind == "a":
             for option, inner in enumerate(shape[2]):
-                for end, events in self._derive(inner, name, kinds, at):
+                for end, events in self._derive(inner, name, terminals, names, leaves, at):
                     yield end, events | {("a", name, shape[1], option)}
         elif kind == "c":
-            yield from self._sequence(shape[1], 0, name, kinds, at)
+            yield from self._sequence(shape[1], 0, name, terminals, names, leaves, at)
         else:
-            yield from self._repeated(shape, name, kinds, at)
+            yield from self._repeated(shape, name, terminals, names, leaves, at)
 
-    def _sequence(self, shapes: tuple, index: int, name: str, kinds: list[Any],
+    def _sequence(self, shapes: tuple, index: int, name: str, terminals: list[Node],
+                  names: list[str | None], leaves: list[Any],
                   at: int) -> Iterator[tuple[int, frozenset[Goal]]]:
         if index == len(shapes):
             yield at, _NONE
             return
-        for middle, first in self._derive(shapes[index], name, kinds, at):
-            for end, rest in self._sequence(shapes, index + 1, name, kinds, middle):
+        for middle, first in self._derive(shapes[index], name, terminals, names, leaves, at):
+            for end, rest in self._sequence(shapes, index + 1, name, terminals, names,
+                                            leaves, middle):
                 yield end, first | rest
 
-    def _repeated(self, shape: _Shape, name: str, kinds: list[Any],
+    def _repeated(self, shape: _Shape, name: str, terminals: list[Node],
+                  names: list[str | None], leaves: list[Any],
                   at: int) -> Iterator[tuple[int, frozenset[Goal]]]:
         _kind, place, low, high, inner = shape
+        if inner[0] in "nt":
+            # A run of one symbol is counted, not derived element by element: the payload
+            # of a packet is a thousand bytes under one repetition.
+            most = len(names) if high == float("inf") else min(len(names), at + high)
+            end = at
+            if inner[0] == "n":
+                wanted = inner[1]
+                while end < most and names[end] == wanted:
+                    end += 1
+            else:
+                terminal = terminals[inner[1]]
+                while end < most and leaves[end] is not None and _fits(terminal, leaves[end]):
+                    end += 1
+            self._steps += end - at
+            for stop in range(end, at + low - 1, -1):
+                yield stop, frozenset({("r", name, place, min(stop - at, 2))})
+            return
         # The derivations still to try of each iteration taken, where each one ends, and
         # what each one takes.
         ways: list[Iterator[tuple[int, frozenset[Goal]]]] = []
@@ -203,7 +237,7 @@ class Goals:
         events: list[frozenset[Goal]] = []
         while True:
             while len(ways) < high:
-                way = self._derive(inner, name, kinds, ends[-1])
+                way = self._derive(inner, name, terminals, names, leaves, ends[-1])
                 step = _forward(way, ends[-1])
                 if step is None:
                     break

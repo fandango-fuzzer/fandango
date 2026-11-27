@@ -456,3 +456,25 @@ def test_schedule_puts_out_a_variant_of_an_output_kept():
         assert str(variant) != str(tree)
         # Its shape counts as new when it goes out.
         assert _profile(variant)[1] not in algorithm._shapes
+
+
+# Terminals of single bits: they have no bytes, and are told apart by their bits alone.
+BITS = r"""
+<start> ::= <bit>{8}
+<bit> ::= 0 | 1
+"""
+
+
+def test_options_that_are_single_bits_are_told_apart():
+    grammar, _constraints = parse(BITS, use_cache=False, use_stdlib=False)
+    goals = Goals(grammar)
+    zeros, ones = grammar.parse(b"\x00"), grammar.parse(b"\xff")
+    assert zeros is not None and ones is not None
+    taken = [{goals.describe(goal) for goal in goals.of(tree) if goal[0] == "a"}
+             for tree in (zeros, ones)]
+    # Read one after the other, as in a run: what the first took is kept for the next
+    # node with the same children, and a bit that is 1 is no child like a bit that is 0.
+    assert len(taken[0]) == 1 and len(taken[1]) == 1 and taken[0] != taken[1]
+    mixed = grammar.parse(b"\x0f")
+    assert {goals.describe(goal) for goal in goals.of(mixed) if goal[0] == "a"} == (
+        taken[0] | taken[1])
