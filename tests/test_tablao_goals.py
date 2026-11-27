@@ -175,7 +175,7 @@ def test_aim_takes_an_option_or_a_count_no_output_took():
     algorithm._reached |= goals.of(seed)
     # Aims wait while the other sources still find something new by themselves.
     assert algorithm._aim_target() is None
-    algorithm._stall = True
+    algorithm._made_count = 1000
     assert algorithm._aim_target() is not None
     for _ in range(300):
         algorithm._aim_due.clear()  # no waiting between the tries of this test
@@ -219,7 +219,7 @@ def test_aim_that_fails_waits_longer_each_time_and_is_given_up():
                 if goals.describe(goal) == "<body>: (<plain> | <rich>) option <rich>")
     # Every other goal counts as taken: the aim has this one left.
     algorithm._reached |= goals.all - {goal}
-    algorithm._stall = True
+    algorithm._made_count = 1000
     fails = 0
     while True:
         algorithm._aim_key = None
@@ -272,7 +272,7 @@ def test_link_puts_a_part_where_no_output_has_it():
     algorithm._note_nesting(seed)
     assert ("<left>", "<pair>", "<x>") not in algorithm._chains_left
     assert algorithm._chain_target() is None  # the other sources may still find it
-    algorithm._stall = True
+    algorithm._made_count = 1000
     wanted = {("<left>", "<pair>", "<y>"), ("<right>", "<pair>", "<x>")}
     assert wanted <= algorithm._chains_left
     found = set()
@@ -320,7 +320,7 @@ def test_what_few_outputs_hold_gets_further_variants():
         algorithm._shapes.add(_profile(tree)[1])
         algorithm.sampler._emitted.add(str(tree))
     assert algorithm._thin_target() is None  # the other sources may still find more
-    algorithm._stall = True
+    algorithm._made_count = 1000
     goal, tree = algorithm._thin_target()
     assert tree is rare and algorithm._holders[goal] == 1 <= _THIN
     made = []
@@ -370,7 +370,7 @@ def test_aim_at_a_computed_count_sets_the_field_it_is_read_from():
     # Every other goal counts as taken: the aims have none and one item left.
     wanted = {goal for name, goal in counts.items() if not name.endswith("several")}
     algorithm._reached |= goals.all - wanted
-    algorithm._stall = True
+    algorithm._made_count = 1000
     texts = set()
     for _ in range(40):
         algorithm._aim_due.clear()

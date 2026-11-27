@@ -1127,10 +1127,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
         # latest finds of the partition sampler and of Fandango's algorithm.
         self._aim_miss = ""
         self._made_count = 0
-        # Whether the partition sampler and Fandango's algorithm have stopped finding
-        # anything new (`_made` says so each turn), and whether one of them has not put
-        # out anything yet.
-        self._stall = False
+        self._natural: collections.deque[int] = collections.deque(maxlen=_GAIN_NEED)
+        # Whether the partition sampler or Fandango's algorithm has not put out anything
+        # yet (`_made` says so each turn).
         self._warming = False
         # Grafting: the latest outputs and the latest that brought a new grammar edge, for
         # each nonterminal with an unused edge below it the latest output that holds it, the
@@ -1309,7 +1308,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
         seen = self._seen_edges = set()
         reached = self._reached = set()
         self._made_count = 0
-        self._stall = False
+        self._natural.clear()
         # Sources that have put out an output: a source's first one takes the longest.
         begun = [False] * len(sources)
         self._warming = True
@@ -1366,15 +1365,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
             # (with the best rate, from its last finds) would leave each of the others the
             # least share, the slow one as much as the fast one.
             # Nor does the sampler while every one of its classes has retired.
-            # The partition sampler and Fandango's algorithm have stalled when each has run
-            # `_STALL_SECONDS` of its own, and `_STALL_SHARE` of all its time, since its
-            # last find (a sampler whose classes have all retired has nothing to find).
-            natural = [i for i in range(len(sources)) if kinds[i] != "graft"]
-            self._stall = all(
-                kinds[i] == "partition" and self._sampler.spent
-                or barren[i] >= max(_STALL_SECONDS, _STALL_SHARE * spent[i])
-                for i in natural)
-            self._warming = any(not begun[i] and spent[i] < _WARM_SECONDS for i in natural)
+            self._warming = any(not begun[i] and spent[i] < _WARM_SECONDS
+                                for i in range(len(sources)) if kinds[i] != "graft")
             ready = [i for i in range(len(sources)) if (
                 kinds[i] == "genetic"
                 or kinds[i] == "graft" and (
@@ -1498,8 +1490,11 @@ class TablaoAlgorithm(GeneticAlgorithm):
                         keepers[goal] = made
                     elif number == _THIN + 1:
                         keepers.pop(goal, None)
-                found += len(goals - reached)
-                reached |= goals
+                if not goals <= reached:
+                    found += len(goals - reached)
+                    reached |= goals
+                    if kinds[pick] != "graft":
+                        self._natural.append(self._made_count)
                 seen |= edges
                 tally = self.shape_tally.setdefault((pick, kind), [0, 0])
                 tally[0] += 1
@@ -2026,12 +2021,11 @@ class TablaoAlgorithm(GeneticAlgorithm):
 
     def _stalled(self) -> bool:
         """Whether the partition sampler and Fandango's algorithm have stopped finding new
-        options and iteration counts by themselves: each has run a while without one
-        (`_made` says so each turn). The outputs made between two finds say little about
-        that: where an output takes a quarter of a second (ICC), the copies of each one
-        fill a hundred outputs while its source still finds something every few seconds,
-        and aims that started then cost the first outputs ten to twenty nonterminals."""
-        return self._stall
+        options and iteration counts by themselves: fewer than `_GAIN_NEED` finds in the
+        last `_GAIN_WINDOW` outputs."""
+        return self._made_count >= _GAIN_WINDOW and not (
+            len(self._natural) == _GAIN_NEED
+            and self._made_count - self._natural[0] < _GAIN_WINDOW)
 
     def _thin_target(self) -> tuple[Goal, DerivationTree] | None:
         """An option or an iteration count that at most `_THIN` outputs hold and that is
@@ -2183,8 +2177,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
         try, and an output that holds its rule.
 
         Aims wait until the partition sampler and Fandango's algorithm have stopped
-        finding such goals by themselves (`_stalled`). Early in a run every output takes
-        something new, and an aim only takes their time; its turn is for what they leave.
+        finding such goals by themselves (fewer than `_GAIN_NEED` finds in the last
+        `_GAIN_WINDOW` outputs). Early in a run every output takes something new, and an
+        aim only takes their time; its turn is for what they leave.
 
         A goal whose aim failed waits (`_aim`), and is given up after a few tries: what
         the constraints rule out, or the specification's own generators (a length drawn
@@ -3258,11 +3253,6 @@ _WAIT_MOST = 20.0
 # `_GAIN_WINDOW` outputs made brought something new.
 _GAIN_NEED = 2
 _GAIN_WINDOW = 100
-# The partition sampler and Fandango's algorithm have stalled when each has run this many
-# seconds of its own, and this share of all its time, since its last find: aims, links and
-# the variants for thin goals start then.
-_STALL_SECONDS = 10.0
-_STALL_SHARE = 0.2
 # A source that has put out nothing is waited for by a small request (`_ordered`) while it
 # has run less than this many seconds: one that never puts out anything holds nothing up.
 _WARM_SECONDS = 60.0
