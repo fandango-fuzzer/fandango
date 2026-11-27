@@ -1623,7 +1623,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
         while True:
             started = time.monotonic()
             if self._portfolio:
-                local.DEADLINE[0] = started + cap
+                local.DEADLINE[0] = started + min(
+                    cap, max(_STEP_LEAST, _STEP_SHARE * self._ran))
             try:
                 tree = self._sampler.step()
             except (FandangoGeneratorError, RecursionError):
@@ -2890,6 +2891,11 @@ _TRACE = bool(__import__("os").environ.get("TABLAO_TRACE"))
 # in between.
 _STEP_CAP = 30.0
 _STEP_CAP_MAX = 90.0
+# Nor after this share of the seconds the sources have run so far, or `_STEP_LEAST` seconds
+# where that is more: a step that tried four classes without a member took 30 of the first
+# 73 seconds of a JPEG run, in which the other sources put out ten outputs a second.
+_STEP_SHARE = 0.25
+_STEP_LEAST = 2.0
 # Classes `PartitionSampler.grow` may add, and the alternatives each may fix.
 _MAX_GROWN = 64
 _GROWN_CHOICES = 4

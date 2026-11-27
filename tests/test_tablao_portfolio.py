@@ -30,6 +30,9 @@ from fandango.evolution.algorithm.tablao.resolvers.base import GenerationContext
 from fandango.evolution.algorithm.tablao.sampler import (
     _FIRST_DRAWS,
     _FIRST_TRIES,
+    _STEP_CAP,
+    _STEP_LEAST,
+    _STEP_SHARE,
     _GRAFT_OUT_TRIES,
     _GRAFT_SECONDS,
     _GRAFT_WAIT,
@@ -935,3 +938,31 @@ def test_algorithm_asks_for_no_trials_beside_its_other_sources(monkeypatch):
     monkeypatch.setenv("TABLAO_TRIALS", "1")
     trialled = TablaoAlgorithm(grammar, constraints)
     assert all(c.unproven is None for c in trialled.sampler._classes)
+
+
+def test_sampler_step_gets_a_share_of_the_seconds_run():
+    random.seed(1)
+    grammar, constraints, _ = _spec(PAIRS)
+    algorithm = TablaoAlgorithm(grammar, constraints)
+    step = algorithm._sampler.step
+    given = []
+
+    def timed():
+        given.append(_local.DEADLINE[0] - time.monotonic())
+        return step()
+
+    algorithm._sampler.step = timed
+    outputs = algorithm._partition_outputs()
+    for ran in (0.0, 40.0, 1000.0):
+        algorithm._ran = ran
+        assert next(outputs) is not None
+    assert _local.DEADLINE[0] is None
+    # At least a few seconds, a quarter of the run so far, and never more than the cap.
+    assert [round(seconds, 1) for seconds in given] == [
+        _STEP_LEAST, _STEP_SHARE * 40.0, _STEP_CAP]
+    # On its own the sampler's steps have no limit.
+    alone = TablaoAlgorithm(grammar, constraints, tablao_options={"portfolio": False})
+    alone._sampler.step = lambda: given.append(_local.DEADLINE[0]) or step()
+    next(alone._partition_outputs())
+    assert given[-1] is None
+
