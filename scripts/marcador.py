@@ -34,6 +34,7 @@ import collections
 import glob
 import json
 import os
+import re
 import shutil
 import statistics
 import subprocess
@@ -77,7 +78,8 @@ def sources(tag: str, where: str) -> str:
 def blocked() -> str | None:
     """Why no run may start now, if so."""
     running = subprocess.run(["ps", "-axo", "command="], capture_output=True, text=True).stdout
-    if any("png.fan --algorithm simple" in line for line in running.splitlines()):
+    # The run itself, not a shell whose command line happens to name it.
+    if re.search(r"fuzz -f \S*png\.fan --algorithm simple", running):
         return "base Fandango's PNG run is going"
     if "memguard.sh" not in running:
         return "no memory guard is running"
