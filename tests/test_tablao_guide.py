@@ -6,8 +6,13 @@ from fandango.evolution.algorithm.tablao import guide as steering
 from fandango.evolution.algorithm.tablao.goals import Goals
 from fandango.evolution.algorithm.tablao.guide import (
     _CALLS,
+    _CHANCE,
+    _EXPLORE,
+    _LEAD,
     _LED,
+    _STEER,
     _STEERS,
+    _WARM,
     Guide,
     guided,
 )
@@ -183,9 +188,11 @@ def test_algorithm_steers_the_derivations_of_its_sources():
     outputs = algorithm.generate()
     for _ in range(30):
         next(outputs)
-    # Whichever sources had the turns, their derivations were steered to the kinds.
+    # Whichever sources had the turns, their derivations were steered to the kinds, in the
+    # turns that steer (a third of the first ones each way: `_WARM`).
     called = {goal for goal in guide.asked if goal[0] == "a" and goal[1] == "<item>"}
-    assert len(called) >= 10 and guide.steered >= len(called)
+    assert len(called) >= 4 and guide.steered >= len(called)
+    assert min(guide.turns) > 0
     assert Alternative.fuzz is steering._steered  # while the run is open
     outputs.close()
     assert Alternative.fuzz is not steering._steered
@@ -203,3 +210,61 @@ def test_algorithm_steers_the_derivations_of_its_sources():
     outputs.close()
     assert TablaoAlgorithm(
         grammar, constraints, tablao_options={"portfolio": False})._guide is None
+
+
+def test_turn_derives_in_the_way_it_was_given():
+    random.seed(8)
+    grammar, goals, guide, reached = _guide(DEEP)
+    guide.mode = _CHANCE
+    with guided(guide):
+        for _ in range(20):
+            guide.begin()
+            grammar.fuzz()
+    assert guide.steered == guide.led == 0
+    guide.mode = _STEER
+    with guided(guide):
+        for _ in range(20):
+            grammar.fuzz()
+    assert guide.steered > 0 and guide.led == 0
+    # Only the deep option is left: the derivations are led there.
+    reached |= {goal for goal in goals.all if not goals.describe(goal).endswith("'q'")}
+    guide.mode = _LEAD
+    guide.turn()
+    with guided(guide):
+        for _ in range(20):
+            guide.turn()
+            grammar.fuzz()
+    assert guide.led > 0
+
+
+def test_ways_take_turns_and_then_the_one_that_finds_most_per_second():
+    _grammar, _goals, guide, _reached = _guide(KINDS)
+    first = []
+    for _ in range(_WARM):
+        first.append(guide.pick())
+        guide.credit(50 if guide.mode == _CHANCE else 0, 1.0)  # early finds are not judged
+    assert first[:3] == [_CHANCE, _STEER, _LEAD] and first.count(_STEER) == _WARM // 3
+    picked = []
+    for _ in range(300):
+        mode = guide.pick()
+        picked.append(mode)
+        # Steering finds three goals a second, the other ways one.
+        guide.credit(3 if mode == _STEER else 1, 1.0)
+    assert picked.count(_STEER) > 0.75 * len(picked)
+    # Each way was judged on a few turns of its own first.
+    assert sorted(picked[:3]) == [_CHANCE, _STEER, _LEAD]
+    # The others are still tried now and then.
+    assert picked.count(_CHANCE) > 0 and picked.count(_LEAD) > 0
+    assert picked.count(_CHANCE) + picked.count(_LEAD) < 2 * _EXPLORE * len(picked)
+    rates = guide.rates
+    assert rates[_STEER] > rates[_CHANCE] and rates[_STEER] > rates[_LEAD]
+    # When steering stops paying, the run turns to another way.
+    later = []
+    for _ in range(300):
+        mode = guide.pick()
+        later.append(mode)
+        guide.credit(0 if mode == _STEER else 2, 1.0)
+    assert later[-100:].count(_STEER) < 30
+    # A new run starts over.
+    guide.reset(set())
+    assert guide.turns == [0, 0, 0] and guide.pick() == _CHANCE

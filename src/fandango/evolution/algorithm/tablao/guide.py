@@ -29,11 +29,22 @@ matches). A derivation steered there is lost. So an option or a number is steere
 derivation is steered `_STEERS` times, each one more thing that may not hold, and led
 `_LEADS` times; and a rule that derivations were led to `_LED` times without its options
 being taken leads no further.
+
+Whether steering pays depends on the specification. With 200 outputs asked for, steering
+and leading together reached a fifth more goals on PHP and a tenth more on XML; on PNG
+leading cost goals and steering alone gained them; on ICC and JPEG, whose rare parts the
+constraints mostly rule out, either cost goals and time (JPEG's first output came after 20
+seconds instead of 2). So each turn of the algorithm derives in one of three ways (`mode`):
+left to chance, steered, or steered and led. After `_WARM` turns in which the ways take
+turns, the way with the most new goals per second of its turns is taken, and another at
+random in `_EXPLORE` of the turns; each way is judged on `_JUDGED` turns of its own
+first, and the tallies decay over `_MODE_HORIZON` seconds.
 """
 
 from __future__ import annotations
 
 import contextlib
+import math
 import random
 from collections.abc import Callable, Iterator
 from typing import Any
@@ -55,6 +66,17 @@ _LEADS = 12
 _LED = 200
 # The most iterations a repetition is given for "several".
 _SEVERAL = 3
+# The ways a turn derives (`Guide.mode`): left to chance, steered, steered and led.
+_CHANCE, _STEER, _LEAD = 0, 1, 2
+_MODES = (_CHANCE, _STEER, _LEAD)
+# Turns in which the ways take turns before any is judged (the first outputs of a run bring
+# many goals whatever the way), the turns each way is then judged on before the best is
+# taken, the share of the later turns that try a way at random, and the seconds over
+# which a way's tallies decay.
+_WARM = 24
+_JUDGED = 3
+_EXPLORE = 0.15
+_MODE_HORIZON = 120.0
 
 _Place = tuple[str, int]
 
@@ -100,6 +122,14 @@ class Guide:
         # Whether derivations are left alone for now (`paused`).
         self._paused = 0
         self.steered = self.led = 0
+        # The way the present turn derives, and per way the decayed new goals and seconds
+        # of the turns that took it, and the turns.
+        self.mode = _LEAD
+        self._found = [0.0] * len(_MODES)
+        self._seconds = [0.0] * len(_MODES)
+        self.turns = [0] * len(_MODES)
+        self._judged = [0] * len(_MODES)
+        self._rng = random.Random(len(goals.all))
 
     def reset(self, reached: set[Goal]) -> None:
         """A run begins: `reached` is the set its outputs' goals are added to."""
@@ -108,7 +138,46 @@ class Guide:
         self._led.clear()
         self._known = -1
         self.steered = self.led = 0
+        self.mode = _LEAD
+        self._found = [0.0] * len(_MODES)
+        self._seconds = [0.0] * len(_MODES)
+        self.turns = [0] * len(_MODES)
+        self._judged = [0] * len(_MODES)
+        self._rng = random.Random(len(self._goals.all))
         self.turn()
+
+    def pick(self) -> int:
+        """The way the coming turn derives (`mode`)."""
+        made = sum(self.turns)
+        unjudged = [m for m in _MODES if self._judged[m] < _JUDGED]
+        if made < _WARM:
+            mode = _MODES[made % len(_MODES)]
+        elif unjudged:
+            mode = min(unjudged, key=lambda m: self._judged[m])
+        elif self._rng.random() < _EXPLORE:
+            mode = self._rng.choice(_MODES)
+        else:
+            rates = [(self._found[m] + 0.5) / (self._seconds[m] + 1.0) for m in _MODES]
+            mode = max(_MODES, key=lambda m: (rates[m], m))
+        self.mode = mode
+        return mode
+
+    def credit(self, found: int, seconds: float) -> None:
+        """The present turn found `found` new goals in `seconds`."""
+        mode = self.mode
+        if sum(self.turns) >= _WARM:
+            decay = math.exp(-seconds / _MODE_HORIZON)
+            self._found = [f * decay for f in self._found]
+            self._seconds = [t * decay for t in self._seconds]
+            self._found[mode] += found
+            self._seconds[mode] += seconds
+            self._judged[mode] += 1
+        self.turns[mode] += 1
+
+    @property
+    def rates(self) -> list[float]:
+        """The new goals per second of each way's turns, as `pick` weighs them."""
+        return [round((self._found[m] + 0.5) / (self._seconds[m] + 1.0), 2) for m in _MODES]
 
     def turn(self) -> None:
         """A turn of the algorithm begins: everything still open can be steered to."""
@@ -216,7 +285,8 @@ class Guide:
     def option(self, node: Alternative, grammar: Grammar, max_nodes: int) -> Node | None:
         """The option of `node` a derivation with `max_nodes` to spend is steered or led
         to, or None where it is left to chance."""
-        if self._paused or not self._left or self._steers <= 0 and self._leads <= 0:
+        if (self._paused or not self._left or self.mode == _CHANCE
+                or self._steers <= 0 and self._leads <= 0):
             return None
         place = self.places(grammar).get(id(node))
         if place is None:
@@ -231,7 +301,7 @@ class Guide:
                 option = random.choice(fresh)
                 self._take(place, "a", option)
                 return node.alternatives[option]
-        if self._leads <= 0 or len(near) < 2:
+        if self._leads <= 0 or len(near) < 2 or self.mode != _LEAD:
             return None
         names = self._names[place]
         ways = [(self._leading(names[option]), option) for option in near]
@@ -256,7 +326,8 @@ class Guide:
     def count(self, node: Repetition, grammar: Grammar) -> int | None:
         """The number of iterations a derivation gives `node` where it is steered or led,
         or None where it is left to chance."""
-        if self._paused or not self._left or node.bounds_constraint is not None:
+        if (self._paused or not self._left or self.mode == _CHANCE
+                or node.bounds_constraint is not None):
             return None
         if self._steers <= 0 and self._leads <= 0:
             return None
@@ -271,7 +342,7 @@ class Guide:
                 kind = random.choice(fresh)
                 self._take(place, "r", kind)
                 return kind if kind < 2 else random.randint(2, max(2, min(high, _SEVERAL)))
-        if self._leads <= 0 or low > 0 or high < 1:
+        if self._leads <= 0 or low > 0 or high < 1 or self.mode != _LEAD:
             return None
         way = self._leading(self._names[place][0])
         if way is None:
