@@ -1241,22 +1241,24 @@ class TablaoAlgorithm(GeneticAlgorithm):
 
         An output that takes an option of an alternative or a number of iterations of a
         repetition that no output before it took (`goals.py`) goes out at once. Any other
-        waits for those to go first, until the run has taken `1 / (1 - _WAIT_SHARE)` times
-        as long as it had when the output was made, and for `_WAIT_LEAST` to `_WAIT_MOST`
-        seconds. The first outputs of a run are then the ones that differ in what they use
-        of the grammar; in the order they are made, a new output is followed by its close
-        copies.
+        waits for those to go first, `_WAIT_MOST` seconds at most. The first outputs of a
+        run are then the ones that differ in what they use of the grammar; in the order
+        they are made, a new output is followed by its close copies.
 
         When the outputs made fill the number asked for, those waiting go out and the rest
         follows as it is made. While outputs that bring something new keep coming
         (`_GAIN_NEED` of the last `_GAIN_WINDOW` made), or a source has not put out its
         first output yet, the run goes on instead: each output that brings something new
         takes the place of an output that brought nothing, and the others made
-        meanwhile are left out (`surplus`). No output waits longer than its time, so a run
-        ends at most `_WAIT_MOST` seconds later than it would, and the outputs it asked
-        for are the ones that cover the most of what it made.
+        meanwhile are left out (`surplus`). It goes on until it has made `_MADE_TIMES`
+        times the outputs that filled the number, and `_WAIT_MOST` seconds at most, so the
+        outputs a run asked for are the ones that cover the most of what it made.
+
+        How long the run goes on is counted in outputs, not in seconds. With a wait that
+        was a share of the run's age, a run whose first output came two seconds sooner
+        made half as many outputs to choose from (479 for 1,173 on PHP, asked for 200)
+        and covered a sixth fewer alternatives.
         """
-        began = clock()
         known: set[Goal] = set()
         # Options and iteration counts taken so far, of those the grammar has. Whether
         # every line of the specification's code has run is not known.
@@ -1267,6 +1269,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
         given = count = 0
         gains: collections.deque[int] = collections.deque(maxlen=_GAIN_NEED)
         ordering = True
+        # The outputs made, and the time, when those made filled the number asked for.
+        filled, filled_at = 0, 0.0
         for tree in made:
             if not ordering:
                 if tree is not None:
@@ -1286,7 +1290,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
                     waiting.append((now, tree))
                 else:
                     self.surplus += 1
-            wait = min(_WAIT_MOST, max(_WAIT_LEAST, _WAIT_SHARE * (now - began)))
+            if not filled and given + len(waiting) >= wanted:
+                filled, filled_at = count, now
             # A source that has put out nothing yet is about to bring the most: Fandango's
             # algorithm takes 20 to 40 seconds for its first generation on JPEG, and a run
             # that asked for 200 outputs ended before it in every second run, with 84
@@ -1294,11 +1299,12 @@ class TablaoAlgorithm(GeneticAlgorithm):
             coming = self._warming or (
                 len(gains) == _GAIN_NEED and count - gains[0] < _GAIN_WINDOW)
             if (taken >= everything and not self._watch.active or given >= wanted
-                    or given + len(waiting) >= wanted and not coming):
-                # Nothing new can come, or nothing is coming: no more waiting.
+                    or filled and not (coming and count < _MADE_TIMES * filled
+                                       and now - filled_at < _WAIT_MOST)):
+                # Nothing new can come, nothing is coming, or the run has gone on for
+                # its share: no more waiting.
                 ordering = False
-                wait = 0.0
-            while waiting and now - waiting[0][0] >= wait:
+            while waiting and (not ordering or now - waiting[0][0] >= _WAIT_MOST):
                 given += 1
                 yield waiting.popleft()[1]
         while waiting:
@@ -3393,16 +3399,14 @@ _GENETIC_RESTARTS = 20
 # outputs asked for are left to new shapes.
 _REPEAT_WORTH = 0.02
 # With a number of outputs asked for, an output that brings no new option or iteration
-# count waits for those that do to go first: this share of the time the run has taken (at
-# 0.8, until the run is five times as old as when the output was made), and never less nor
-# more than these seconds.
-_WAIT_SHARE = 0.8
-_WAIT_LEAST = 2.0
+# count waits for those that do to go first, never more than these seconds.
 _WAIT_MOST = 20.0
 # With the outputs asked for made, the run goes on while this many of the last
-# `_GAIN_WINDOW` outputs made brought something new.
+# `_GAIN_WINDOW` outputs made brought something new, until it has made this many times
+# the outputs that filled the number asked for (and `_WAIT_MOST` seconds at most).
 _GAIN_NEED = 2
 _GAIN_WINDOW = 100
+_MADE_TIMES = 5
 # A source that has put out nothing is waited for by a small request (`_ordered`) while it
 # has run less than this many seconds: one that never puts out anything holds nothing up.
 _WARM_SECONDS = 60.0

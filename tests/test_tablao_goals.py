@@ -4,7 +4,11 @@ Tablao puts its outputs out in when a number of them is asked for."""
 import itertools
 
 from fandango.evolution.algorithm.tablao.goals import Goals
-from fandango.evolution.algorithm.tablao.sampler import TablaoAlgorithm
+from fandango.evolution.algorithm.tablao.sampler import (
+    _MADE_TIMES,
+    _WAIT_MOST,
+    TablaoAlgorithm,
+)
 from fandango.language.parse.parse import parse
 
 # Three options, a repetition that can be empty, an optional part, a bounded repetition.
@@ -60,17 +64,22 @@ def _stream(grammar, words):
 
 
 def test_outputs_that_bring_something_new_go_out_first():
-    """Twelve outputs made a second apart. The copies of the first wait while the ones
-    with a new option or count go out; one has waited its time when the tenth is made, and
-    the rest go out when the eleventh leaves nothing new to wait for."""
+    """Twelve outputs made five seconds apart. The copies of the first wait while the ones
+    with a new option or count go out; each goes out when it has waited its twenty
+    seconds, and the last when the eleventh leaves nothing new to wait for."""
     grammar, constraints = _spec()
     algorithm = TablaoAlgorithm(grammar, constraints)
     trees, number = _stream(grammar, [
         "x", "x", "x", "y", "xb", "x", "xbb", "xc", "d", "x", "dd", "x"])
-    clock = itertools.count().__next__
+    assert _WAIT_MOST == 20.0
+    clock = itertools.count(0, 5).__next__
     out = [number[id(tree)] for tree in algorithm._ordered(iter(trees), 100, clock)]
-    assert out == [1, 4, 5, 7, 8, 9, 2, 11, 3, 6, 10, 12]
+    assert out == [1, 4, 5, 2, 7, 3, 8, 9, 6, 11, 10, 12]
     assert algorithm.surplus == 0
+    # However fast they are made, the copies wait: nothing goes out for being early.
+    algorithm = TablaoAlgorithm(grammar, constraints)
+    out = [number[id(tree)] for tree in algorithm._ordered(iter(trees), 100, lambda: 0.0)]
+    assert out == [1, 4, 5, 7, 8, 9, 11, 2, 3, 6, 10, 12]
 
 
 def test_run_ends_with_the_outputs_asked_for_when_nothing_new_is_coming():
@@ -110,6 +119,34 @@ def test_output_that_brings_something_new_takes_the_place_of_one_that_does_not()
         algorithm._ordered(iter(trees), 4, lambda: 0.0), 4)]
     assert out == [1, 2, 6, 8]
     assert algorithm.surplus == 1
+
+
+def test_run_goes_on_for_a_number_of_outputs_not_of_seconds():
+    """Three outputs asked for and made, two of them with something new: the run goes on
+    until it has made five times three, whatever the clock says, and ends there."""
+    grammar, constraints = _spec()
+    assert _MADE_TIMES == 5
+    words = ["x", "y", "x", *["x"] * 10, "xb", "x", "xc"]
+    for clock in (lambda: 0.0, itertools.count(0, 0.001).__next__):
+        algorithm = TablaoAlgorithm(grammar, constraints)
+        trees, number = _stream(grammar, words)
+        out = [number[id(tree)] for tree in itertools.islice(
+            algorithm._ordered(iter(trees), 3, clock), 3)]
+        # The fourteenth is made in time and takes the place of the third.
+        assert out == [1, 2, 14]
+        assert algorithm.surplus == 10
+    algorithm = TablaoAlgorithm(grammar, constraints)
+    trees, number = _stream(grammar, ["x", "y", "x", *["x"] * 12, "xb"])
+    out = [number[id(tree)] for tree in itertools.islice(
+        algorithm._ordered(iter(trees), 3, lambda: 0.0), 3)]
+    # The sixteenth comes after fifteen were made: the third had gone out by then.
+    assert out == [1, 2, 3]
+    # Nor does it go on for more than twenty seconds after the outputs asked for were made.
+    algorithm = TablaoAlgorithm(grammar, constraints)
+    trees, number = _stream(grammar, ["x", "y", "x", "x", "x", "x", "xb"])
+    out = [number[id(tree)] for tree in itertools.islice(
+        algorithm._ordered(iter(trees), 3, itertools.count(0, 7).__next__), 3)]
+    assert out == [1, 2, 3]
 
 
 # Items of more than one character: Tablao draws the count of the repetition and the
