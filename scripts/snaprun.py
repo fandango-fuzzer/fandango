@@ -9,9 +9,14 @@ checkout holds at that moment. A benchmark that takes hours is run from a snapsh
 be edited meanwhile.
 """
 
+import faulthandler
 import runpy
+import signal
 import sys
 
+# SIGUSR1 writes the stack of every thread to the run's log: what a run was doing when it
+# grew past its memory ceiling (`marcador.py --ceiling`).
+faulthandler.register(signal.SIGUSR1, all_threads=True, chain=False)
 snapshot = sys.argv[1]
 # The editable install redirects `fandango` to the checkout before the path is searched.
 sys.meta_path[:] = [finder for finder in sys.meta_path

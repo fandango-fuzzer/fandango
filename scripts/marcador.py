@@ -10,7 +10,9 @@ tree as it is now, or the path of a `src` directory; `:simple` after it for Fand
 algorithm instead of Tablao) for `--asked` outputs of each specification with each seed. The versions of one specification, number and seed run at the
 same time, so that they share the load of the machine (`--side` of them at a time, in the
 order of the tags, where all at once would hold too much memory); `--groups` such sets run
-at once. `--env` sets environment variables for every run (the same for all versions).
+at once. `--env` sets environment variables for every run (the same for all versions),
+and `--ceiling` stops a run that holds more than so many megabytes, with its stacks in its
+log.
 Each run is measured with `cobertura.py` after 200 and 1,000 outputs and at its end, and its
 outputs are deleted unless `--keep` is given. One JSON line per run and stop goes to
 `../campaign/marcador/NAME/results.jsonl`:
@@ -36,6 +38,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import statistics
 import subprocess
 import threading
@@ -86,6 +89,23 @@ def blocked() -> str | None:
     return None
 
 
+def ceiling(process, megabytes: int, over: threading.Event) -> None:
+    """Stop a run that holds more than `megabytes`, after having it write its stacks to its
+    log (`snaprun.py` does so on SIGUSR1): what it was doing is what there is to fix."""
+    while megabytes and not over.wait(1.0):
+        held = subprocess.run(["ps", "-o", "rss=", "-p", str(process.pid)],
+                              capture_output=True, text=True).stdout.strip()
+        if held.isdigit() and int(held) > megabytes * 1024:
+            process.past_ceiling = True
+            try:
+                os.kill(process.pid, signal.SIGUSR1)
+                time.sleep(0.5)
+                os.kill(process.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            return
+
+
 def one(args, name: str, tag: str, src: str, arm: str, spec: str, asked: int,
         seed: int) -> None:
     out = os.path.join(HOME, name, tag, f"{spec}_{asked}_s{seed}")
@@ -103,8 +123,13 @@ def one(args, name: str, tag: str, src: str, arm: str, spec: str, asked: int,
                                         **dict(item.split("=", 1) for item in args.env)})
         timer = threading.Timer(args.minutes * 60, process.terminate)
         timer.start()
+        over = threading.Event()
+        watch = threading.Thread(target=ceiling, args=(process, args.ceiling, over))
+        watch.start()
         _pid, status, usage = os.wait4(process.pid, 0)
         timer.cancel()
+        over.set()
+        watch.join()
         process.returncode = os.waitstatus_to_exitcode(status)
     seconds = time.monotonic() - began
     slept = (time.time() - wall) - seconds
@@ -114,6 +139,7 @@ def one(args, name: str, tag: str, src: str, arm: str, spec: str, asked: int,
            "seed": seed, "exit": process.returncode, "seconds": round(seconds, 1),
            "first": round(made[0] - wall, 1) if made else None,
            "slept": round(slept) if slept > 5 else 0,
+           "ceiling": bool(getattr(process, "past_ceiling", False)),
            "rss_mb": round(usage.ru_maxrss / (1 << 20))}
     stops = [str(stop) for stop in (200, 1000) if stop < asked] + ["0"]
     measured = subprocess.run(
@@ -249,6 +275,7 @@ if __name__ == "__main__":
     running.add_argument("--groups", type=int, default=2)
     running.add_argument("--side", type=int, default=0)
     running.add_argument("--env", nargs="*", default=[])
+    running.add_argument("--ceiling", type=int, default=0)
     running.add_argument("--minutes", type=float, default=30)
     running.add_argument("--spec-dir", default=os.path.join(CAMPAIGN, "specs_nopdf"))
     running.add_argument("--keep", action="store_true")
