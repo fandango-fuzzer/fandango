@@ -2,7 +2,7 @@
 
     python scripts/marcador.py run NAME --tags base=7026b712:simple old=7026b712 new=WORK
         [--specs php png ...] [--asked 200 1000] [--seeds 1 2 3] [--groups 2] [--side 3]
-        [--minutes 30] [--env TABLAO_MEMORY_MB=1800] [--keep]
+        [--minutes 30] [--env TABLAO_MEMORY_MB=1800] [--ceiling 2600] [--below 5500] [--keep]
     python scripts/marcador.py table NAME [--stop 200]
 
 `run` asks each version (a tag and where its sources are: a commit, WORK for the working
@@ -12,7 +12,8 @@ same time, so that they share the load of the machine (`--side` of them at a tim
 order of the tags, where all at once would hold too much memory); `--groups` such sets run
 at once. `--env` sets environment variables for every run (the same for all versions),
 and `--ceiling` stops a run that holds more than so many megabytes, with its stacks in its
-log.
+log. With `--below` a set starts only while the Fandango runs of the machine, other
+experiments' included, hold less than so many megabytes.
 Each run is measured with `cobertura.py` after 200 and 1,000 outputs and at its end, and its
 outputs are deleted unless `--keep` is given. One JSON line per run and stop goes to
 `../campaign/marcador/NAME/results.jsonl`:
@@ -78,9 +79,16 @@ def sources(tag: str, where: str) -> str:
     return os.path.join(target, "src")
 
 
-def blocked() -> str | None:
+def blocked(below: int = 0) -> str | None:
     """Why no run may start now, if so."""
-    running = subprocess.run(["ps", "-axo", "command="], capture_output=True, text=True).stdout
+    rows = subprocess.run(["ps", "-axo", "rss=,command="], capture_output=True,
+                          text=True).stdout.splitlines()
+    running = "\n".join(row.split(None, 1)[-1] for row in rows)
+    # What the memory guard counts (`memguard.sh`).
+    held = sum(int(row.split(None, 1)[0]) for row in rows
+               if re.search(r"fandango (fuzz|-m)", row)) // 1024
+    if below and held >= below:
+        return f"the Fandango runs hold {held} MB"
     # The run itself, not a shell whose command line happens to name it.
     if re.search(r"fuzz -f \S*png\.fan --algorithm simple", running):
         return "base Fandango's PNG run is going"
@@ -173,9 +181,9 @@ def run(args) -> None:
 
     def group(spec: str, asked: int, seed: int) -> None:
         with gate:
-            while (why := blocked()) is not None:
+            while (why := blocked(args.below)) is not None:
                 print(f"waiting: {why}", flush=True)
-                time.sleep(60)
+                time.sleep(20 if args.below else 60)
             side = [threading.Thread(target=one, args=(args, args.name, tag, src, arm, spec,
                                                        asked, seed))
                     for tag, src, arm in tags]
@@ -276,6 +284,7 @@ if __name__ == "__main__":
     running.add_argument("--side", type=int, default=0)
     running.add_argument("--env", nargs="*", default=[])
     running.add_argument("--ceiling", type=int, default=0)
+    running.add_argument("--below", type=int, default=0)
     running.add_argument("--minutes", type=float, default=30)
     running.add_argument("--spec-dir", default=os.path.join(CAMPAIGN, "specs_nopdf"))
     running.add_argument("--keep", action="store_true")
