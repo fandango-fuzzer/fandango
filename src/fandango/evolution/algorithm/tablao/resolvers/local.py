@@ -75,6 +75,9 @@ DEFAULT_MAX_STEPS = 2000
 # specification change over to the other way (`SearchMode`).
 _MOVE_TRIALS = 2
 _REDRAW_ROUNDS = 8
+# The share of its steps that a search by moves gets before either way has solved a draw
+# (`SearchMode.steps`).
+_OPENING_SHARE = 4
 DEFAULT_RESTART_AFTER = 200
 DEFAULT_MAX_NODES = 400_000
 # A wall-clock limit (time.monotonic()) for every search, or None; set by the caller.
@@ -199,12 +202,26 @@ class SearchMode:
     failed rounds (`Producer.produce_one`). The classes share the mode, as their
     constraints are written the same way; some of them may have no member at all, so a
     few failures are not held against fresh draws.
+
+    The first searches by moves are short (`steps`): where they solve a draw they do so
+    within a few hundred steps (OGG, 200 to 400), and where fresh draws are the way the
+    two full searches that showed it took the first seconds of every run (2.8 on PHP, 4
+    on JPEG). They get all their steps once moves have solved a draw, or fresh draws have
+    had their rounds without solving one.
     """
 
     def __init__(self) -> None:
         self.moves = True
         self.solved_by = {True: 0, False: 0}
         self.failed = 0
+        # Whether fresh draws had their rounds and gave way to moves again.
+        self.returned = False
+
+    def steps(self, most: int) -> int:
+        """The steps a search by moves gets of its `most`."""
+        if self.solved_by[True] or self.returned:
+            return most
+        return max(1, most // _OPENING_SHARE)
 
     def note(self, solved: bool) -> None:
         if solved:
@@ -214,6 +231,7 @@ class SearchMode:
         self.failed += 1
         if not self.solved_by[self.moves] and self.failed >= (
                 _MOVE_TRIALS if self.moves else _REDRAW_ROUNDS):
+            self.returned = self.returned or not self.moves
             self.moves = not self.moves
             self.failed = 0
 
@@ -366,8 +384,9 @@ class LocalSearchSolver(ResidualSolver):
         if current is not None and current[0] == 0.0 and self._satisfied(tree):
             return True
         budget = nodes_created() + self._max_nodes
+        most = self.mode.steps(self._max_steps) if self._adaptive else self._max_steps
         stale = 0
-        while (self._steps < self._max_steps and nodes_created() <= budget
+        while (self._steps < most and nodes_created() <= budget
                and (DEADLINE[0] is None or time.monotonic() < DEADLINE[0])):
             if current is None or stale >= self._restart_after:
                 self._restart(ctx)

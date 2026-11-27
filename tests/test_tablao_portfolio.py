@@ -497,6 +497,25 @@ def test_search_gives_way_to_fresh_draws_and_back():
     assert solver.moves  # moves have solved a draw: a failed search does not end them
 
 
+def test_first_searches_by_moves_are_short():
+    grammar, constraints, _ = _spec(SEGMENTS)
+    mode = PartitionSampler(grammar, constraints)._classes[0].producer._residual_solver.mode
+    most = _local.DEFAULT_MAX_STEPS
+    assert mode.steps(most) == most // _local._OPENING_SHARE
+    mode.note(False)
+    mode.note(False)
+    assert not mode.moves and mode.steps(most) == most // _local._OPENING_SHARE
+    for _ in range(_local._REDRAW_ROUNDS):
+        mode.note(False)
+    # Fresh draws solved nothing either: the searches by moves now get all their steps.
+    assert mode.moves and mode.steps(most) == most
+    # So do they once a search by moves has solved a draw.
+    solved = _local.SearchMode()
+    solved.note(True)
+    assert solved.steps(most) == most and solved.steps(1) == 1
+    assert _local.SearchMode().steps(1) == 1  # never none
+
+
 def test_fresh_draws_solve_assigned_fields():
     random.seed(4)
     grammar, constraints, hard = _spec(ASSIGNED)
