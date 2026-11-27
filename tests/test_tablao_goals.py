@@ -384,3 +384,75 @@ def test_aim_at_a_computed_count_sets_the_field_it_is_read_from():
         texts.add(str(tree)[:1])
     assert texts == {"0", "1"}
     assert wanted <= algorithm._reached
+
+
+def test_schedule_gives_its_turn_to_the_output_with_the_most_energy():
+    """Two outputs in the pool: one like fifty others, one that alone holds the tail and
+    the long body. The rare one gets most turns; once its turns yield nothing, it loses
+    them; and an output next to something no output has taken gains."""
+    import random
+
+    from fandango.evolution.algorithm.tablao.sampler import _Kept, _profile
+
+    random.seed(1)
+    grammar, constraints = parse(AIMED, use_cache=False, use_stdlib=False)
+    algorithm = TablaoAlgorithm(grammar, constraints)
+    goals = algorithm._goals
+    assert algorithm._scheduled() is None  # an empty pool
+    common = next(iter(grammar.parse_forest("1p1q")))
+    rare = next(iter(grammar.parse_forest("1p3r12;")))
+    kept = {}
+    for tree in (common, rare):
+        kept[id(tree)] = _Kept(tree, _profile(tree)[0], goals.of(tree))
+        algorithm._pool.append(kept[id(tree)])
+    for goal in goals.of(common):
+        algorithm._holders[goal] = 50
+    for goal in goals.of(rare) - goals.of(common):
+        algorithm._holders[goal] = 1
+    algorithm._reached |= goals.all  # nothing new lies near either
+
+    def turns(count=200):
+        picks = [algorithm._scheduled().tree for _ in range(count)]
+        return picks.count(rare), picks.count(common)
+
+    of_rare, of_common = turns()
+    assert of_rare > 1.5 * of_common
+    # Its turns have yielded nothing: the common output gets them.
+    kept[id(rare)].tries = 200
+    of_rare, of_common = turns()
+    assert of_common > 1.5 * of_rare
+    # Both spent alike, and the long body's digits still have a count no output took:
+    # the output that holds a long body is the one a variant can reach it from.
+    kept[id(common)].tries = 200
+    algorithm._holders.update({goal: 50 for goal in goals.of(rare)})
+    several = next(goal for goal in goals.all
+                   if goals.describe(goal) == "<rich>: <digit>{2,5} several")
+    algorithm._reached.discard(several)
+    of_rare, of_common = turns()
+    assert of_rare > of_common
+
+
+def test_schedule_puts_out_a_variant_of_an_output_kept():
+    import random
+
+    from fandango.constraints.constraint import Constraint
+    from fandango.evolution.algorithm.tablao.sampler import _Kept, _profile
+
+    random.seed(4)
+    grammar, constraints = parse(AIMED, use_cache=False, use_stdlib=False)
+    hard = [constraint for constraint in constraints if isinstance(constraint, Constraint)]
+    algorithm = TablaoAlgorithm(grammar, constraints)
+    tree = next(iter(grammar.parse_forest("1p3r12;")))
+    algorithm._pool.append(_Kept(tree, _profile(tree)[0], algorithm._goals.of(tree)))
+    algorithm._keep_seed(tree, _profile(tree)[0])
+    algorithm._shapes.add(_profile(tree)[1])
+    algorithm.sampler._emitted.add(str(tree))
+    outputs = algorithm._scheduled_outputs()
+    made = [variant for variant in (next(outputs) for _ in range(12)) if variant is not None]
+    assert made and algorithm.beats == [12, len(made)]
+    assert algorithm._pool[0].tries == 12 and algorithm._pool[0].made == len(made)
+    for variant in made:
+        assert all(constraint.check(variant) for constraint in hard)
+        assert str(variant) != str(tree)
+        # Its shape counts as new when it goes out.
+        assert _profile(variant)[1] not in algorithm._shapes

@@ -1119,6 +1119,12 @@ class TablaoAlgorithm(GeneticAlgorithm):
         self._chain_choice: tuple | None = None
         self._chain_idle = 0.0
         self.links = [0, 0]
+        # The power schedule: the outputs kept for further variants (`_scheduled`), the
+        # goals not taken per rule (with the number of goals taken it was counted at), and
+        # the turns made and put out.
+        self._pool: collections.deque[_Kept] = collections.deque(maxlen=_POOL)
+        self._left_by_rule: tuple[int, dict[str, int]] = (-1, {})
+        self.beats = [0, 0]
         # Compás: how many outputs made hold each option and iteration count, for those
         # held by few the latest output that holds it, per such goal its failed tries and
         # the number of outputs from which it is tried again, and the tries made and put
@@ -1310,6 +1316,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
             if self._graft:
                 sources.append(self._graft_outputs())
                 kinds.append("graft")
+            sources.append(self._scheduled_outputs())
+            kinds.append("pool")
         # The first output of each of the partition sampler's classes stands for the class,
         # and a graft uses a grammar edge no output has used: both are always put out.
         directed = [kind != "genetic" for kind in kinds]
@@ -1325,6 +1333,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
         self._chains_left = set(self._all_chains)
         self._edge_tree.clear()
         self._edge_part.clear()
+        self._pool.clear()
         holders, keepers = self._holders, self._keepers
         holders.clear()
         keepers.clear()
@@ -1377,7 +1386,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
             # least share, the slow one as much as the fast one.
             # Nor does the sampler while every one of its classes has retired.
             self._warming = any(not begun[i] and spent[i] < _WARM_SECONDS
-                                for i in range(len(sources)) if kinds[i] != "graft")
+                                for i in range(len(sources))
+                                if kinds[i] in ("partition", "genetic"))
             ready = [i for i in range(len(sources)) if (
                 kinds[i] == "genetic"
                 or kinds[i] == "graft" and (
@@ -1385,6 +1395,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
                     or self._aim_target() is not None
                     or self._chain_target() is not None
                     or self._thin_target() is not None)
+                or kinds[i] == "pool" and self._pool and self._idle()
                 or kinds[i] == "partition" and not self._sampler.spent)] or list(
                     range(len(sources)))
             total = sum(rates[i] for i in ready)
@@ -1475,7 +1486,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
             if _TRACE:
                 import sys
                 print(f"tablao-portfolio yields={self.yields} spent={[round(t) for t in spent]}"
-                      f" gain={gain} complete={complete} rejected={self.rejected} restarts={self.genetic_restarts} errors={self.genetic_errors} held={self.held} grafts={self.grafts} aims={self.aims} links={self.links} thickened={self.thickened} thin={len(self._keepers)} chains_left={len(self._chains_left)}/{self._chain_count} reached={len(self._reached)}/{len(self._goals.all)} kinds={kinds} barren={[round(b) for b in barren]} mb={_footprint_mb()} grown={len(self._sampler._grown)}", file=sys.stderr)
+                      f" gain={gain} complete={complete} rejected={self.rejected} restarts={self.genetic_restarts} errors={self.genetic_errors} held={self.held} grafts={self.grafts} beats={self.beats} pool={len(self._pool)} aims={self.aims} links={self.links} thickened={self.thickened} thin={len(self._keepers)} chains_left={len(self._chains_left)}/{self._chain_count} reached={len(self._reached)}/{len(self._goals.all)} kinds={kinds} barren={[round(b) for b in barren]} mb={_footprint_mb()} grown={len(self._sampler._grown)}", file=sys.stderr)
             # Directed growth: every `_GROW_EVERY` seconds, classes aimed at unused edges.
             if self._grow and time.monotonic() >= next_growth:
                 growing = time.monotonic()
@@ -1501,11 +1512,16 @@ class TablaoAlgorithm(GeneticAlgorithm):
                         keepers[goal] = made
                     elif number == _THIN + 1:
                         keepers.pop(goal, None)
-                if not goals <= reached:
-                    found += len(goals - reached)
+                new = len(goals - reached)
+                if new:
+                    found += new
                     reached |= goals
-                    if kinds[pick] != "graft":
+                    if kinds[pick] in ("partition", "genetic"):
                         self._natural.append(self._made_count)
+                # Kept for the power schedule: what a source made by itself, and any
+                # output that brought something new.
+                if new or kind == "output" and kinds[pick] != "pool":
+                    self._pool.append(_Kept(made, edges, goals))
                 seen |= edges
                 tally = self.shape_tally.setdefault((pick, kind), [0, 0])
                 tally[0] += 1
@@ -2065,6 +2081,81 @@ class TablaoAlgorithm(GeneticAlgorithm):
         return self._made_count >= _GAIN_WINDOW and not (
             len(self._natural) == _GAIN_NEED
             and self._made_count - self._natural[0] < _GAIN_WINDOW)
+
+    def _scheduled_outputs(self) -> Iterator[DerivationTree | None]:
+        """Variants of the outputs kept, where the energy is: the power schedule.
+
+        Every output gets its copies when it is made, the same number whatever it holds,
+        and is then left. The schedule comes back to the outputs kept in the pool (what a
+        source made by itself, and whatever brought something new): each turn it draws a
+        few of them and gives a further variant to the one with the most energy
+        (`_scheduled`). That variant gets its copies as any output. The source shares the
+        time with the others by what its outputs bring, as they do.
+
+        It takes its turns when nothing else has anything new to go for (`_idle`): the
+        partition sampler and Fandango's algorithm have stalled, and no graft, aim or link
+        is due. A variant is cheap, and its outputs fill the number asked for: with turns
+        from the start, or from the stall on, a run that asked for 1,000 PHP outputs was a
+        fifth to a third shorter and ended before the aims had done their part, with 4 to
+        7% fewer chains and 5 to 14% fewer iteration counts.
+        """
+        while True:
+            kept = self._scheduled()
+            if kept is None:
+                yield None
+                continue
+            self.beats[0] += 1
+            kept.tries += 1
+            deadline = time.monotonic() - self._waited + _GRAFT_CAP
+            made = None
+            try:
+                for variant, _edges, shape, fresh in self._variants(kept.tree, deadline):
+                    if fresh:
+                        # It goes out as an output of its own: its shape is new then.
+                        self._shapes.discard(shape)
+                        made = variant
+                    break
+            except Exception:
+                made = None
+            if made is not None:
+                kept.made += 1
+                self.beats[1] += 1
+            yield made
+
+    def _idle(self) -> bool:
+        """Whether nothing has anything new to go for: the partition sampler and Fandango's
+        algorithm have stalled, and no graft, aim or link is due."""
+        return (self._stalled() and self._graft_target() is None
+                and self._aim_target() is None and self._chain_target() is None)
+
+    def _scheduled(self) -> "_Kept | None":
+        """The output with the most energy among `_POOL_DRAW` drawn from the pool.
+
+        An output's energy is higher the fewer outputs hold the rarest thing it holds (an
+        option, an iteration count, a line of the specification's code), the more goals no
+        output has taken lie in rules it holds, and the more of its turns have yielded a
+        variant: what is rare gets tested more, what stands next to something new is
+        varied where a variant can reach it, and an output that has nothing left to give
+        loses its turns.
+        """
+        pool = self._pool
+        if not pool:
+            return None
+        taken = len(self._reached)
+        if self._left_by_rule[0] != taken:
+            self._left_by_rule = (taken, dict(collections.Counter(
+                goal[1] for goal in self._goals.all - self._reached)))
+        left, holders = self._left_by_rule[1], self._holders
+        best, most = None, -1.0
+        for _ in range(min(_POOL_DRAW, len(pool))):
+            kept = pool[random.randrange(len(pool))]
+            rarest = min((holders.get(goal, 1) for goal in kept.goals), default=1)
+            near = min(_NEAR_MOST, sum(left.get(name, 0) for name in kept.names))
+            energy = ((kept.made + 1) / (kept.tries + 1) * (1 + near / _NEAR_MOST)
+                      / math.sqrt(max(1, rarest)))
+            if energy > most:
+                best, most = kept, energy
+        return best
 
     def _thin_target(self) -> tuple[Goal, DerivationTree] | None:
         """An option or an iteration count that at most `_THIN` outputs hold and that is
@@ -3039,6 +3130,12 @@ _AIM_FAILS = 5
 _COUNT_VALUES = (0, 1, 2, 3, 4, 5, 6, 8, 12, 16, 17, 24, 32, 48, 64, 100, 128, 255, 256,
                  257, 300, 511, 512, 600, 768, 1000, 1024, 4096)
 _COUNT_MOST = 8
+# The power schedule: the outputs kept, how many are drawn each turn (the one with the most
+# energy gets the turn), and the goals not taken near an output beyond which more of them
+# add nothing to its energy.
+_POOL = 128
+_POOL_DRAW = 8
+_NEAR_MOST = 10
 # An option or an iteration count that at most this many outputs hold gets further
 # variants of an output that holds it (`_thicken`).
 _THIN = 3
@@ -3065,6 +3162,20 @@ class _Seed:
     def __init__(self, tree: DerivationTree, edges: set[tuple[str, str]]) -> None:
         self.tree = tree
         self.names = {tree.symbol.name()} | {name for edge in edges for name in edge}
+
+
+class _Kept:
+    """A valid output in the pool of the power schedule: its nonterminals, what it brought
+    (options, iteration counts, lines of the specification's code), and how many of its
+    turns have yielded a variant."""
+
+    def __init__(self, tree: DerivationTree, edges: set[tuple[str, str]],
+                 goals: set[Goal]) -> None:
+        self.tree = tree
+        self.names = {tree.symbol.name()} | {name for edge in edges for name in edge}
+        self.goals = goals
+        self.tries = 0
+        self.made = 0
 
 
 class _Parts:
