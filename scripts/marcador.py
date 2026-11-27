@@ -28,6 +28,10 @@ outputs are deleted unless `--keep` is given. One JSON line per run and stop goe
 each measure for each tag, with the least and the most where they differ, and counts the
 measures in which a tag is above or below the first one with every seed.
 
+Each line also says whether the machine was on battery when the run ended (`battery`)
+and how long a fixed loop took then (`pace`, see `pace`): runs with a slow pace are not
+to be compared for time with the others. No run is started on battery.
+
 A run is not started while base Fandango's PNG run is going (it holds 9 GB, and the memory
 guard would stop it) or while no memory guard is running.
 """
@@ -42,6 +46,7 @@ import shutil
 import signal
 import statistics
 import subprocess
+import sys
 import threading
 import time
 
@@ -79,8 +84,34 @@ def sources(tag: str, where: str) -> str:
     return os.path.join(target, "src")
 
 
+def on_battery() -> bool:
+    """Whether the machine draws from its battery (macOS): it slows down as the battery
+    runs low, to a third of its speed below about a tenth of the charge."""
+    try:
+        power = subprocess.run(["pmset", "-g", "batt"], capture_output=True, text=True).stdout
+    except OSError:
+        return False
+    return "Battery Power" in power
+
+
+_PACE = "import time\nb = time.perf_counter()\nx = 0\nfor i in range(2000000):\n    x += i * i\nprint(time.perf_counter() - b)"
+
+
+def pace() -> float | None:
+    """The seconds a fixed loop takes in a process of its own, now: about 0.15 on the
+    machine the experiments ran on when it has cores to spare, more when it is throttled
+    or has more runs than cores."""
+    try:
+        return round(float(subprocess.run([sys.executable, "-c", _PACE], capture_output=True,
+                                          text=True).stdout), 3)
+    except (OSError, ValueError):
+        return None
+
+
 def blocked(below: int = 0) -> str | None:
     """Why no run may start now, if so."""
+    if on_battery():
+        return "the machine is on battery"
     rows = subprocess.run(["ps", "-axo", "rss=,command="], capture_output=True,
                           text=True).stdout.splitlines()
     running = "\n".join(row.split(None, 1)[-1] for row in rows)
@@ -148,7 +179,8 @@ def one(args, name: str, tag: str, src: str, arm: str, spec: str, asked: int,
            "first": round(made[0] - wall, 1) if made else None,
            "slept": round(slept) if slept > 5 else 0,
            "ceiling": bool(getattr(process, "past_ceiling", False)),
-           "rss_mb": round(usage.ru_maxrss / (1 << 20))}
+           "rss_mb": round(usage.ru_maxrss / (1 << 20)),
+           "battery": on_battery(), "pace": pace()}
     stops = [str(stop) for stop in (200, 1000) if stop < asked] + ["0"]
     measured = subprocess.run(
         ["uv", "run", "--no-sync", "--with", "coverage", "python",
