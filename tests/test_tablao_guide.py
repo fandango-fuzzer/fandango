@@ -1,5 +1,6 @@
 """Derivations steered to what no output has taken (`tablao/guide.py`)."""
 
+import gc
 import random
 
 from fandango.evolution.algorithm.tablao import guide as steering
@@ -7,7 +8,6 @@ from fandango.evolution.algorithm.tablao.goals import Goals
 from fandango.evolution.algorithm.tablao.guide import (
     _CALLS,
     _CHANCE,
-    _EXPLORE,
     _LEAD,
     _LED,
     _STEER,
@@ -143,17 +143,24 @@ def test_derivation_is_steered_a_few_times():
 
 
 def test_steering_ends_with_the_last_block():
+    # A run of an earlier test that was left open keeps its block until it is collected.
+    gc.collect()
     grammar, _goals, guide, _reached = _guide(KINDS)
+    before = (steering._guide, steering._open)
     choose, repeat, derive = Alternative.fuzz, Repetition.fuzz, Grammar.fuzz
     with guided(None):
         assert Alternative.fuzz is choose
     with guided(guide):
-        assert Alternative.fuzz is not choose and Repetition.fuzz is not repeat
+        assert steering._guide is guide and steering._open == before[1] + 1
+        if before[1] == 0:
+            assert Alternative.fuzz is not choose and Repetition.fuzz is not repeat
         with guided(guide):
-            assert steering._open == 2
-        assert Grammar.fuzz is not derive
+            assert steering._open == before[1] + 2
+        assert steering._guide is guide
     assert (Alternative.fuzz, Repetition.fuzz, Grammar.fuzz) == (choose, repeat, derive)
-    assert steering._guide is None and steering._open == 0
+    assert (steering._guide, steering._open) == before
+    if before[1] == 0:
+        assert Alternative.fuzz is not steering._steered
 
 
 def test_copy_of_a_rule_keeps_its_places():
@@ -189,10 +196,10 @@ def test_algorithm_steers_the_derivations_of_its_sources():
     for _ in range(30):
         next(outputs)
     # Whichever sources had the turns, their derivations were steered to the kinds, in the
-    # turns that steer (a third of the first ones each way: `_WARM`).
+    # turns that steer: all but the first (`_WARM`).
     called = {goal for goal in guide.asked if goal[0] == "a" and goal[1] == "<item>"}
     assert len(called) >= 4 and guide.steered >= len(called)
-    assert min(guide.turns) > 0
+    assert guide.turns[_CHANCE] >= 1 and guide.turns[_LEAD] >= 1
     assert Alternative.fuzz is steering._steered  # while the run is open
     outputs.close()
     assert Alternative.fuzz is not steering._steered
@@ -237,25 +244,25 @@ def test_turn_derives_in_the_way_it_was_given():
     assert guide.led > 0
 
 
-def test_ways_take_turns_and_then_the_one_that_finds_most_per_second():
+def test_turns_take_the_way_that_finds_most_per_second():
     _grammar, _goals, guide, _reached = _guide(KINDS)
     first = []
     for _ in range(_WARM):
         first.append(guide.pick())
-        guide.credit(50 if guide.mode == _CHANCE else 0, 1.0)  # early finds are not judged
-    assert first[:3] == [_CHANCE, _STEER, _LEAD] and first.count(_STEER) == _WARM // 3
+        guide.credit(50, 1.0)  # the first outputs bring many goals: not judged
+    # A first turn left to chance, then led ones.
+    assert first == [_CHANCE] + [_LEAD] * (_WARM - 1)
+    assert guide.rates[_CHANCE] == guide.rates[_LEAD]
     picked = []
     for _ in range(300):
         mode = guide.pick()
         picked.append(mode)
         # Steering finds three goals a second, the other ways one.
         guide.credit(3 if mode == _STEER else 1, 1.0)
-    assert picked.count(_STEER) > 0.75 * len(picked)
-    # Each way was judged on a few turns of its own first.
-    assert sorted(picked[:3]) == [_CHANCE, _STEER, _LEAD]
-    # The others are still tried now and then.
-    assert picked.count(_CHANCE) > 0 and picked.count(_LEAD) > 0
-    assert picked.count(_CHANCE) + picked.count(_LEAD) < 2 * _EXPLORE * len(picked)
+    assert picked.count(_STEER) > 0.8 * len(picked)
+    assert picked[-100:].count(_STEER) > 90
+    # Every way had turns of its own before the best one took over.
+    assert set(picked[:30]) == {_CHANCE, _STEER, _LEAD}
     rates = guide.rates
     assert rates[_STEER] > rates[_CHANCE] and rates[_STEER] > rates[_LEAD]
     # When steering stops paying, the run turns to another way.
@@ -264,7 +271,20 @@ def test_ways_take_turns_and_then_the_one_that_finds_most_per_second():
         mode = guide.pick()
         later.append(mode)
         guide.credit(0 if mode == _STEER else 2, 1.0)
-    assert later[-100:].count(_STEER) < 30
+    assert later[-100:].count(_STEER) < 10
     # A new run starts over.
     guide.reset(set())
     assert guide.turns == [0, 0, 0] and guide.pick() == _CHANCE
+
+
+def test_short_run_settles_on_the_best_way_within_a_few_turns():
+    """Some fifty turns, as in a run that asks for 200 outputs of XML: once the first are
+    done, the way that finds most takes most of the rest."""
+    _grammar, _goals, guide, _reached = _guide(KINDS)
+    picked = []
+    for _ in range(50):
+        mode = guide.pick()
+        picked.append(mode)
+        # Leading finds ten goals in a turn of 0.03 seconds; the others two.
+        guide.credit(10 if mode == _LEAD else 2, 0.03)
+    assert picked[_WARM:].count(_LEAD) > 0.7 * (50 - _WARM)
