@@ -196,7 +196,7 @@ def test_algorithm_steers_the_derivations_of_its_sources():
     for _ in range(30):
         next(outputs)
     # Whichever sources had the turns, their derivations were steered to the kinds, in the
-    # turns that steer: all but the first (`_WARM`).
+    # turns that steer: those after the first output (`_WARM`).
     called = {goal for goal in guide.asked if goal[0] == "a" and goal[1] == "<item>"}
     assert len(called) >= 4 and guide.steered >= len(called)
     assert guide.turns[_CHANCE] >= 1 and guide.turns[_LEAD] >= 1
@@ -245,13 +245,17 @@ def test_turn_derives_in_the_way_it_was_given():
 
 
 def test_turns_take_the_way_that_finds_most_per_second():
-    _grammar, _goals, guide, _reached = _guide(KINDS)
+    _grammar, goals, guide, reached = _guide(KINDS)
     first = []
+    for _ in range(3):
+        first.append(guide.pick())
+        guide.credit(0, 1.0)  # no output yet
+    reached.add(next(iter(goals.all)))  # the first output
     for _ in range(_WARM):
         first.append(guide.pick())
         guide.credit(50, 1.0)  # the first outputs bring many goals: not judged
-    # A first turn left to chance, then led ones.
-    assert first == [_CHANCE] + [_LEAD] * (_WARM - 1)
+    # Turns left to chance until the first output, then led ones.
+    assert first == [_CHANCE] * 3 + [_LEAD] * _WARM
     assert guide.rates[_CHANCE] == guide.rates[_LEAD]
     picked = []
     for _ in range(300):
@@ -275,12 +279,14 @@ def test_turns_take_the_way_that_finds_most_per_second():
     # A new run starts over.
     guide.reset(set())
     assert guide.turns == [0, 0, 0] and guide.pick() == _CHANCE
+    assert guide.pick() == _CHANCE  # still no output
 
 
 def test_short_run_settles_on_the_best_way_within_a_few_turns():
     """Some fifty turns, as in a run that asks for 200 outputs of XML: once the first are
     done, the way that finds most takes most of the rest."""
-    _grammar, _goals, guide, _reached = _guide(KINDS)
+    _grammar, goals, guide, reached = _guide(KINDS)
+    reached.add(next(iter(goals.all)))
     picked = []
     for _ in range(50):
         mode = guide.pick()

@@ -37,9 +37,10 @@ constraints mostly rule out, either cost goals and time (JPEG's first output cam
 seconds instead of 2). So each turn of the algorithm derives in one of three ways (`mode`):
 left to chance, steered, or steered and led.
 
-The first turn is left to chance, so that a specification whose rare parts do not hold
-has its first output as soon as without the guide; the next `_WARM` - 1 turns are led.
-Neither is judged: the first outputs of a run bring many goals whatever the way. From
+The turns are left to chance until the run has its first output, so that a specification
+whose rare parts do not hold has it as soon as without the guide (JPEG: 4 seconds, where
+led turns from the second on took 19); the next `_WARM` turns are led. Neither is judged:
+the first outputs of a run bring many goals whatever the way. From
 there each turn draws, for every way, a rate of new goals per second from what its turns
 found (a Gamma distribution over the goals found and the seconds taken) and takes the way
 with the highest draw (Thompson sampling); the tallies decay over `_MODE_HORIZON` seconds.
@@ -81,9 +82,9 @@ _SEVERAL = 3
 # The ways a turn derives (`Guide.mode`): left to chance, steered, steered and led.
 _CHANCE, _STEER, _LEAD = 0, 1, 2
 _MODES = (_CHANCE, _STEER, _LEAD)
-# Turns before any is judged (the first left to chance, the others led), the weight of
-# the prior of a way's rate in goals, and the seconds over which the tallies decay.
-_WARM = 6
+# Led turns after the first output before any is judged, the weight of the prior of a
+# way's rate in goals, and the seconds over which the tallies decay.
+_WARM = 5
 _PRIOR_GOALS = 1.0
 _MODE_HORIZON = 120.0
 
@@ -139,6 +140,9 @@ class Guide:
         # The decayed goals and seconds of every turn of the run, for the prior.
         self._all = [0.0, 0.0]
         self.turns = [0] * len(_MODES)
+        # The led turns left before the ways are judged, and whether the present turn is.
+        self._warm = _WARM
+        self._judged = False
         self._rng = random.Random(len(goals.all))
 
     def reset(self, reached: set[Goal]) -> None:
@@ -153,17 +157,21 @@ class Guide:
         self._seconds = [0.0] * len(_MODES)
         self._all = [0.0, 0.0]
         self.turns = [0] * len(_MODES)
+        self._warm = _WARM
+        self._judged = False
         self._rng = random.Random(len(self._goals.all))
         self.turn()
 
     def pick(self) -> int:
         """The way the coming turn derives (`mode`)."""
-        made = sum(self.turns)
-        if made == 0:
-            mode = _CHANCE
-        elif made < _WARM:
+        self._judged = False
+        if not self._reached:
+            mode = _CHANCE  # no output yet
+        elif self._warm > 0:
             mode = _LEAD
+            self._warm -= 1
         else:
+            self._judged = True
             prior = self._prior_seconds()
             draws = [self._rng.gammavariate(_PRIOR_GOALS + self._found[m], 1.0)
                      / (prior + self._seconds[m]) for m in _MODES]
@@ -181,7 +189,7 @@ class Guide:
         mode = self.mode
         decay = math.exp(-seconds / _MODE_HORIZON)
         self._all = [self._all[0] * decay + found, self._all[1] * decay + seconds]
-        if sum(self.turns) >= _WARM:
+        if self._judged:
             self._found = [f * decay for f in self._found]
             self._seconds = [t * decay for t in self._seconds]
             self._found[mode] += found
