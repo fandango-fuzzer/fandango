@@ -30,34 +30,19 @@ derivation is steered `_STEERS` times, each one more thing that may not hold, an
 `_LEADS` times; and a rule that derivations were led to `_LED` times without its options
 being taken leads no further.
 
-Whether steering pays depends on the specification. With 200 outputs asked for, steering
-and leading together reached a fifth more goals on PHP and a tenth more on XML; on PNG
-leading cost goals and steering alone gained them; on ICC and JPEG, whose rare parts the
-constraints mostly rule out, either cost goals and time (JPEG's first output came after 20
-seconds instead of 2). So each turn of the algorithm derives in one of three ways (`mode`):
-left to chance, steered, or steered and led.
-
-The turns are left to chance until the run has its first output, so that a specification
-whose rare parts do not hold has it as soon as without the guide (JPEG: 4 seconds, where
-led turns from the second on took 19); the next `_WARM` turns are led. Neither is judged:
-the first outputs of a run bring many goals whatever the way. From
-there each turn draws, for every way, a rate of new goals per second from what its turns
-found (a Gamma distribution over the goals found and the seconds taken) and takes the way
-with the highest draw (Thompson sampling); the tallies decay over `_MODE_HORIZON` seconds.
-The prior of every way is the rate of the run's turns so far, all ways and the first
-turns included, worth `_PRIOR_GOALS` goals: a fixed prior is far from the rate on one
-specification or another (some 100 goals a second on XML, one on JPEG), and a way that
-has found more than it is never tried against one that has not been judged yet. A way that finds
-more is taken almost every turn after a few of its own, and one whose rate is still
-uncertain is tried now and then. A run that asks for 200 outputs of XML has some 50
-turns: a fixed rotation of the ways at its start, and turns of judgment after it, took
-half of them.
+The turns of a run are left to chance until it has its first output, and steered and led
+from then on (`mode`). On a specification whose rare parts the constraints rule out, a
+steered derivation is lost: JPEG's first output came after 20 seconds with every turn
+steered, and after 4 with the turns left to chance until then. A choice per turn among
+chance, steering alone, and steering and leading (a fixed rotation, then Thompson sampling
+over the new goals per second of each way) covered no more over three ladders of five
+seeds: after 200 outputs, steering and leading every turn covered 78.0 to 78.5% of the
+alternatives, the choices 76.8 to 78.2%, and after 1,000 all were level.
 """
 
 from __future__ import annotations
 
 import contextlib
-import math
 import random
 from collections.abc import Callable, Iterator
 from typing import Any
@@ -79,14 +64,8 @@ _LEADS = 12
 _LED = 200
 # The most iterations a repetition is given for "several".
 _SEVERAL = 3
-# The ways a turn derives (`Guide.mode`): left to chance, steered, steered and led.
-_CHANCE, _STEER, _LEAD = 0, 1, 2
-_MODES = (_CHANCE, _STEER, _LEAD)
-# Led turns after the first output before any is judged, the weight of the prior of a
-# way's rate in goals, and the seconds over which the tallies decay.
-_WARM = 5
-_PRIOR_GOALS = 1.0
-_MODE_HORIZON = 120.0
+# How a turn derives (`Guide.mode`): left to chance, or steered and led.
+_CHANCE, _LEAD = 0, 1
 
 _Place = tuple[str, int]
 
@@ -132,18 +111,9 @@ class Guide:
         # Whether derivations are left alone for now (`paused`).
         self._paused = 0
         self.steered = self.led = 0
-        # The way the present turn derives, and per way the decayed new goals and seconds
-        # of the turns that took it, and the turns.
+        # How the present turn derives, and the turns left to chance and led.
         self.mode = _LEAD
-        self._found = [0.0] * len(_MODES)
-        self._seconds = [0.0] * len(_MODES)
-        # The decayed goals and seconds of every turn of the run, for the prior.
-        self._all = [0.0, 0.0]
-        self.turns = [0] * len(_MODES)
-        # The led turns left before the ways are judged, and whether the present turn is.
-        self._warm = _WARM
-        self._judged = False
-        self._rng = random.Random(len(goals.all))
+        self.turns = [0, 0]
 
     def reset(self, reached: set[Goal]) -> None:
         """A run begins: `reached` is the set its outputs' goals are added to."""
@@ -153,55 +123,15 @@ class Guide:
         self._known = -1
         self.steered = self.led = 0
         self.mode = _LEAD
-        self._found = [0.0] * len(_MODES)
-        self._seconds = [0.0] * len(_MODES)
-        self._all = [0.0, 0.0]
-        self.turns = [0] * len(_MODES)
-        self._warm = _WARM
-        self._judged = False
-        self._rng = random.Random(len(self._goals.all))
+        self.turns = [0, 0]
         self.turn()
 
     def pick(self) -> int:
-        """The way the coming turn derives (`mode`)."""
-        self._judged = False
-        if not self._reached:
-            mode = _CHANCE  # no output yet
-        elif self._warm > 0:
-            mode = _LEAD
-            self._warm -= 1
-        else:
-            self._judged = True
-            prior = self._prior_seconds()
-            draws = [self._rng.gammavariate(_PRIOR_GOALS + self._found[m], 1.0)
-                     / (prior + self._seconds[m]) for m in _MODES]
-            mode = max(_MODES, key=lambda m: draws[m])
-        self.mode = mode
-        return mode
-
-    def _prior_seconds(self) -> float:
-        """The seconds in which the run's turns so far found `_PRIOR_GOALS` goals."""
-        found, seconds = self._all
-        return _PRIOR_GOALS * (seconds + 1e-3) / (found + _PRIOR_GOALS)
-
-    def credit(self, found: int, seconds: float) -> None:
-        """The present turn found `found` new goals in `seconds`."""
-        mode = self.mode
-        decay = math.exp(-seconds / _MODE_HORIZON)
-        self._all = [self._all[0] * decay + found, self._all[1] * decay + seconds]
-        if self._judged:
-            self._found = [f * decay for f in self._found]
-            self._seconds = [t * decay for t in self._seconds]
-            self._found[mode] += found
-            self._seconds[mode] += seconds
-        self.turns[mode] += 1
-
-    @property
-    def rates(self) -> list[float]:
-        """The mean of each way's rate of new goals per second, as `pick` draws it."""
-        prior = self._prior_seconds()
-        return [round((_PRIOR_GOALS + self._found[m]) / (prior + self._seconds[m]), 2)
-                for m in _MODES]
+        """How the coming turn derives (`mode`): left to chance while the run has no
+        output, steered and led from its first output on."""
+        self.mode = _LEAD if self._reached else _CHANCE
+        self.turns[self.mode] += 1
+        return self.mode
 
     def turn(self) -> None:
         """A turn of the algorithm begins: everything still open can be steered to."""
@@ -325,7 +255,7 @@ class Guide:
                 option = random.choice(fresh)
                 self._take(place, "a", option)
                 return node.alternatives[option]
-        if self._leads <= 0 or len(near) < 2 or self.mode != _LEAD:
+        if self._leads <= 0 or len(near) < 2:
             return None
         names = self._names[place]
         ways = [(self._leading(names[option]), option) for option in near]
@@ -366,7 +296,7 @@ class Guide:
                 kind = random.choice(fresh)
                 self._take(place, "r", kind)
                 return kind if kind < 2 else random.randint(2, max(2, min(high, _SEVERAL)))
-        if self._leads <= 0 or low > 0 or high < 1 or self.mode != _LEAD:
+        if self._leads <= 0 or low > 0 or high < 1:
             return None
         way = self._leading(self._names[place][0])
         if way is None:

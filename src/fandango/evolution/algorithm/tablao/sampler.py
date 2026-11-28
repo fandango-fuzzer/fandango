@@ -1478,8 +1478,6 @@ class TablaoAlgorithm(GeneticAlgorithm):
             if tree is None:
                 # A turn without an output still takes its time from the source's share.
                 taken = time.monotonic() - started
-                if self._guide is not None:
-                    self._guide.credit(0, taken)
                 decay = math.exp(-taken / _HORIZON)
                 recent_gain[:] = [g * decay for g in recent_gain]
                 recent_fresh[:] = [f * decay for f in recent_fresh]
@@ -1540,7 +1538,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
             if _TRACE:
                 import sys
                 print(f"tablao-portfolio yields={self.yields} spent={[round(t) for t in spent]}"
-                      f" gain={gain} complete={complete} rejected={self.rejected} restarts={self.genetic_restarts} errors={self.genetic_errors} held={self.held} grafts={self.grafts} beats={self.beats} pool={len(self._pool)} aims={self.aims} links={self.links} thickened={self.thickened} thin={len(self._keepers)} chains_left={len(self._chains_left)}/{self._chain_count} reached={len(self._reached)}/{len(self._goals.all)} steered={(self._guide.steered, self._guide.led, self._guide.turns, self._guide.rates) if self._guide else None} kinds={kinds} barren={[round(b) for b in barren]} mb={_footprint_mb()} grown={len(self._sampler._grown)}", file=sys.stderr)
+                      f" gain={gain} complete={complete} rejected={self.rejected} restarts={self.genetic_restarts} errors={self.genetic_errors} held={self.held} grafts={self.grafts} beats={self.beats} pool={len(self._pool)} aims={self.aims} links={self.links} thickened={self.thickened} thin={len(self._keepers)} chains_left={len(self._chains_left)}/{self._chain_count} reached={len(self._reached)}/{len(self._goals.all)} steered={(self._guide.steered, self._guide.led, self._guide.turns) if self._guide else None} kinds={kinds} barren={[round(b) for b in barren]} mb={_footprint_mb()} grown={len(self._sampler._grown)}", file=sys.stderr)
             # Directed growth: every `_GROW_EVERY` seconds, classes aimed at unused edges.
             if self._grow and time.monotonic() >= next_growth:
                 growing = time.monotonic()
@@ -1593,8 +1591,6 @@ class TablaoAlgorithm(GeneticAlgorithm):
             gain[pick] += found
             # Recent progress counts most: both tallies decay with the time that passed.
             taken = time.monotonic() - started - self._waited
-            if self._guide is not None:
-                self._guide.credit(found, taken)
             decay = math.exp(-taken / _HORIZON)
             recent_gain[:] = [g * decay for g in recent_gain]
             recent_spent[:] = [t * decay for t in recent_spent]

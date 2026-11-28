@@ -10,9 +10,7 @@ from fandango.evolution.algorithm.tablao.guide import (
     _CHANCE,
     _LEAD,
     _LED,
-    _STEER,
     _STEERS,
-    _WARM,
     Guide,
     guided,
 )
@@ -196,7 +194,7 @@ def test_algorithm_steers_the_derivations_of_its_sources():
     for _ in range(30):
         next(outputs)
     # Whichever sources had the turns, their derivations were steered to the kinds, in the
-    # turns that steer: those after the first output (`_WARM`).
+    # turns after the first output (`Guide.pick`).
     called = {goal for goal in guide.asked if goal[0] == "a" and goal[1] == "<item>"}
     assert len(called) >= 4 and guide.steered >= len(called)
     assert guide.turns[_CHANCE] >= 1 and guide.turns[_LEAD] >= 1
@@ -228,11 +226,6 @@ def test_turn_derives_in_the_way_it_was_given():
             guide.begin()
             grammar.fuzz()
     assert guide.steered == guide.led == 0
-    guide.mode = _STEER
-    with guided(guide):
-        for _ in range(20):
-            grammar.fuzz()
-    assert guide.steered > 0 and guide.led == 0
     # Only the deep option is left: the derivations are led there.
     reached |= {goal for goal in goals.all if not goals.describe(goal).endswith("'q'")}
     guide.mode = _LEAD
@@ -241,56 +234,15 @@ def test_turn_derives_in_the_way_it_was_given():
         for _ in range(20):
             guide.turn()
             grammar.fuzz()
-    assert guide.led > 0
+    assert guide.steered > 0 and guide.led > 0
 
 
-def test_turns_take_the_way_that_finds_most_per_second():
+def test_turns_are_left_to_chance_until_the_first_output():
     _grammar, goals, guide, reached = _guide(KINDS)
-    first = []
-    for _ in range(3):
-        first.append(guide.pick())
-        guide.credit(0, 1.0)  # no output yet
+    assert [guide.pick() for _ in range(3)] == [_CHANCE] * 3
     reached.add(next(iter(goals.all)))  # the first output
-    for _ in range(_WARM):
-        first.append(guide.pick())
-        guide.credit(50, 1.0)  # the first outputs bring many goals: not judged
-    # Turns left to chance until the first output, then led ones.
-    assert first == [_CHANCE] * 3 + [_LEAD] * _WARM
-    assert guide.rates[_CHANCE] == guide.rates[_LEAD]
-    picked = []
-    for _ in range(300):
-        mode = guide.pick()
-        picked.append(mode)
-        # Steering finds three goals a second, the other ways one.
-        guide.credit(3 if mode == _STEER else 1, 1.0)
-    assert picked.count(_STEER) > 0.8 * len(picked)
-    assert picked[-100:].count(_STEER) > 90
-    # Every way had turns of its own before the best one took over.
-    assert set(picked[:30]) == {_CHANCE, _STEER, _LEAD}
-    rates = guide.rates
-    assert rates[_STEER] > rates[_CHANCE] and rates[_STEER] > rates[_LEAD]
-    # When steering stops paying, the run turns to another way.
-    later = []
-    for _ in range(300):
-        mode = guide.pick()
-        later.append(mode)
-        guide.credit(0 if mode == _STEER else 2, 1.0)
-    assert later[-100:].count(_STEER) < 10
+    assert [guide.pick() for _ in range(3)] == [_LEAD] * 3
+    assert guide.turns == [3, 3]
     # A new run starts over.
     guide.reset(set())
-    assert guide.turns == [0, 0, 0] and guide.pick() == _CHANCE
-    assert guide.pick() == _CHANCE  # still no output
-
-
-def test_short_run_settles_on_the_best_way_within_a_few_turns():
-    """Some fifty turns, as in a run that asks for 200 outputs of XML: once the first are
-    done, the way that finds most takes most of the rest."""
-    _grammar, goals, guide, reached = _guide(KINDS)
-    reached.add(next(iter(goals.all)))
-    picked = []
-    for _ in range(50):
-        mode = guide.pick()
-        picked.append(mode)
-        # Leading finds ten goals in a turn of 0.03 seconds; the others two.
-        guide.credit(10 if mode == _LEAD else 2, 0.03)
-    assert picked[_WARM:].count(_LEAD) > 0.7 * (50 - _WARM)
+    assert guide.turns == [0, 0] and guide.pick() == _CHANCE
