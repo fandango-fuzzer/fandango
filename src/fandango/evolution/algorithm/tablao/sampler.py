@@ -1059,7 +1059,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
         self._sampler_args = (grammar, constraints, start_symbol, dict(tablao_options or {}))
         self._hard = [c for c in constraints if isinstance(c, Constraint)]
         options = dict(tablao_options or {})
-        self._variants_per_output = options.pop("variants", _VARIANTS)
+        self._variants_per_output = options.pop(
+            "variants", int(os.environ.get("TABLAO_VARIANTS", _VARIANTS)))
         # With `portfolio` Fandango's own algorithm takes turns with the partition sampler.
         self._portfolio = options.pop("portfolio", not os.environ.get("TABLAO_ALONE"))
         # Add classes for the regions Fandango's algorithm reaches first (`PartitionSampler.grow`).
@@ -1068,6 +1069,13 @@ class TablaoAlgorithm(GeneticAlgorithm):
         self._graft = options.pop("graft", not os.environ.get("TABLAO_NO_GRAFT"))
         # Steer derivations to the options no output has taken (`guide.py`).
         guide = options.pop("guide", not os.environ.get("TABLAO_NO_GUIDE"))
+        # Ablations: a run without one of its sources, without the feedback of the
+        # specification's code, or with its outputs put out in the order they are made.
+        self._partition = options.pop("partition", not os.environ.get("TABLAO_NO_PARTITION"))
+        self._genetic = options.pop("genetic", not os.environ.get("TABLAO_NO_GENETIC"))
+        self._scheduling = options.pop("pool", not os.environ.get("TABLAO_NO_POOL"))
+        self._order = options.pop("order", not os.environ.get("TABLAO_NO_ORDER"))
+        code = options.pop("code", not os.environ.get("TABLAO_NO_CODE"))
         if self._portfolio:
             # The other sources put out while the classes prove themselves, so inference
             # draws no trials (`PartitionSampler`'s `use_trials`).
@@ -1119,6 +1127,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
         self.genetic_restarts = 0
         self.genetic_errors: dict[str, int] = {}
         self.held = 0  # outputs of Fandango's algorithm kept back as repeats
+        # The kinds of the sources of the present run, in their order.
+        self.kinds: list[str] = []
         # The options and iteration counts of the grammar, for the order of the outputs,
         # and the outputs left out because others that brought something new took their
         # places (`_generated`).
@@ -1128,7 +1138,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
         self._guide = Guide(self._goals, grammar) if self._portfolio and guide else None
         # The specification's helper code, and for the outputs checked in the present turn
         # the lines and branches of it that the check of each one ran (`speccode.py`).
-        self._watch = SpecCode(grammar)
+        self._watch = SpecCode(grammar, enabled=code)
         self._code_of: dict[int, tuple[DerivationTree, frozenset[Goal]]] = {}
         # Aims: the options and iteration counts the outputs made have taken, per goal
         # not taken its failed tries and the number of outputs from which it is tried
@@ -1269,7 +1279,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
         without a number of outputs asked for, and that of `_ordered` with one."""
         made = self._made(max_generations)
         try:
-            if self.desired_solutions is None:
+            if self.desired_solutions is None or not self._order:
                 yield from (tree for tree in made if tree is not None)
             else:
                 yield from self._ordered(made, self.desired_solutions)
@@ -1355,16 +1365,19 @@ class TablaoAlgorithm(GeneticAlgorithm):
         """The outputs of `generate` as they are made, and None as each turn begins."""
         draws = None if max_generations is None else max_generations * self._population_size
         self._put, self._ran, self._fresh_at = 0, 0.0, 0.0
-        sources = [self._partition_outputs()]
-        kinds = ["partition"]
+        sources = [self._partition_outputs()] if self._partition or not self._portfolio else []
+        kinds = ["partition"] if sources else []
         if self._portfolio:
-            sources.append(self._genetic_outputs())
-            kinds.append("genetic")
+            if self._genetic:
+                sources.append(self._genetic_outputs())
+                kinds.append("genetic")
             if self._graft:
                 sources.append(self._graft_outputs())
                 kinds.append("graft")
-            sources.append(self._scheduled_outputs())
-            kinds.append("pool")
+            if self._scheduling:
+                sources.append(self._scheduled_outputs())
+                kinds.append("pool")
+        self.kinds = list(kinds)
         # The first output of each of the partition sampler's classes stands for the class,
         # and a graft uses a grammar edge no output has used: both are always put out.
         directed = [kind != "genetic" for kind in kinds]
@@ -1540,15 +1553,16 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 print(f"tablao-portfolio yields={self.yields} spent={[round(t) for t in spent]}"
                       f" gain={gain} complete={complete} rejected={self.rejected} restarts={self.genetic_restarts} errors={self.genetic_errors} held={self.held} grafts={self.grafts} beats={self.beats} pool={len(self._pool)} aims={self.aims} links={self.links} thickened={self.thickened} thin={len(self._keepers)} chains_left={len(self._chains_left)}/{self._chain_count} reached={len(self._reached)}/{len(self._goals.all)} steered={(self._guide.steered, self._guide.led, self._guide.turns) if self._guide else None} kinds={kinds} barren={[round(b) for b in barren]} mb={_footprint_mb()} grown={len(self._sampler._grown)}", file=sys.stderr)
             # Directed growth: every `_GROW_EVERY` seconds, classes aimed at unused edges.
-            if self._grow and time.monotonic() >= next_growth:
+            if self._grow and "partition" in kinds and time.monotonic() >= next_growth:
                 growing = time.monotonic()
                 # The classes it adds are judged by what the grammar derives by itself.
                 with (self._guide.paused() if self._guide is not None
                       else contextlib.nullcontext()):
                     self._sampler.grow_toward(seen)
                 # Building classes is the sampler's work: it counts toward its share.
-                spent[0] += time.monotonic() - growing
-                recent_spent[0] += time.monotonic() - growing
+                at = kinds.index("partition")
+                spent[at] += time.monotonic() - growing
+                recent_spent[at] += time.monotonic() - growing
                 if _TRACE:
                     import sys
                     print(f"tablao-grow {time.monotonic() - growing:.1f}s", file=sys.stderr)

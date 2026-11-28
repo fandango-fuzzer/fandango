@@ -1004,3 +1004,46 @@ def test_occurrences_are_worked_out_once_per_grammar():
     other = specialize(grammar, NonTerminal("<body>"), 0)
     assert NonTerminal("<rich>") not in _most(other, start)
     assert _most(grammar, start)[NonTerminal("<rich>")] == 4.0
+
+
+def test_ablations_leave_out_one_piece_each(monkeypatch):
+    grammar, constraints, hard = _spec(PAIRS)
+    for name in ("TABLAO_ALONE", "TABLAO_NO_GRAFT", "TABLAO_NO_PARTITION", "TABLAO_NO_GENETIC",
+                 "TABLAO_NO_POOL", "TABLAO_NO_ORDER", "TABLAO_NO_CODE", "TABLAO_VARIANTS"):
+        monkeypatch.delenv(name, raising=False)
+
+    def first(env, outputs=6):
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+        random.seed(3)
+        algorithm = TablaoAlgorithm(grammar, constraints)
+        made = algorithm.generate()
+        trees = [next(made) for _ in range(outputs)]
+        made.close()
+        for name in env:
+            monkeypatch.delenv(name)
+        assert all(all(_meets(c, tree) for c in hard) for tree in trees)
+        return algorithm
+
+    assert first({}).kinds == ["partition", "genetic", "graft", "pool"]
+    assert first({"TABLAO_NO_PARTITION": "1"}).kinds == ["genetic", "graft", "pool"]
+    assert first({"TABLAO_NO_GENETIC": "1"}).kinds == ["partition", "graft", "pool"]
+    assert first({"TABLAO_NO_POOL": "1"}).kinds == ["partition", "genetic", "graft"]
+    assert first({"TABLAO_NO_GRAFT": "1"}).kinds == ["partition", "genetic", "pool"]
+    # On its own the sampler keeps its source whatever the other switches say.
+    assert first({"TABLAO_ALONE": "1", "TABLAO_NO_PARTITION": "1"}).kinds == ["partition"]
+    assert first({"TABLAO_VARIANTS": "0"})._variants_per_output == 0
+    assert first({"TABLAO_NO_CODE": "1"})._watch._codes == []
+
+    # Without the order, the outputs asked for go out as they are made.
+    monkeypatch.setenv("TABLAO_NO_ORDER", "1")
+    algorithm = TablaoAlgorithm(grammar, constraints)
+    algorithm.desired_solutions = 3
+
+    def ordered(*_args, **_kwargs):
+        raise AssertionError("ordered")
+
+    algorithm._ordered = ordered
+    made = algorithm.generate()
+    assert all(next(made) is not None for _ in range(3))
+    made.close()

@@ -72,7 +72,8 @@ def _slot() -> bool:
 class SpecCode:
     """The helper functions of a specification, and what a check of an output runs of them."""
 
-    def __init__(self, grammar: Grammar) -> None:
+    def __init__(self, grammar: Grammar, enabled: bool = True) -> None:
+        """`enabled=False` watches nothing (an ablation): no check records a line or branch."""
         found: set[types.CodeType] = set()
 
         def add(code: types.CodeType) -> None:
@@ -89,7 +90,7 @@ class SpecCode:
                 code = getattr(getattr(value, "__func__", value), "__code__", None)
                 if isinstance(code, types.CodeType):
                     add(code)
-        self._codes = sorted(found, key=lambda code: (code.co_firstlineno, code.co_name))
+        self._codes = sorted(found, key=lambda code: (code.co_firstlineno, code.co_name)) if enabled else []
         self._open = 0
 
     @property
