@@ -7,7 +7,8 @@
 
 `run` asks each version (a tag and where its sources are: a commit, WORK for the working
 tree as it is now, or the path of a `src` directory; `:simple` after it for Fandango's own
-algorithm instead of Tablao) for `--asked` outputs of each specification with each seed. The versions of one specification, number and seed run at the
+algorithm instead of Tablao; `%VAR=VALUE` after that, once or more, for environment
+variables of this version alone, such as `noguide=4bd26a4d%TABLAO_NO_GUIDE=1`) for `--asked` outputs of each specification with each seed. The versions of one specification, number and seed run at the
 same time, so that they share the load of the machine (`--side` of them at a time, in the
 order of the tags, where all at once would hold too much memory); `--groups` such sets run
 at once. `--env` sets environment variables for every run (the same for all versions),
@@ -146,7 +147,8 @@ def ceiling(process, megabytes: int, over: threading.Event) -> None:
 
 
 def one(args, name: str, tag: str, src: str, arm: str, spec: str, asked: int,
-        seed: int) -> None:
+        seed: int, own: tuple[str, ...] = ()) -> None:
+    env = [*args.env, *own]
     out = os.path.join(HOME, name, tag, f"{spec}_{asked}_s{seed}")
     shutil.rmtree(out, ignore_errors=True)
     os.makedirs(os.path.dirname(out), exist_ok=True)
@@ -159,7 +161,7 @@ def one(args, name: str, tag: str, src: str, arm: str, spec: str, asked: int,
     with open(out + ".log", "w") as log:
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT,
                                    env={**os.environ, "PYTHONHASHSEED": "1",
-                                        **dict(item.split("=", 1) for item in args.env)})
+                                        **dict(item.split("=", 1) for item in env)})
         timer = threading.Timer(args.minutes * 60, process.terminate)
         timer.start()
         over = threading.Event()
@@ -174,7 +176,7 @@ def one(args, name: str, tag: str, src: str, arm: str, spec: str, asked: int,
     slept = (time.time() - wall) - seconds
     made = sorted(os.path.getmtime(path) for path in glob.glob(os.path.join(out, "*.pickle")))
     row = {"name": name, "tag": tag, "arm": arm, "spec": spec, "asked": asked,
-           "env": " ".join(args.env),
+           "env": " ".join(env),
            "seed": seed, "exit": process.returncode, "seconds": round(seconds, 1),
            "first": round(made[0] - wall, 1) if made else None,
            "slept": round(slept) if slept > 5 else 0,
@@ -202,11 +204,13 @@ def run(args) -> None:
     os.makedirs(os.path.join(HOME, args.name), exist_ok=True)
     tags = []
     for item in args.tags:
+        # NAME=WHERE[:ALGORITHM][%VAR=VALUE...]: the variables are this version's own.
+        item, *own = item.split("%")
         tag, where = item.split("=", 1)
         where, _, arm = where.partition(":")
-        tags.append((tag, sources(tag, where), arm or "tablao"))
+        tags.append((tag, sources(tag, where), arm or "tablao", tuple(own)))
     with open(os.path.join(HOME, args.name, "tags.json"), "w") as fp:
-        json.dump({tag: [src, arm] for tag, src, arm in tags}, fp)
+        json.dump({tag: [src, arm, list(own)] for tag, src, arm, own in tags}, fp)
     sets = [(spec, asked, seed) for asked in args.asked for spec in args.specs
             for seed in args.seeds]
     gate = threading.Semaphore(args.groups)
@@ -217,8 +221,8 @@ def run(args) -> None:
                 print(f"waiting: {why}", flush=True)
                 time.sleep(20 if args.below else 60)
             side = [threading.Thread(target=one, args=(args, args.name, tag, src, arm, spec,
-                                                       asked, seed))
-                    for tag, src, arm in tags]
+                                                       asked, seed, own))
+                    for tag, src, arm, own in tags]
             # All at once, or `--side` at a time where their memory adds up to too much.
             size = args.side or len(side)
             for start in range(0, len(side), size):
