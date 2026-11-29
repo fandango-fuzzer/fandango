@@ -1012,7 +1012,7 @@ def test_ablations_leave_out_one_piece_each(monkeypatch):
     grammar, constraints, hard = _spec(PAIRS)
     for name in ("TABLAO_ALONE", "TABLAO_NO_GRAFT", "TABLAO_NO_PARTITION", "TABLAO_NO_GENETIC",
                  "TABLAO_NO_ORDER", "TABLAO_VARIANTS", "TABLAO_RENEW",
-                 "TABLAO_RELAY"):
+                 "TABLAO_RELAY", "TABLAO_RECOUNT", "TABLAO_COUNTS"):
         monkeypatch.delenv(name, raising=False)
 
     def first(env, outputs=6):
@@ -1037,6 +1037,8 @@ def test_ablations_leave_out_one_piece_each(monkeypatch):
     assert first({"TABLAO_VARIANTS": "0"})._variants_per_output == 0
     assert first({})._renew == "" and first({"TABLAO_RENEW": "seeded"})._renew == "seeded"
     assert not first({})._relay and first({"TABLAO_RELAY": "1"})._relay
+    assert not first({})._recounting and first({"TABLAO_RECOUNT": "1"})._recounting
+    assert not first({})._counting and first({"TABLAO_COUNTS": "1"})._counting
 
     # Without the order, the outputs asked for go out as they are made.
     monkeypatch.setenv("TABLAO_NO_ORDER", "1")
@@ -1149,3 +1151,82 @@ def test_copies_wait_while_the_sources_find_options(monkeypatch):
     assert algorithm._move_goal_cost("redraw") == 4.0
     algorithm._moves["redraw"][3] = 4.0
     assert algorithm._move_goal_cost("redraw") == 0.5
+
+
+# A count read from a field that a constraint also names.
+COUNTED = r"""
+<start> ::= <n> <items> <tag>
+<n> ::= rb'[\x00-\x03]'
+<items> ::= <item>{bytes(<n>)[0]}
+<item> ::= b'x'
+<tag> ::= rb'[\x00-\x09]'
+where bytes(<tag>)[0] == bytes(<n>)[0] + 1
+"""
+
+
+def test_copies_set_the_fields_constraints_name(monkeypatch):
+    from fandango.evolution.algorithm.tablao import sampler as module
+
+    grammar, constraints, hard = _spec(COUNTED)
+    random.seed(5)
+    algorithm = TablaoAlgorithm(grammar, constraints, tablao_options={"recount": True})
+    made = algorithm.generate()
+    tree = next(made)
+    made.close()
+    pool = [node for node in module._subtrees(tree) if algorithm._settable(node)]
+    # The field the count is read from and the field the constraint works out from it
+    # (and the elements, which the count names).
+    assert {node.symbol.name() for node in pool} <= {"<n>", "<tag>", "<item>"}
+    assert {"<n>", "<tag>"} <= {node.symbol.name() for node in pool}
+    counts = set()
+    for _ in range(60):
+        copy = algorithm._mended(algorithm._recount(tree, pool))
+        if copy is None or not algorithm._passes(copy):
+            continue
+        assert all(_meets(c, copy) for c in hard)
+        counts.add(sum(1 for node in module._subtrees(copy)
+                       if node.symbol.is_non_terminal and node.symbol.name() == "<item>"))
+    # A redraw leaves both fields as they are; a repair after setting one gives the
+    # repetition other counts.
+    assert len(counts) >= 3
+    tries = algorithm._recounted
+    assert sum(t for t, _ in tries.values()) == 60
+    # Numbers with few set places, as long as the field, in its byte order.
+    for old in (b"\x00\x00\x00\x05", b"\x05\x00", b"\x07", bytes(12)):
+        assert all(len(module._count_value(old)) == len(old) for _ in range(50))
+    monkeypatch.setattr(module.random, "random", lambda: 0.45)
+    assert module._count_value(b"\x00\x05") == b"\x00\x00"
+
+
+def test_copies_aim_at_the_computed_counts_no_output_took(monkeypatch):
+    from fandango.evolution.algorithm.tablao import sampler as module
+
+    grammar, constraints, hard = _spec(COUNTED)
+    random.seed(7)
+    algorithm = TablaoAlgorithm(grammar, constraints, tablao_options={"counts": True})
+    made = algorithm.generate()
+    tree = next(made)
+    made.close()
+    due = algorithm._counts_due(tree, set())
+    assert due and all(goal[:2] == ("r", "<items>") for goal in due)
+    taken = algorithm._goals.of(tree)
+    copies = [(goal, algorithm._counted_copy(tree, [goal])) for goal in due if goal not in taken]
+    # A repair may set the count back (here it can work <n> out from <tag>).
+    assert any(copy is not None for _, copy in copies)
+    for goal, copy in copies:
+        if copy is not None:
+            assert goal in algorithm._goals.of(copy)
+            assert all(_meets(c, copy) for c in hard)
+        else:
+            assert algorithm._count_fails[goal] >= 1
+    # What outputs took is not due, nor what no value of the field gives after one try.
+    assert algorithm._counts_due(tree, set(due)) == []
+    goal = due[0]
+
+    def unread(self, tree, goal, mender):
+        self._aim_miss = "unread"
+
+    monkeypatch.setattr(TablaoAlgorithm, "_aimed_at", unread)
+    assert algorithm._counted_copy(tree, [goal]) is None
+    assert goal not in algorithm._counts_due(tree, set())
+    assert algorithm._counted_copy(tree, []) is None

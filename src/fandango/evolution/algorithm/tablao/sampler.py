@@ -1076,6 +1076,15 @@ class TablaoAlgorithm(GeneticAlgorithm):
         # Copies are judged by the options and iteration counts they find, against what a
         # new output of a source finds, until the sources stop finding them (`_variants`).
         self._relay = options.pop("relay", bool(os.environ.get("TABLAO_RELAY")))
+        # Copies in which a field that a constraint or a computed count names takes a new
+        # value, the tree then repaired (`_recount`); per field, its tries and finds.
+        self._recounting = options.pop("recount", bool(os.environ.get("TABLAO_RECOUNT")))
+        self._recounted: dict[str, list[float]] = {}
+        self._recount_last = ""
+        # Copies aimed at a computed count no output has taken (`_counted_copy`).
+        self._counting = options.pop("counts", bool(os.environ.get("TABLAO_COUNTS")))
+        self._count_goals: list | None = None
+        self._count_fails: dict = {}
         # Fandango's algorithm starts over from a new population once its outputs have
         # stopped bringing anything (`_genetic_outputs`): "fresh" from random draws, "seeded"
         # with outputs of the run that hold what the fewest outputs hold. Off with "".
@@ -1117,7 +1126,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
         self._donors: collections.deque[_Parts] = collections.deque(maxlen=_DONORS)
         self._moves = {name: [0.0, 0.0, 0.0, 0.0]
                        for name in ("redraw", "splice", "resize", "redraw mended",
-                                    "splice mended", "resize mended", "values")}
+                                    "splice mended", "resize mended", "recount mended",
+                                    "count", "values")}
         # Seconds a new shape costs now over all outputs, seconds a find costs through a
         # new output of a source, what a new shape is worth beside a new option or
         # iteration count (`_find`), and the time the current turn spent on copies with
@@ -1614,7 +1624,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 import sys
                 print(f"tablao-shapes {self.shape_tally} distinct={len(shapes)} moves={self._moves}"
                       f" fresh_cost={self._fresh_cost:.4f} original_cost={self._original_cost:.4f} goal_cost={self._goal_cost:.4f}"
-                      f" value_cost={self._move_cost('values'):.4f} taking_cost={self._taking_cost:.4f}",
+                      f" value_cost={self._move_cost('values'):.4f} taking_cost={self._taking_cost:.4f}"
+                      f" recounted={sorted(self._recounted.items(), key=lambda kv: -kv[1][1])[:6]}",
                       file=sys.stderr)
 
             gain[pick] += found
@@ -2688,6 +2699,15 @@ class TablaoAlgorithm(GeneticAlgorithm):
             # without one.
             for name, move in list(moves.items()):
                 moves[name + " mended"] = lambda move=move: self._mended(move())
+            if self._recounting:
+                counted = [node for node in _subtrees(tree) if self._settable(node)]
+                if counted:
+                    moves["recount mended"] = lambda: self._mended(self._recount(tree, counted))
+            if self._counting:
+                due = self._counts_due(tree, reached)
+                if due:
+                    moves["count"] = lambda: self._counted_copy(
+                        tree, [goal for goal in due if goal not in got])
         spares: list[tuple[DerivationTree, set[tuple[str, str]], int, bool]] = []
         spare_moves: list[str] = []
         made = 0
@@ -2731,6 +2751,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
             got |= new
             tally[0] += self._find(len(new), True)
             tally[3] += len(new)
+            if move == "recount mended":
+                self._recounted[self._recount_last][1] += self._find(len(new), True)
             misses = 0
             made += 1
             self.made_by = move
@@ -2828,9 +2850,11 @@ class TablaoAlgorithm(GeneticAlgorithm):
     def _move_cost(self, name: str) -> float:
         """Seconds a find costs through the move `name`, so far (`_find`); for the copies
         with fresh values, seconds a valid copy costs. A move that has found nothing yet
-        counts half a new shape."""
+        counts half a new shape; one after options and counts (`_counted_copy`,
+        `_recount`), half a count."""
         found, _, seconds = self._moves[name][:3]
-        return seconds / max(found, 0.5 if name == "values" else self._find(0, True) / 2)
+        return seconds / max(found, 0.5 if name in ("values", "count", "recount mended")
+                             else self._find(0, True) / 2)
 
     def _move_goal_cost(self, name: str) -> float:
         """Seconds an option or iteration count no output had taken costs through the move
@@ -2905,6 +2929,97 @@ class TablaoAlgorithm(GeneticAlgorithm):
         else:
             return None
         return tree.replace_multiple(self._sampler_args[0], [(parent, changed)])
+
+    def _counts_due(self, tree: DerivationTree, reached: set) -> list:
+        """The computed counts that no output has taken, in the rules `tree` holds, that
+        have not failed `_AIM_FAILS` times."""
+        if self._count_goals is None:
+            from fandango.language.grammar.nodes.repetition import Repetition
+
+            grammar = self._sampler_args[0]
+            places = {(symbol.name(), place) for symbol, rule in grammar.rules.items()
+                      for place, node in enumerate(rule_nodes(rule))
+                      if isinstance(node, Repetition) and node.bounds_constraint is not None}
+            self._count_goals = sorted(g for g in self._goals.all
+                                       if g[0] == "r" and (g[1], g[2]) in places)
+        if not self._count_goals:
+            return []
+        names = {node.symbol.name() for node in _subtrees(tree) if node.symbol.is_non_terminal}
+        fails = self._count_fails
+        return [goal for goal in self._count_goals if goal[1] in names
+                and goal not in reached and fails.get(goal, 0) < _AIM_FAILS]
+
+    def _counted_copy(self, tree: DerivationTree, due: list) -> DerivationTree | None:
+        """A copy of `tree` aimed at one of the computed counts `due` (`_aimed_at`), the one
+        that has failed least, or None.
+
+        An aim waits until the sources stop finding options and counts by themselves
+        (`_aim_target`), and in a run of a few minutes they may never stop: an ICC run
+        aimed at nothing in 160 seconds. A computed count, though, is one no draw of a
+        source chooses, since the count is read from a field. As a move of the copies it is
+        tried while its finds cost no more than those of the sources.
+        """
+        mender = self._sampler.mender
+        if mender is None or not due:
+            return None
+        fails = self._count_fails
+        least = min(fails.get(goal, 0) for goal in due)
+        goal = random.choice([goal for goal in due if fails.get(goal, 0) == least])
+        try:
+            variant = self._aimed_at(tree, goal, mender)
+        except Exception:
+            variant = None
+        if variant is None:
+            # As after an aim (`_aim`): a count that no value of the field gives is given up.
+            fails[goal] = fails.get(goal, 0) + (
+                _AIM_FAILS if self._aim_miss == "unread" else
+                2 if self._aim_miss == "undone" else 1)
+        return variant
+
+    def _settable(self, node: DerivationTree) -> bool:
+        """Whether `node` is a field that a constraint or a computed count names, short
+        enough to set (`_recount`), and not a generator's."""
+        return (node.parent is not None and node.symbol.is_non_terminal
+                and node.symbol.name() in self._named and not node.read_only
+                and not node.sources and len(node.to_bytes()) <= _RECOUNT_WIDTH)
+
+    def _recount(self, tree: DerivationTree, pool: list[DerivationTree]) -> DerivationTree | None:
+        """A copy of `tree` in which one field of `pool`, named by a constraint or a
+        computed count, takes a new value, or None.
+
+        The repair after the move (`_mended`) then settles what the field decides: the
+        counts read from it, and the fields a constraint works out from it. No other move
+        changes such a field: it is not free, so a redraw leaves it, and a repair keeps the
+        value it has while its constraints hold. In ICC a tag's size is worked out from the
+        size it states (`fix_size`: the header and 0 to 16 elements, by that size modulo
+        17), and the element counts of the arrays are read from it; in 160 seconds the
+        outputs took 51% of the iteration counts.
+
+        Half the time a field of bytes becomes a number with few set places
+        (`_count_value`); otherwise, and where the field's rule takes none of those, it is
+        drawn from its rule. A field the repair puts back as it was (a checksum, an offset)
+        finds nothing, and fields are chosen by their finds per try.
+        """
+        grammar = self._sampler_args[0]
+        names: dict[str, list[DerivationTree]] = {}
+        for node in pool:
+            names.setdefault(node.symbol.name(), []).append(node)
+        tallies = [self._recounted.setdefault(name, [0.0, 0.0]) for name in names]
+        name = random.choices(list(names), [(found + 1) / (tries + 2) for tries, found in tallies])[0]
+        self._recount_last = name
+        self._recounted[name][0] += 1
+        node = random.choice(names[name])
+        old = node.to_bytes()
+        if node.contains_bytes() and random.random() < 0.5:
+            for _ in range(_RECOUNT_DRAWS):
+                value = _count_value(old)
+                new = None if value == old else grammar.parse(value, start=node.symbol)
+                if new is not None:
+                    return tree.replace_multiple(grammar, [(node, new)])
+        new = grammar.fuzz(node.symbol, max_nodes=max(50, 2 * _count(node)))
+        if new.to_bytes() == old:
+            return None
+        return tree.replace_multiple(grammar, [(node, new)])
 
     def _free(self, node: DerivationTree) -> bool:
         if node.parent is None or not node.symbol.is_non_terminal:
@@ -3487,6 +3602,42 @@ _EVALUATOR_NODES = 1_000_000
 # Copies drawn from each valid output, and failed copies in a row before moving on.
 _VARIANTS = 9
 _VARIANT_MISSES = 5
+# The longest field, in bytes, that `_recount` sets; the bytes it sets in a longer one or at
+# random, the small numbers it sets them to, and the place values a new number adds up.
+_RECOUNT_WIDTH = 24
+_RECOUNT_DRAWS = 6
+_RECOUNT_BYTES = 3
+_SMALL_NUMBERS = (0, 1, 2, 3, 4, 5, 8, 16, 17, 32, 64, 128, 255)
+_PLACE_VALUES = (1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 4096)
+
+
+def _count_value(old: bytes) -> bytes:
+    """New bytes for a field a computed count is read from, as long as `old`.
+
+    Counts are read from sizes, often split into the counts of blocks of 256, 16, 4 and 1
+    bytes, and from products of small fields (a thumbnail's width times its height). Each
+    count is wanted at none, one and several, so the field becomes a number with few set
+    places: none, one to three, or one to three powers of two added up, divided by 1, 2 or
+    3 for sizes read as a multiple of the field; in the byte order in which `old` is the
+    smaller number. Otherwise one to `_RECOUNT_BYTES` of its bytes become small numbers.
+    """
+    width = len(old)
+    pick = random.random()
+    if width == 0:
+        return old
+    if pick < 0.4 or width > 8:
+        out = bytearray(old)
+        for at in random.sample(range(width), random.randint(1, min(width, _RECOUNT_BYTES))):
+            out[at] = random.choice(_SMALL_NUMBERS)
+        return bytes(out)
+    order = "big" if int.from_bytes(old, "big") <= int.from_bytes(old, "little") else "little"
+    if pick < 0.5:
+        number = 0
+    elif pick < 0.6:
+        number = random.randint(1, 3)
+    else:
+        number = sum(random.sample(_PLACE_VALUES, random.randint(1, 3))) // random.choice((1, 1, 2, 3))
+    return min(number, 256 ** width - 1).to_bytes(width, order)
 
 
 def _quiet_evaluation_errors() -> None:
