@@ -1073,6 +1073,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
         self._partition = options.pop("partition", not os.environ.get("TABLAO_NO_PARTITION"))
         self._genetic = options.pop("genetic", not os.environ.get("TABLAO_NO_GENETIC"))
         self._order = options.pop("order", not os.environ.get("TABLAO_NO_ORDER"))
+        # Copies are judged by the options and iteration counts they find, against what a
+        # new output of a source finds, until the sources stop finding them (`_variants`).
+        self._relay = options.pop("relay", bool(os.environ.get("TABLAO_RELAY")))
         # Fandango's algorithm starts over from a new population once its outputs have
         # stopped bringing anything (`_genetic_outputs`): "fresh" from random draws, "seeded"
         # with outputs of the run that hold what the fewest outputs hold. Off with "".
@@ -1108,10 +1111,11 @@ class TablaoAlgorithm(GeneticAlgorithm):
         self._shapely = _shapely(grammar)
         self._shapes: set[int] = set()
         # Repetitions a copy may resize, the parts of earlier outputs copies may take, and
-        # each move's tally: what its copies found (`_find`), tries, seconds.
+        # each move's tally: what its copies found (`_find`), tries, seconds, and the
+        # options and iteration counts no output had taken among what they found.
         self._repetitions = _resizable(grammar)
         self._donors: collections.deque[_Parts] = collections.deque(maxlen=_DONORS)
-        self._moves = {name: [0.0, 0.0, 0.0]
+        self._moves = {name: [0.0, 0.0, 0.0, 0.0]
                        for name in ("redraw", "splice", "resize", "redraw mended",
                                     "splice mended", "resize mended", "values")}
         # Seconds a new shape costs now over all outputs, seconds a find costs through a
@@ -1120,6 +1124,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
         # fresh values.
         self._fresh_cost = math.inf
         self._original_cost = math.inf
+        # With `relay`: seconds an option or iteration count no output had taken costs
+        # through a new output of a source (`_variants`).
+        self._goal_cost = math.inf
         self._worth = 1.0
         self._fill_spent = 0.0
         # Every grammar edge an output can use: once all are used, only shapes are new.
@@ -1397,6 +1404,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
         shapes = self._shapes = set()
         fresh_seconds = fresh_made = 0.0
         source_seconds = source_found = 0.0
+        # Options and iteration counts the sources' own outputs found, and the seconds of
+        # the sources since one last did.
+        source_goals = sources_dry = 0.0
         taking = taken_by = 0.0
         # Time each source's copies may still take: a source's outputs deposit the time they
         # took, its copies draw on it (Fandango's algorithm puts out a generation at once).
@@ -1498,6 +1508,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 fresh_made *= decay
                 source_seconds = source_seconds * decay + taken
                 source_found *= decay
+                source_goals *= decay
+                sources_dry += taken
                 continue
             begun[pick] = True
             edges, shape = _profile(tree)
@@ -1532,6 +1544,13 @@ class TablaoAlgorithm(GeneticAlgorithm):
             source_found += self._find(len(brought - reached), fresh)
             self._original_cost = (source_seconds / source_found if source_found > 0
                                    else math.inf)
+            taken_new = len(brought - reached)
+            source_goals += taken_new
+            sources_dry = 0.0 if taken_new else sources_dry + budget
+            # Sources that have run `b` seconds without one find one per `b` seconds at
+            # most now, whatever they found before.
+            self._goal_cost = max(
+                source_seconds / source_goals if source_goals > 0 else math.inf, sources_dry)
             for variant, edges, shape, fresh in self._variants(tree, copying + credit[pick]):
                 if draws is not None:
                     if draws <= 0:
@@ -1594,7 +1613,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
             if _TRACE:
                 import sys
                 print(f"tablao-shapes {self.shape_tally} distinct={len(shapes)} moves={self._moves}"
-                      f" fresh_cost={self._fresh_cost:.4f} original_cost={self._original_cost:.4f}"
+                      f" fresh_cost={self._fresh_cost:.4f} original_cost={self._original_cost:.4f} goal_cost={self._goal_cost:.4f}"
                       f" value_cost={self._move_cost('values'):.4f} taking_cost={self._taking_cost:.4f}",
                       file=sys.stderr)
 
@@ -1616,6 +1635,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 complete = self._all_edges <= seen
             source_seconds *= decay
             source_found *= decay
+            source_goals *= decay
             fresh_seconds = fresh_seconds * decay + taken - self._fill_spent
             fresh_made = fresh_made * decay + sum(output[1] for output in outputs)
             self._fresh_cost = fresh_seconds / fresh_made if fresh_made > 0 else math.inf
@@ -2625,8 +2645,17 @@ class TablaoAlgorithm(GeneticAlgorithm):
         new shape, but early in a run a new output of a source finds options a copy does
         not: counted in shapes, copies were 850 of the 990 outputs a PHP run made for 200
         asked, and outputs asked for without copies covered 7 points more of the
-        alternatives after 200 and 4 more of the repetitions (nine specifications). A valid
-        copy that repeats a shape
+        alternatives after 200 and 4 more of the repetitions (nine specifications).
+
+        With `relay`, a move is tried while an option or iteration count no output had
+        taken costs less through it than through a new output of a source, new shapes
+        aside, and a source that has run `b` seconds without one is taken to find one per
+        `b` seconds: copies wait while the sources find options and take over once they
+        stop. Given equal time, a run without copies covered 4 points more of the
+        alternatives after 40 seconds than one with them, and 2 points fewer of the
+        repetitions after 300 (nine specifications, three seeds).
+
+        A valid copy that repeats a shape
         is set aside; such copies, then copies with fresh values in free fields, fill what
         is left of the `variants` copies while a repeat is cheap enough (`_REPEAT_WORTH`).
         Each phase ends after `_VARIANT_MISSES` failed or repeated copies in a row, or at
@@ -2667,7 +2696,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
             # A move is worth trying while a new shape costs less through it than through a
             # new output; now and then every move gets a try, so a move can come back.
             trying = random.random() < _MOVE_RETRY
-            names = [n for n in moves if trying or self._move_cost(n) <= self._original_cost]
+            names = [n for n in moves if trying or (
+                self._move_goal_cost(n) <= self._goal_cost if self._relay
+                else self._move_cost(n) <= self._original_cost)]
             if not names:
                 break
             move = random.choices(names, [1.0 / (self._move_cost(n) + 1e-6) for n in names])[0]
@@ -2699,6 +2730,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
             new = {goal for goal in self._taken_by(variant) if goal not in reached} - got
             got |= new
             tally[0] += self._find(len(new), True)
+            tally[3] += len(new)
             misses = 0
             made += 1
             self.made_by = move
@@ -2797,8 +2829,14 @@ class TablaoAlgorithm(GeneticAlgorithm):
         """Seconds a find costs through the move `name`, so far (`_find`); for the copies
         with fresh values, seconds a valid copy costs. A move that has found nothing yet
         counts half a new shape."""
-        found, _, seconds = self._moves[name]
+        found, _, seconds = self._moves[name][:3]
         return seconds / max(found, 0.5 if name == "values" else self._find(0, True) / 2)
+
+    def _move_goal_cost(self, name: str) -> float:
+        """Seconds an option or iteration count no output had taken costs through the move
+        `name`, so far. A move that has found none counts half of one."""
+        _, _, seconds, goals = self._moves[name]
+        return seconds / max(goals, 0.5)
 
     def _find(self, new: int, fresh: bool) -> float:
         """What an output found: `new` options and iteration counts no output had taken,

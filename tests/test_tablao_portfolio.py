@@ -1,6 +1,7 @@
 """Grafts, the place of repeats, and moves against fresh draws in the Tablao algorithm."""
 
 import gc
+import math
 import random
 import time
 
@@ -1010,7 +1011,8 @@ def test_occurrences_are_worked_out_once_per_grammar():
 def test_ablations_leave_out_one_piece_each(monkeypatch):
     grammar, constraints, hard = _spec(PAIRS)
     for name in ("TABLAO_ALONE", "TABLAO_NO_GRAFT", "TABLAO_NO_PARTITION", "TABLAO_NO_GENETIC",
-                 "TABLAO_NO_ORDER", "TABLAO_VARIANTS", "TABLAO_RENEW"):
+                 "TABLAO_NO_ORDER", "TABLAO_VARIANTS", "TABLAO_RENEW",
+                 "TABLAO_RELAY"):
         monkeypatch.delenv(name, raising=False)
 
     def first(env, outputs=6):
@@ -1034,6 +1036,7 @@ def test_ablations_leave_out_one_piece_each(monkeypatch):
     assert first({"TABLAO_ALONE": "1", "TABLAO_NO_PARTITION": "1"}).kinds == ["partition"]
     assert first({"TABLAO_VARIANTS": "0"})._variants_per_output == 0
     assert first({})._renew == "" and first({"TABLAO_RENEW": "seeded"})._renew == "seeded"
+    assert not first({})._relay and first({"TABLAO_RELAY": "1"})._relay
 
     # Without the order, the outputs asked for go out as they are made.
     monkeypatch.setenv("TABLAO_NO_ORDER", "1")
@@ -1109,3 +1112,40 @@ def test_fandangos_algorithm_starts_over_from_a_new_population(monkeypatch):
         assert all(all(_meets(c, seed) for c in hard) for seed in seeds)
         assert not {id(seed) for seed in seeds} & {id(tree) for tree in trees}
         assert {str(seed) for seed in seeds} <= {str(tree) for tree in trees}
+
+
+def test_copies_wait_while_the_sources_find_options(monkeypatch):
+    from fandango.evolution.algorithm.tablao import sampler as module
+
+    monkeypatch.setattr(module, "_MOVE_RETRY", 0.0)
+    grammar, constraints, hard = _spec(SEGMENTS)
+    random.seed(11)
+    algorithm = TablaoAlgorithm(grammar, constraints, tablao_options={"relay": True})
+    made = algorithm.generate()
+    tree = next(made)
+    made.close()
+    moves = [name for name in algorithm._moves if name != "values"]
+
+    def tried():
+        return sum(algorithm._moves[name][1] for name in moves)
+
+    algorithm._waited = 0.0
+    # A move that has not been tried costs nothing and gets a try. Each tried once, in a
+    # hundredth of a second, without finding an option: while an option costs less through
+    # a new output of a source, no move is tried.
+    for name in moves:
+        algorithm._moves[name] = [0.0, 1.0, 0.01, 0.0]
+    algorithm._goal_cost = 0.01
+    before = tried()
+    list(algorithm._variants(tree, time.monotonic() + 5))
+    assert tried() == before
+    # The sources have stopped finding options: the moves take over.
+    algorithm._goal_cost = math.inf
+    copies = list(algorithm._variants(tree, time.monotonic() + 5))
+    assert tried() > before and copies
+    assert all(all(_meets(c, copy[0]) for c in hard) for copy in copies)
+    # A move's cost of an option: its seconds over what it found, half of one at least.
+    algorithm._moves["redraw"][2:] = [2.0, 0.0]
+    assert algorithm._move_goal_cost("redraw") == 4.0
+    algorithm._moves["redraw"][3] = 4.0
+    assert algorithm._move_goal_cost("redraw") == 0.5
