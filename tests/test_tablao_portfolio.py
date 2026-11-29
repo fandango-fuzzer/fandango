@@ -40,6 +40,7 @@ from fandango.evolution.algorithm.tablao.sampler import (
     _GRAFT_OUT_TRIES,
     _GRAFT_SECONDS,
     _GRAFT_WAIT,
+    _RENEW_LEAST,
     PartitionSampler,
     TablaoAlgorithm,
     _meets,
@@ -1009,7 +1010,7 @@ def test_occurrences_are_worked_out_once_per_grammar():
 def test_ablations_leave_out_one_piece_each(monkeypatch):
     grammar, constraints, hard = _spec(PAIRS)
     for name in ("TABLAO_ALONE", "TABLAO_NO_GRAFT", "TABLAO_NO_PARTITION", "TABLAO_NO_GENETIC",
-                 "TABLAO_NO_ORDER", "TABLAO_VARIANTS"):
+                 "TABLAO_NO_ORDER", "TABLAO_VARIANTS", "TABLAO_RENEW"):
         monkeypatch.delenv(name, raising=False)
 
     def first(env, outputs=6):
@@ -1032,6 +1033,7 @@ def test_ablations_leave_out_one_piece_each(monkeypatch):
     # On its own the sampler keeps its source whatever the other switches say.
     assert first({"TABLAO_ALONE": "1", "TABLAO_NO_PARTITION": "1"}).kinds == ["partition"]
     assert first({"TABLAO_VARIANTS": "0"})._variants_per_output == 0
+    assert first({})._renew == "" and first({"TABLAO_RENEW": "seeded"})._renew == "seeded"
 
     # Without the order, the outputs asked for go out as they are made.
     monkeypatch.setenv("TABLAO_NO_ORDER", "1")
@@ -1045,3 +1047,65 @@ def test_ablations_leave_out_one_piece_each(monkeypatch):
     made = algorithm.generate()
     assert all(next(made) is not None for _ in range(3))
     made.close()
+
+
+def test_new_population_is_due_once_outputs_brought_nothing_as_long_as_it_took():
+    grammar, constraints, _hard = _spec(SEGMENTS)
+    algorithm = TablaoAlgorithm(grammar, constraints, tablao_options={"renew": "fresh"})
+    assert not algorithm._renew_due()  # no output of its population yet
+    algorithm._genetic_built = 2.0
+    algorithm._genetic_dry = _RENEW_LEAST - 1
+    assert not algorithm._renew_due()
+    algorithm._genetic_dry = _RENEW_LEAST
+    assert algorithm._renew_due()
+    algorithm._genetic_built = 3 * _RENEW_LEAST  # a population that took longer to build
+    assert not algorithm._renew_due()
+    algorithm._genetic_dry = 3 * _RENEW_LEAST
+    assert algorithm._renew_due()
+    off = TablaoAlgorithm(grammar, constraints)
+    off._genetic_built, off._genetic_dry = 0.0, 1e9
+    assert not off._renew_due()
+    with pytest.raises(ValueError):
+        TablaoAlgorithm(grammar, constraints, tablao_options={"renew": "often"})
+
+
+def test_fandangos_algorithm_starts_over_from_a_new_population(monkeypatch):
+    from fandango.evolution.algorithm import simple
+
+    grammar, constraints, hard = _spec(SEGMENTS)
+    populations = []
+
+    class Recorded(simple.SimpleGeneticAlgorithm):
+        def __init__(self, *args, initial_population=None, **kwargs):
+            populations.append(initial_population)
+            super().__init__(*args, initial_population=initial_population, **kwargs)
+
+    monkeypatch.setattr(simple, "SimpleGeneticAlgorithm", Recorded)
+    for renew in ("", "fresh", "seeded"):
+        populations.clear()
+        random.seed(9)
+        algorithm = TablaoAlgorithm(grammar, constraints, tablao_options={"renew": renew})
+        made = algorithm.generate()
+        trees = [next(made) for _ in range(20)]
+        # As if its outputs had brought nothing for long: at its next turn it starts over.
+        algorithm._genetic_built, algorithm._genetic_dry = 0.0, 1e9
+        for _ in range(300):
+            trees.append(next(made))
+            if algorithm.renewals:
+                break
+        trees += [next(made) for _ in range(20)]
+        made.close()
+        assert all(all(_meets(c, tree) for c in hard) for tree in trees)
+        if not renew:
+            assert algorithm.renewals == 0 and populations == [None]
+            continue
+        assert algorithm.renewals >= 1 and populations[0] is None
+        if renew == "fresh":
+            assert populations[1] is None
+            continue
+        # Half a population at most, copies of outputs of the run that meet the constraints.
+        seeds = populations[1]
+        assert 1 <= len(seeds) <= 50
+        assert all(all(_meets(c, seed) for c in hard) for seed in seeds)
+        assert not {id(seed) for seed in seeds} & {id(tree) for tree in trees}
+        assert {str(seed) for seed in seeds} <= {str(tree) for tree in trees}

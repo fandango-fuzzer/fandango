@@ -1073,6 +1073,12 @@ class TablaoAlgorithm(GeneticAlgorithm):
         self._partition = options.pop("partition", not os.environ.get("TABLAO_NO_PARTITION"))
         self._genetic = options.pop("genetic", not os.environ.get("TABLAO_NO_GENETIC"))
         self._order = options.pop("order", not os.environ.get("TABLAO_NO_ORDER"))
+        # Fandango's algorithm starts over from a new population once its outputs have
+        # stopped bringing anything (`_genetic_outputs`): "fresh" from random draws, "seeded"
+        # with outputs of the run that hold what the fewest outputs hold. Off with "".
+        self._renew = options.pop("renew", os.environ.get("TABLAO_RENEW", ""))
+        if self._renew not in ("", "fresh", "seeded"):
+            raise ValueError(f"renew must be '', 'fresh' or 'seeded', not {self._renew!r}")
         if self._portfolio:
             # The other sources put out while the classes prove themselves, so inference
             # draws no trials (`PartitionSampler`'s `use_trials`).
@@ -1126,6 +1132,12 @@ class TablaoAlgorithm(GeneticAlgorithm):
         self.made_by = ""
         self.genetic_restarts = 0
         self.genetic_errors: dict[str, int] = {}
+        # New populations of Fandango's algorithm (`renew`), the seconds of its own it has
+        # run and has run since its outputs last brought something, and the seconds its
+        # present population took to its first output (None before that).
+        self.renewals = 0
+        self._genetic_spent = self._genetic_dry = 0.0
+        self._genetic_built: float | None = None
         self.held = 0  # outputs of Fandango's algorithm kept back as repeats
         # The kinds of the sources of the present run, in their order.
         self.kinds: list[str] = []
@@ -1465,8 +1477,12 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 if pick < len(limits):
                     limits[pick] = nodes.MAX_REPETITIONS
                 nodes.MAX_REPETITIONS = limits[0] if limits else nodes.MAX_REPETITIONS
-            spent[pick] += time.monotonic() - started
-            credit[pick] = min(_CREDIT_MAX, credit[pick] + time.monotonic() - started)
+            own = time.monotonic() - started
+            spent[pick] += own
+            credit[pick] = min(_CREDIT_MAX, credit[pick] + own)
+            if kinds[pick] == "genetic":
+                self._genetic_spent += own
+                self._genetic_dry += own
             if draws is not None:
                 draws -= 1
             if tree is None:
@@ -1492,6 +1508,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
             # copies with new shapes go out.
             stands = directed[pick] and (kinds[pick] != "partition" or self._stands)
             brought = self._taken_by(tree)
+            if kinds[pick] == "genetic" and (fresh or not brought <= reached):
+                self._genetic_dry = 0.0
             if fresh or stands or self._repeats_welcome(made=True):
                 outputs = [(edges, fresh, "output", brought, tree)]
                 self.made_by = f"source {pick}"
@@ -1533,7 +1551,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
             if _TRACE:
                 import sys
                 print(f"tablao-portfolio yields={self.yields} spent={[round(t) for t in spent]}"
-                      f" gain={gain} complete={complete} rejected={self.rejected} restarts={self.genetic_restarts} errors={self.genetic_errors} held={self.held} grafts={self.grafts} aims={self.aims} links={self.links} thickened={self.thickened} thin={len(self._keepers)} chains_left={len(self._chains_left)}/{self._chain_count} reached={len(self._reached)}/{len(self._goals.all)} steered={(self._guide.steered, self._guide.led, self._guide.turns) if self._guide else None} kinds={kinds} barren={[round(b) for b in barren]} mb={_footprint_mb()} grown={len(self._sampler._grown)}", file=sys.stderr)
+                      f" gain={gain} complete={complete} rejected={self.rejected} restarts={self.genetic_restarts} renewals={self.renewals} errors={self.genetic_errors} held={self.held} grafts={self.grafts} aims={self.aims} links={self.links} thickened={self.thickened} thin={len(self._keepers)} chains_left={len(self._chains_left)}/{self._chain_count} reached={len(self._reached)}/{len(self._goals.all)} steered={(self._guide.steered, self._guide.led, self._guide.turns) if self._guide else None} kinds={kinds} barren={[round(b) for b in barren]} mb={_footprint_mb()} grown={len(self._sampler._grown)}", file=sys.stderr)
             # Directed growth: every `_GROW_EVERY` seconds, classes aimed at unused edges.
             if self._grow and "partition" in kinds and time.monotonic() >= next_growth:
                 growing = time.monotonic()
@@ -1654,8 +1672,16 @@ class TablaoAlgorithm(GeneticAlgorithm):
             yield tree
 
     def _genetic_outputs(self) -> Iterator[DerivationTree | None]:
-        """Fandango's genetic algorithm's novel solutions, gated like the sampler's."""
+        """Fandango's genetic algorithm's novel solutions, gated like the sampler's.
+
+        With `renew`, a new population takes the place of the present one once the
+        outputs of this source have brought no new shape and no option or iteration count
+        that no output had taken (`goals.py`) for as many seconds of its own as the present
+        population took to its first output, and `_RENEW_LEAST` at least
+        (`_renew_due`). A new population then costs about as much again as was lost.
+        """
         import copy
+        import gc
 
         from fandango.evolution.algorithm.simple import SimpleGeneticAlgorithm
 
@@ -1667,8 +1693,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
         except Exception:
             pass
         shrink_caches(constraints)
-        try:
-            genetic = SimpleGeneticAlgorithm(grammar, constraints, **self._ga_args)
+        def population(seeds: list[DerivationTree] | None):
+            genetic = SimpleGeneticAlgorithm(
+                grammar, constraints, initial_population=seeds or None, **self._ga_args)
             # Its fitness cache keeps 10,000 entries with their failing subtrees, which keep
             # whole candidates alive (several GB on PDF); a few populations' worth suffices,
             # and no more nodes than a million (`caches.py`).
@@ -1676,11 +1703,18 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 entries=4 * self._ga_args["population_size"], nodes=_EVALUATOR_NODES)
             # The constraints it made for itself (the repetition bounds) as well.
             shrink_caches(vars(genetic.evaluator))
+            self._genetic_built, self._genetic_dry = None, 0.0
+            return genetic, self._genetic_spent
+
+        try:
+            self._genetic_spent = 0.0
+            genetic, born = population(None)
             emitted = self._sampler._emitted
             barren = 0
             while True:
                 try:
-                    for tree in genetic.generate():
+                    run = genetic.generate()
+                    for tree in run:
                         barren = 0
                         key = str(tree)
                         # Fandango's algorithm can copy a part without renumbering its
@@ -1690,10 +1724,30 @@ class TablaoAlgorithm(GeneticAlgorithm):
                         tree = _separate_instances(tree)
                         if key in emitted or not self._passes(tree):
                             yield None
-                            continue
-                        emitted.add(key)
-                        yield _unlocked(tree, grammar)
-                    return
+                        else:
+                            if self._genetic_built is None:
+                                self._genetic_built = self._genetic_spent - born
+                            emitted.add(key)
+                            yield _unlocked(tree, grammar)
+                        if self._renew_due():
+                            break
+                    else:
+                        return
+                    # Its outputs have brought nothing for as long as this population took
+                    # to its first output: a new one costs about that much again.
+                    run.close()
+                    seeds = self._renewal_seeds() if self._renew == "seeded" else None
+                    del run
+                    genetic = None
+                    gc.collect()
+                    try:
+                        genetic, born = population(seeds)
+                    except Exception:
+                        if not seeds:
+                            raise
+                        genetic, born = population(None)
+                    self.renewals += 1
+                    yield None
                 except Exception as error:
                     # A generator's output that its own rule does not parse (WOFF2's brotli
                     # streams) ends a run of Fandango's algorithm, and so does any other
@@ -1719,6 +1773,24 @@ class TablaoAlgorithm(GeneticAlgorithm):
 
             LOGGER.warning(
                 f"Tablao: genetic source stopped: {error!r} (errors: {self.genetic_errors})")
+
+    def _renew_due(self) -> bool:
+        """Whether Fandango's algorithm is due for a new population (`_genetic_outputs`)."""
+        return bool(self._renew) and self._genetic_built is not None and (
+            self._genetic_dry >= max(_RENEW_LEAST, self._genetic_built))
+
+    def _renewal_seeds(self) -> list[DerivationTree]:
+        """Copies of outputs of the run for half of a new population: those that hold an
+        option or iteration count that `_THIN` outputs at most hold, then the latest that
+        brought a new grammar edge, then the latest outputs."""
+        room = max(1, self._population_size // 2)
+        picked: dict[int, DerivationTree] = {}
+        for tree in [*self._keepers.values(), *(seed.tree for seed in reversed(self._rare)),
+                     *(seed.tree for seed in reversed(self._seeds))]:
+            if len(picked) >= room:
+                break
+            picked.setdefault(id(tree), tree)
+        return [tree.deepcopy(copy_parent=False) for tree in picked.values()]
 
     def _passes(self, tree: DerivationTree) -> bool:
         """Whether `tree` meets every constraint of the gate.
@@ -3343,6 +3415,9 @@ _CREDIT_MAX = 60.0
 # Runs of Fandango's algorithm that may end in a row, each on an error (an unparsable
 # generator output) and without an output of its own, before it is given up.
 _GENETIC_RESTARTS = 20
+# Seconds of its own that Fandango's algorithm runs without its outputs bringing anything
+# before a new population takes its place (`renew`), at least.
+_RENEW_LEAST = 10.0
 # What an output that repeats a shape is worth, as a share of one with a new shape. Where a
 # new shape takes seconds (ICC, zlib, WOFF2) a copy with fresh values is hundreds of times
 # cheaper and repeats flow; where it takes milliseconds the ratio stays above this and the
