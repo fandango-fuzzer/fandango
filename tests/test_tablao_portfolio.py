@@ -1263,3 +1263,34 @@ def test_copies_aim_at_the_computed_counts_no_output_took(monkeypatch):
     assert algorithm._counted_copy(tree, [goal]) is None
     assert goal not in algorithm._counts_due(tree, set())
     assert algorithm._counted_copy(tree, []) is None
+
+
+# Options and lists that a draw may leave aside.
+CHOICES = r"""
+<start> ::= <part> <part> <tail>
+<part> ::= b'a' | b'b' <more> | b'c' <more> <more>
+<more> ::= b'x'*
+<tail> ::= rb'[0-9]'
+where int(<tail>) < 8
+"""
+
+
+def test_copies_aim_at_any_goal_no_output_took():
+    grammar, constraints, hard = _spec(CHOICES)
+    random.seed(11)
+    algorithm = TablaoAlgorithm(grammar, constraints, tablao_options={"counts": "all"})
+    assert algorithm._counting and algorithm._counting_all
+    made = algorithm.generate()
+    tree = next(made)
+    made.close()
+    taken = algorithm._goals.of(tree)
+    due = algorithm._counts_due(tree, set(taken))
+    # Options as well as iteration counts, of the rules the tree holds.
+    assert due and not set(due) & set(taken)
+    assert {goal[0] for goal in due} <= {"a", "r"}
+    copies = [(goal, algorithm._counted_copy(tree, [goal])) for goal in due]
+    assert any(copy is not None for _, copy in copies)
+    for goal, copy in copies:
+        if copy is not None:
+            assert goal in algorithm._goals.of(copy)
+            assert all(_meets(c, copy) for c in hard)

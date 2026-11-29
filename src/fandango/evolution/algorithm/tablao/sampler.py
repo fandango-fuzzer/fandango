@@ -1081,8 +1081,11 @@ class TablaoAlgorithm(GeneticAlgorithm):
         self._recounting = options.pop("recount", bool(os.environ.get("TABLAO_RECOUNT")))
         self._recounted: dict[str, list[float]] = {}
         self._recount_last = ""
-        # Copies aimed at a computed count no output has taken (`_counted_copy`).
-        self._counting = options.pop("counts", bool(os.environ.get("TABLAO_COUNTS")))
+        # Copies aimed at a computed count no output has taken (`_counted_copy`); with
+        # "all", at any option or iteration count no output has taken.
+        counts = options.pop("counts", os.environ.get("TABLAO_COUNTS") or False)
+        self._counting = bool(counts)
+        self._counting_all = counts == "all"
         self._count_goals: list | None = None
         self._count_fails: dict = {}
         # Fandango's algorithm starts over from a new population once its outputs have
@@ -2932,7 +2935,10 @@ class TablaoAlgorithm(GeneticAlgorithm):
 
     def _counts_due(self, tree: DerivationTree, reached: set) -> list:
         """The computed counts that no output has taken, in the rules `tree` holds, that
-        have not failed `_AIM_FAILS` times."""
+        have not failed `_AIM_FAILS` times; with `counts` "all", every option and iteration
+        count of those rules that no output has taken."""
+        if self._count_goals is None and self._counting_all:
+            self._count_goals = sorted(self._goals.all)
         if self._count_goals is None:
             from fandango.language.grammar.nodes.repetition import Repetition
 
