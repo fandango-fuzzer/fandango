@@ -1102,16 +1102,19 @@ class TablaoAlgorithm(GeneticAlgorithm):
         self._shapely = _shapely(grammar)
         self._shapes: set[int] = set()
         # Repetitions a copy may resize, the parts of earlier outputs copies may take, and
-        # each move's tally: new valid shapes, tries, seconds.
+        # each move's tally: what its copies found (`_find`), tries, seconds.
         self._repetitions = _resizable(grammar)
         self._donors: collections.deque[_Parts] = collections.deque(maxlen=_DONORS)
         self._moves = {name: [0.0, 0.0, 0.0]
                        for name in ("redraw", "splice", "resize", "redraw mended",
                                     "splice mended", "resize mended", "values")}
-        # Seconds a new shape costs now, over all outputs and through a new output of a
-        # source, and the time the current turn spent on copies with fresh values.
+        # Seconds a new shape costs now over all outputs, seconds a find costs through a
+        # new output of a source, what a new shape is worth beside a new option or
+        # iteration count (`_find`), and the time the current turn spent on copies with
+        # fresh values.
         self._fresh_cost = math.inf
         self._original_cost = math.inf
+        self._worth = 1.0
         self._fill_spent = 0.0
         # Every grammar edge an output can use: once all are used, only shapes are new.
         self._all_edges = _reachable_edges(grammar, start_symbol)
@@ -1381,7 +1384,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
         keepers.clear()
         shapes = self._shapes = set()
         fresh_seconds = fresh_made = 0.0
-        source_seconds = source_fresh = 0.0
+        source_seconds = source_found = 0.0
         taking = taken_by = 0.0
         # Time each source's copies may still take: a source's outputs deposit the time they
         # took, its copies draw on it (Fandango's algorithm puts out a generation at once).
@@ -1416,7 +1419,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
             # that had run as long without one equal shares, whatever shapes each made of
             # its time. Once every grammar edge is used, new shapes share the time, and a
             # find counts as so many of them.
-            worth = min(_EDGE_WORTH, max(1.0, float(len(shapes))))
+            worth = self._worth = min(_EDGE_WORTH, max(1.0, float(len(shapes))))
             finds = [min(g, _BARREN_EDGES * (t + 5.0) / (b + 5.0))
                      for g, t, b in zip(recent_gain, recent_spent, barren, strict=True)]
             pairs = list(zip(finds, recent_fresh, strict=True))
@@ -1478,7 +1481,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 fresh_seconds = fresh_seconds * decay + taken
                 fresh_made *= decay
                 source_seconds = source_seconds * decay + taken
-                source_fresh *= decay
+                source_found *= decay
                 continue
             begun[pick] = True
             edges, shape = _profile(tree)
@@ -1488,8 +1491,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
             # other: while repeats are not worth their place it is kept back, and only its
             # copies with new shapes go out.
             stands = directed[pick] and (kinds[pick] != "partition" or self._stands)
+            brought = self._taken_by(tree)
             if fresh or stands or self._repeats_welcome(made=True):
-                outputs = [(edges, fresh, "output", self._taken_by(tree), tree)]
+                outputs = [(edges, fresh, "output", brought, tree)]
                 self.made_by = f"source {pick}"
                 self._keep_seed(tree, edges)
                 handed = time.monotonic()
@@ -1507,8 +1511,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
             copying = time.monotonic() - self._waited
             self._fill_spent = 0.0
             source_seconds += budget
-            source_fresh += fresh
-            self._original_cost = (source_seconds / source_fresh if source_fresh > 0
+            source_found += self._find(len(brought - reached), fresh)
+            self._original_cost = (source_seconds / source_found if source_found > 0
                                    else math.inf)
             for variant, edges, shape, fresh in self._variants(tree, copying + credit[pick]):
                 if draws is not None:
@@ -1593,7 +1597,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
             if found and not complete:
                 complete = self._all_edges <= seen
             source_seconds *= decay
-            source_fresh *= decay
+            source_found *= decay
             fresh_seconds = fresh_seconds * decay + taken - self._fill_spent
             fresh_made = fresh_made * decay + sum(output[1] for output in outputs)
             self._fresh_cost = fresh_seconds / fresh_made if fresh_made > 0 else math.inf
@@ -2541,9 +2545,16 @@ class TablaoAlgorithm(GeneticAlgorithm):
         copy's lengths, offsets, checksums and counts are settled again, at the price of a
         pass over the tree.
 
-        Each move keeps count of the time it took and the new valid shapes it led to. A move
-        is tried while a new shape costs less through it than through a new output, and is
-        chosen in proportion to its new shapes per second. A valid copy that repeats a shape
+        Each move keeps count of the time it took and of what its valid copies found: the
+        options and iteration counts no output had taken, and their new shapes, each worth
+        a share of one as when the sources share the time (`_find`). A move is tried while
+        a find costs less through it than through a new output of a source, and is chosen
+        in proportion to its finds per second. Copies are cheap and nearly always have a
+        new shape, but early in a run a new output of a source finds options a copy does
+        not: counted in shapes, copies were 850 of the 990 outputs a PHP run made for 200
+        asked, and outputs asked for without copies covered 7 points more of the
+        alternatives after 200 and 4 more of the repetitions (nine specifications). A valid
+        copy that repeats a shape
         is set aside; such copies, then copies with fresh values in free fields, fill what
         is left of the `variants` copies while a repeat is cheap enough (`_REPEAT_WORTH`).
         Each phase ends after `_VARIANT_MISSES` failed or repeated copies in a row, or at
@@ -2559,6 +2570,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
         shapes = self._shapes
         own = _Parts(tree, self._shapely, self._repetitions)
         self._donors.append(own)
+        # What the outputs made so far and the copies of this one took.
+        reached = getattr(self, "_reached", set())
+        got = set(self._taken_by(tree))
         moves = {}
         varying = [node for node in free if node.symbol.name() in self._shapely]
         if varying:
@@ -2610,7 +2624,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 misses += 1
                 continue
             shapes.add(shape)
-            tally[0] += 1
+            new = {goal for goal in self._taken_by(variant) if goal not in reached} - got
+            got |= new
+            tally[0] += self._find(len(new), True)
             misses = 0
             made += 1
             self.made_by = move
@@ -2706,10 +2722,17 @@ class TablaoAlgorithm(GeneticAlgorithm):
             _local.DEADLINE[0] = None
 
     def _move_cost(self, name: str) -> float:
-        """Seconds a kept copy costs through the move `name`, so far: one with a new shape,
-        or any valid one for the copies with fresh values."""
+        """Seconds a find costs through the move `name`, so far (`_find`); for the copies
+        with fresh values, seconds a valid copy costs. A move that has found nothing yet
+        counts half a new shape."""
         found, _, seconds = self._moves[name]
-        return seconds / max(found, 0.5)
+        return seconds / max(found, 0.5 if name == "values" else self._find(0, True) / 2)
+
+    def _find(self, new: int, fresh: bool) -> float:
+        """What an output found: `new` options and iteration counts no output had taken,
+        and its shape if it is `fresh`, worth `1 / _worth` of one, as when the sources
+        share the time."""
+        return new + fresh / self._worth
 
     def _redraw(self, tree: DerivationTree, pool: list[DerivationTree]) -> DerivationTree:
         """A copy of `tree` with one to three of the fields in `pool` drawn anew."""
