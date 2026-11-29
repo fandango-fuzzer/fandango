@@ -3,6 +3,7 @@
     python scripts/marcador.py run NAME --tags base=7026b712:simple old=7026b712 new=WORK
         [--specs php png ...] [--asked 200 1000] [--seeds 1 2 3] [--groups 2] [--side 3]
         [--minutes 30] [--env TABLAO_MEMORY_MB=1800] [--ceiling 2600] [--below 5500] [--keep]
+        [--at 30 60 120]
     python scripts/marcador.py table NAME [--stop 200]
 
 `run` asks each version (a tag and where its sources are: a commit, WORK for the working
@@ -16,7 +17,9 @@ and `--ceiling` stops a run that holds more than so many megabytes, with its sta
 log. With `--below` a set starts only while the Fandango runs of the machine, other
 experiments' included, hold less than so many megabytes.
 Each run is measured with `cobertura.py` after 200 and 1,000 outputs and at its end, and its
-outputs are deleted unless `--keep` is given. One JSON line per run and stop goes to
+outputs are deleted unless `--keep` is given. With `--at`, it is also measured on the outputs
+it had written so many seconds after it started (a row with `at`; `empty` where it had
+written none), so that versions can be compared at equal time. One JSON line per run and stop goes to
 `../campaign/marcador/NAME/results.jsonl`:
 
   seconds, first   the run's time and the time to its first output (time the machine was
@@ -183,16 +186,31 @@ def one(args, name: str, tag: str, src: str, arm: str, spec: str, asked: int,
            "ceiling": bool(getattr(process, "past_ceiling", False)),
            "rss_mb": round(usage.ru_maxrss / (1 << 20)),
            "battery": on_battery(), "pace": pace()}
-    stops = [str(stop) for stop in (200, 1000) if stop < asked] + ["0"]
+    counted = [stop for stop in (200, 1000) if stop < asked]
+    # The outputs written by each time of `--at`, in seconds from the start of the run.
+    timed = {at: sum(moment - wall <= at for moment in made) for at in args.at}
+    stops = [str(stop) for stop in sorted({*counted, *timed.values()} - {0})] + ["0"]
     measured = subprocess.run(
         ["uv", "run", "--no-sync", "--with", "coverage", "python",
          os.path.join(ROOT, "scripts/cobertura.py"), fan, out, *stops],
         capture_output=True, text=True, cwd=ROOT)
-    lines = [line for line in measured.stdout.splitlines() if line.startswith("{")]
+    reports = [json.loads(line) for line in measured.stdout.splitlines()
+               if line.startswith("{")]
     with lock, open(os.path.join(HOME, name, "results.jsonl"), "a") as results:
-        for line in lines:
-            results.write(json.dumps({**row, **json.loads(line)}) + "\n")
-        if not lines:
+        if reports:
+            end = max(reports, key=lambda report: report["samples"])
+            for report in reports:
+                if report["samples"] in counted or report is end:
+                    results.write(json.dumps({**row, **report}) + "\n")
+            for at, number in timed.items():
+                if not number:
+                    results.write(json.dumps({**row, "at": at, "samples": 0, "empty": True})
+                                  + "\n")
+                    continue
+                # A file cut off when the run was stopped is not read: the nearest stop.
+                report = min(reports, key=lambda report: abs(report["samples"] - number))
+                results.write(json.dumps({**row, **report, "at": at}) + "\n")
+        else:
             results.write(json.dumps({**row, "samples": 0, "unmeasured": True}) + "\n")
     if not args.keep:
         shutil.rmtree(out, ignore_errors=True)
@@ -253,7 +271,7 @@ def table(args) -> None:
     tags = list(dict.fromkeys(row["tag"] for row in rows))
     cells: dict = collections.defaultdict(list)
     for row in rows:
-        if row.get("unmeasured"):
+        if row.get("unmeasured") or "at" in row:
             continue
         stop = row["samples"] if row["samples"] in (200, 1000) and row["samples"] < row[
             "asked"] else "end"
@@ -324,6 +342,7 @@ if __name__ == "__main__":
     running.add_argument("--minutes", type=float, default=30)
     running.add_argument("--spec-dir", default=os.path.join(CAMPAIGN, "specs_nopdf"))
     running.add_argument("--keep", action="store_true")
+    running.add_argument("--at", nargs="*", type=float, default=[])
     running.set_defaults(action=run)
     showing = commands.add_parser("table")
     showing.add_argument("name")
