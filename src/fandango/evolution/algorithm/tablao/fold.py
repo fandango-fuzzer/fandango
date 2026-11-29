@@ -47,6 +47,7 @@ search, so the folded constraint holds on exactly the class's inputs that satisf
 from __future__ import annotations
 
 import ast
+import functools
 import itertools
 import math
 import operator
@@ -148,6 +149,13 @@ def _min_occurrences(grammar: Grammar, start: NonTerminal) -> dict[NonTerminal, 
     return dict(kept[start])
 
 
+@functools.cache
+def regex_width(pattern: bytes | str) -> tuple[int, int]:
+    """The least and most characters a regular expression matches (`getwidth`), kept per
+    pattern: an ICC inference read the same patterns 24,000 times, a third of its time."""
+    return _regex_parser.parse(pattern).getwidth()
+
+
 def _node_byte_length(grammar: Grammar, node: Node, memo: dict, stack: frozenset) -> int | None:
     """The byte length every derivation of `node` has, or None if it varies or is unknown."""
     if isinstance(node, TerminalNode):
@@ -157,7 +165,7 @@ def _node_byte_length(grammar: Grammar, node: Node, memo: dict, stack: frozenset
         if not node.symbol.is_regex:
             return len(value.to_bytes())
         try:
-            low, high = _regex_parser.parse(value.to_bytes()).getwidth()
+            low, high = regex_width(value.to_bytes())
         except Exception:
             return None
         return low if low == high else None
@@ -885,7 +893,7 @@ def _node_byte_range(
         if not node.symbol.is_regex:
             return len(value.to_bytes()), len(value.to_bytes())
         try:
-            low, high = _regex_parser.parse(value.to_bytes()).getwidth()
+            low, high = regex_width(value.to_bytes())
         except Exception:
             return None
         return low, (math.inf if high >= _regex_parser.MAXREPEAT else high)
@@ -945,7 +953,7 @@ def _nullable(grammar: Grammar) -> set[NonTerminal]:
                 text = value.to_bytes() if value.is_type(TreeValueType.BYTES) else value.to_string()
                 if not node.symbol.is_regex:
                     return len(text) == 0
-                return _regex_parser.parse(text).getwidth()[0] == 0
+                return regex_width(text)[0] == 0
             except Exception:
                 return True
         if isinstance(node, NonTerminalNode):

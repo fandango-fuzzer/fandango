@@ -31,6 +31,7 @@ import re._parser as _regex_parser  # type: ignore[import-not-found]
 from collections.abc import Callable, Iterator
 from typing import Any
 
+from fandango.evolution.algorithm.tablao.fold import regex_width
 from fandango.language.grammar import ParsingMode
 from fandango.language.grammar.grammar import Grammar
 from fandango.language.grammar.nodes.concatenation import Concatenation
@@ -240,7 +241,7 @@ def _check(terminal: Terminal) -> _Check | None:
     if not terminal.is_regex:
         return (kind, text.__eq__, len(text)) if text else None
     try:
-        low, high = _regex_parser.parse(text).getwidth()
+        low, high = regex_width(text)
         pattern = _compile(text)
     except Exception:
         return None
