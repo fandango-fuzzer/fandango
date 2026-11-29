@@ -2978,10 +2978,18 @@ class TablaoAlgorithm(GeneticAlgorithm):
 
     def _settable(self, node: DerivationTree) -> bool:
         """Whether `node` is a field that a constraint or a computed count names, short
-        enough to set (`_recount`), and not a generator's."""
-        return (node.parent is not None and node.symbol.is_non_terminal
+        enough to set (`_recount`), and not a generator's. A field of bits (PCAP, zlib)
+        has no bytes of its own: its width is its bits in bytes."""
+        if not (node.parent is not None and node.symbol.is_non_terminal
                 and node.symbol.name() in self._named and not node.read_only
-                and not node.sources and len(node.to_bytes()) <= _RECOUNT_WIDTH)
+                and not node.sources):
+            return False
+        try:
+            width = -(-len(_field_text(node)) // 8) if node.contains_bits() else len(
+                node.to_bytes())
+        except Exception:
+            return False
+        return width <= _RECOUNT_WIDTH
 
     def _recount(self, tree: DerivationTree, pool: list[DerivationTree]) -> DerivationTree | None:
         """A copy of `tree` in which one field of `pool`, named by a constraint or a
@@ -2996,8 +3004,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
         outputs took 51% of the iteration counts.
 
         Half the time a field of bytes becomes a number with few set places
-        (`_count_value`); otherwise, and where the field's rule takes none of those, it is
-        drawn from its rule. A field the repair puts back as it was (a checksum, an offset)
+        (`_count_value`); otherwise, and where the field's rule takes none of those or the
+        field holds bits, it is drawn from its rule. A field the repair puts back as it was (a checksum, an offset)
         finds nothing, and fields are chosen by their finds per try.
         """
         grammar = self._sampler_args[0]
@@ -3009,15 +3017,15 @@ class TablaoAlgorithm(GeneticAlgorithm):
         self._recount_last = name
         self._recounted[name][0] += 1
         node = random.choice(names[name])
-        old = node.to_bytes()
-        if node.contains_bytes() and random.random() < 0.5:
+        if node.contains_bytes() and not node.contains_bits() and random.random() < 0.5:
+            old = node.to_bytes()
             for _ in range(_RECOUNT_DRAWS):
                 value = _count_value(old)
                 new = None if value == old else grammar.parse(value, start=node.symbol)
                 if new is not None:
                     return tree.replace_multiple(grammar, [(node, new)])
         new = grammar.fuzz(node.symbol, max_nodes=max(50, 2 * _count(node)))
-        if new.to_bytes() == old:
+        if _field_text(new) == _field_text(node):
             return None
         return tree.replace_multiple(grammar, [(node, new)])
 
@@ -3609,6 +3617,12 @@ _RECOUNT_DRAWS = 6
 _RECOUNT_BYTES = 3
 _SMALL_NUMBERS = (0, 1, 2, 3, 4, 5, 8, 16, 17, 32, 64, 128, 255)
 _PLACE_VALUES = (1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 4096)
+
+
+def _field_text(node: DerivationTree) -> bytes | str:
+    """What a field holds: its bits where it holds any (a field of four bits has no bytes
+    of its own), else its bytes."""
+    return node.to_bits() if node.contains_bits() else node.to_bytes()
 
 
 def _count_value(old: bytes) -> bytes:

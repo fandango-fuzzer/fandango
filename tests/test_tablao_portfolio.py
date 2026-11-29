@@ -1198,6 +1198,39 @@ def test_copies_set_the_fields_constraints_name(monkeypatch):
     assert module._count_value(b"\x00\x05") == b"\x00\x00"
 
 
+# A count read from a field of four bits, as in PCAP: the field has no bytes of its own.
+BITS_NAMED = r"""
+<start> ::= <head> <items>
+<head> ::= <hi> <lo>
+<hi> ::= 0 0 0 0 | 0 0 0 1 | 0 0 1 0 | 0 0 1 1
+<lo> ::= 0 0 0 0 | 0 0 0 1
+<items> ::= <item>{int(<hi>)}
+<item> ::= b'x'
+"""
+
+
+def test_copies_set_fields_of_bits():
+    from fandango.evolution.algorithm.tablao import sampler as module
+
+    grammar, constraints, hard = _spec(BITS_NAMED)
+    random.seed(3)
+    algorithm = TablaoAlgorithm(grammar, constraints, tablao_options={"recount": True})
+    made = algorithm.generate()
+    tree = next(made)
+    made.close()
+    pool = [node for node in module._subtrees(tree) if algorithm._settable(node)]
+    assert "<hi>" in {node.symbol.name() for node in pool}
+    # Copies of the tree: the field of bits is set and the tree mended, never an error.
+    kept = 0
+    for _ in range(30):
+        copy = algorithm._mended(algorithm._recount(tree, pool))
+        if copy is not None and algorithm._passes(copy):
+            assert all(_meets(c, copy) for c in hard)
+            kept += 1
+    assert kept
+    assert list(algorithm._variants(tree, time.monotonic() + 5)) is not None
+
+
 def test_copies_aim_at_the_computed_counts_no_output_took(monkeypatch):
     from fandango.evolution.algorithm.tablao import sampler as module
 

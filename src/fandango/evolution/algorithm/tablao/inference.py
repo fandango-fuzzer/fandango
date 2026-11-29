@@ -388,11 +388,14 @@ def _depths(grammar: Grammar, start: NonTerminal) -> dict[NonTerminal, int]:
 
 
 def _literal_text(node: Node) -> bytes | str | None:
-    """The single string a literal node derives (None if it is not literal)."""
+    """The single string a literal node derives (None if it is not literal, or if it is a
+    bit, which is no string of its own)."""
     if isinstance(node, TerminalNode):
         if node.symbol.is_regex:
             return None
         value = node.symbol._value
+        if value.is_type(TreeValueType.TRAILING_BITS_ONLY):
+            return None
         return value.to_bytes() if value.is_type(TreeValueType.BYTES) else value.to_string()
     noted = getattr(node, "literal", None)
     if noted is not None:
