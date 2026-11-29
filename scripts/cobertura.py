@@ -469,6 +469,11 @@ def measure(spec, directory, stops):
             if os.path.exists(helpers):
                 out = os.path.join(scratch, "report.json")
                 try:
+                    # Coverage keeps the analysis of a file it reported on (`_analyze` is
+                    # cached): without this, every report after the first repeated it.
+                    analyze = getattr(coverage.Coverage, "_analyze", None)
+                    if hasattr(analyze, "cache_clear"):
+                        analyze.cache_clear()
                     tracer.json_report(morfs=[helpers], outfile=out, ignore_errors=True)
                     with open(out) as fp:
                         totals = json.load(fp)["totals"]
