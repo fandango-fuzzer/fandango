@@ -1009,7 +1009,7 @@ def test_occurrences_are_worked_out_once_per_grammar():
 def test_ablations_leave_out_one_piece_each(monkeypatch):
     grammar, constraints, hard = _spec(PAIRS)
     for name in ("TABLAO_ALONE", "TABLAO_NO_GRAFT", "TABLAO_NO_PARTITION", "TABLAO_NO_GENETIC",
-                 "TABLAO_NO_POOL", "TABLAO_NO_ORDER", "TABLAO_NO_CODE", "TABLAO_VARIANTS"):
+                 "TABLAO_NO_ORDER", "TABLAO_VARIANTS"):
         monkeypatch.delenv(name, raising=False)
 
     def first(env, outputs=6):
@@ -1025,15 +1025,13 @@ def test_ablations_leave_out_one_piece_each(monkeypatch):
         assert all(all(_meets(c, tree) for c in hard) for tree in trees)
         return algorithm
 
-    assert first({}).kinds == ["partition", "genetic", "graft", "pool"]
-    assert first({"TABLAO_NO_PARTITION": "1"}).kinds == ["genetic", "graft", "pool"]
-    assert first({"TABLAO_NO_GENETIC": "1"}).kinds == ["partition", "graft", "pool"]
-    assert first({"TABLAO_NO_POOL": "1"}).kinds == ["partition", "genetic", "graft"]
-    assert first({"TABLAO_NO_GRAFT": "1"}).kinds == ["partition", "genetic", "pool"]
+    assert first({}).kinds == ["partition", "genetic", "graft"]
+    assert first({"TABLAO_NO_PARTITION": "1"}).kinds == ["genetic", "graft"]
+    assert first({"TABLAO_NO_GENETIC": "1"}).kinds == ["partition", "graft"]
+    assert first({"TABLAO_NO_GRAFT": "1"}).kinds == ["partition", "genetic"]
     # On its own the sampler keeps its source whatever the other switches say.
     assert first({"TABLAO_ALONE": "1", "TABLAO_NO_PARTITION": "1"}).kinds == ["partition"]
     assert first({"TABLAO_VARIANTS": "0"})._variants_per_output == 0
-    assert first({"TABLAO_NO_CODE": "1"})._watch._codes == []
 
     # Without the order, the outputs asked for go out as they are made.
     monkeypatch.setenv("TABLAO_NO_ORDER", "1")
