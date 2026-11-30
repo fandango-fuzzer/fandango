@@ -40,6 +40,10 @@ from fandango.logger import (
 
 
 class SimpleGeneticAlgorithm(GeneticAlgorithm):
+    # The tuner grows the repetitions and nodes only in generations with no new
+    # solution. False: in every generation, as before Fandango 1.3.2.
+    grow_only_when_stuck = True
+
     def __init__(
         self,
         grammar: Grammar,
@@ -485,7 +489,8 @@ class SimpleGeneticAlgorithm(GeneticAlgorithm):
                 self.population,
                 self.evaluator,
                 current_max_repetitions,
-                found_new_solutions=solution_count > prev_solution_count,
+                found_new_solutions=self.grow_only_when_stuck
+                and solution_count > prev_solution_count,
             )
 
             if self.adaptive_tuner.current_max_repetition > current_max_repetitions:

@@ -1730,6 +1730,10 @@ class TablaoAlgorithm(GeneticAlgorithm):
         def population(seeds: list[DerivationTree] | None):
             genetic = SimpleGeneticAlgorithm(
                 grammar, constraints, initial_population=seeds or None, **self._ga_args)
+            # Over nine specifications and three seeds, Tablao with Fandango 1.3.2's rule
+            # (grow the repetitions and nodes only when no new solution came) covered about
+            # 2 points less at 80 s than with the earlier rule, and the same at 300 s.
+            genetic.grow_only_when_stuck = False
             # Its fitness cache keeps 10,000 entries with their failing subtrees, which keep
             # whole candidates alive (several GB on PDF); a few populations' worth suffices,
             # and no more nodes than a million (`caches.py`).
