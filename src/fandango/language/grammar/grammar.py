@@ -40,6 +40,9 @@ class Grammar(NodeVisitor[list[Node], list[Node]]):
     ):
         self._grammar_settings = grammar_settings
         self.rules: dict[NonTerminal, Node] = rules or {}
+        self._constrained_symbols: set[NonTerminal] = set()
+        self._byte_coalesce_cost_cache: Optional[int] = None
+        self._byte_coalesce_checked: bool = False
         self.generators: dict[NonTerminal, LiteralGenerator] = {}
         self.fuzzing_mode = fuzzing_mode
         self._local_variables = local_variables or {}
@@ -375,6 +378,47 @@ class Grammar(NodeVisitor[list[Node], list[Node]]):
             node_set.add(node)
             node_set.update(node.descendents(self, filter_controlflow=False))
         return node_set
+
+    def set_constrained_symbols(self, symbols: set[NonTerminal]) -> None:
+        self._constrained_symbols = symbols
+        self._byte_coalesce_checked = False
+
+    def get_byte_coalesce_cost(self) -> Optional[int]:
+        if self._byte_coalesce_checked:
+            return self._byte_coalesce_cost_cache
+        self._byte_coalesce_checked = True
+        byte_nt = NonTerminal("<byte>")
+        if (
+            byte_nt not in self.rules
+            or byte_nt in self._constrained_symbols
+            or byte_nt in self.generators
+        ):
+            self._byte_coalesce_cost_cache = None
+            return None
+        from fandango.language.grammar.nodes.node import NodeType
+
+        rule = self.rules[byte_nt]
+        if rule.node_type == NodeType.NON_TERMINAL and str(rule.symbol) == "<_byte>":
+            inner_nt = NonTerminal("<_byte>")
+            if (
+                inner_nt not in self._constrained_symbols
+                and inner_nt not in self.generators
+            ):
+                self._byte_coalesce_cost_cache = 3
+                return 3
+        if rule.node_type == NodeType.TERMINAL and rule.symbol.is_regex:
+            from fandango.language.tree_value import TreeValueType
+
+            if rule.symbol.is_type(TreeValueType.BYTES):
+                import exrex
+
+                parsed = list(exrex.parse(rule.symbol.value().to_string("latin-1")))  # type: ignore [no-untyped-call]
+                sp = exrex.sre_parse  # type: ignore [attr-defined]
+                if parsed == [(sp.IN, [(sp.RANGE, (0, 255))])]:
+                    self._byte_coalesce_cost_cache = 2
+                    return 2
+        self._byte_coalesce_cost_cache = None
+        return None
 
     def __contains__(self, item: str | NonTerminal) -> bool:
         if not isinstance(item, NonTerminal):

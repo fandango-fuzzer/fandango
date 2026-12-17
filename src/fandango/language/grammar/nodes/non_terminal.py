@@ -1,3 +1,4 @@
+import random as _rand
 from collections.abc import Iterator, Sequence
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -36,6 +37,18 @@ class NonTerminalNode(Node):
         max_nodes: int = 100,
         in_message: bool = False,
     ) -> None:
+        if (
+            not in_message
+            and str(self.symbol) == "<byte>"
+            and not self.settings.get("non_terminal_use_other_rule")
+            and (byte_cost := grammar.get_byte_coalesce_cost()) is not None
+        ):
+            from fandango.language.symbols import Terminal
+
+            leaf = DerivationTree(Terminal(_rand.randbytes(1)))
+            leaf._logical_size = byte_cost
+            parent.add_child(leaf)
+            return
         if self.symbol not in grammar:
             raise FandangoValueError(f"Symbol {self.symbol} not found in grammar")
 
