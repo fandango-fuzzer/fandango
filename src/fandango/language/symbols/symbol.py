@@ -12,7 +12,7 @@ class SymbolType(enum.Enum):
     TREE_NODE = "TreeNode"
 
 
-class Symbol(abc.ABC):
+class Symbol:
     def __init__(self, value: str | bytes | int | TreeValue, type_: SymbolType):
         self._value = value if isinstance(value, TreeValue) else TreeValue(value)
         self._type = type_
