@@ -47,6 +47,25 @@ class EqualComparisonSuggestion(Suggestion):
     ) -> None:
         pass
 
+    @staticmethod
+    def _can_direct_splice_bytes(
+        target: DerivationTree, source: bytes, grammar: Grammar
+    ) -> bool:
+        cost = grammar.get_byte_coalesce_cost()
+        if cost is None or not target._children:
+            return False
+        sym = target.nonterminal
+        if sym in grammar.generators:
+            return False
+        for ch in target._children:
+            csym = ch._symbol
+            if csym.is_non_terminal and str(csym) != "<byte>":
+                return False
+        try:
+            return len(bytes(target.value())) == len(source)
+        except Exception:
+            return False
+
     def get_replacements(
         self, individual: DerivationTree, grammar: Grammar
     ) -> list[tuple[DerivationTree, DerivationTree]]:
@@ -73,6 +92,21 @@ class EqualComparisonSuggestion(Suggestion):
                 )
             ]
 
+        elif isinstance(self._source, bytes) and self._can_direct_splice_bytes(
+            self._target, self._source, grammar
+        ):
+            from fandango.language.symbols.terminal import Terminal
+
+            cost = grammar.get_byte_coalesce_cost() or 1
+            leaf = DerivationTree(Terminal(self._source))
+            leaf._logical_size = cost * len(self._source)
+            spliced_tree = DerivationTree(
+                symbol,
+                [leaf],
+                sender=self._target.sender,
+                recipient=self._target.recipient,
+            )
+            return [(self._target, spliced_tree)]
         elif suggested_tree := grammar.parse(self._source, start=symbol):
             suggested_tree.sender = self._target.sender
             suggested_tree.recipient = self._target.recipient
@@ -348,6 +382,59 @@ class ComparisonConstraint(Constraint):
                     suggestions.append(
                         EqualComparisonSuggestion(single_right_tree, left)
                     )
+            case (
+                Comparison.LESS
+                | Comparison.LESS_EQUAL
+                | Comparison.GREATER
+                | Comparison.GREATER_EQUAL
+            ):
+                import random as _rng
+
+                def _bound_candidates(
+                    bound: int, need_less: bool, inclusive: bool
+                ) -> list[int]:
+                    edge = (
+                        bound if inclusive else (bound - 1 if need_less else bound + 1)
+                    )
+                    if need_less and edge > 0:
+                        sample = _rng.randint(0, edge)
+                    else:
+                        delta = _rng.randint(
+                            0 if inclusive else 1, 1 << _rng.randint(0, 16)
+                        )
+                        sample = bound - delta if need_less else bound + delta
+                    return [sample, edge] if sample != edge else [edge]
+
+                if (
+                    isinstance(left, int)
+                    and isinstance(right, int)
+                    and not isinstance(left, bool)
+                    and not isinstance(right, bool)
+                ):
+                    inclusive = self._operator in (
+                        Comparison.LESS_EQUAL,
+                        Comparison.GREATER_EQUAL,
+                    )
+                    need_less_left = self._operator in (
+                        Comparison.LESS,
+                        Comparison.LESS_EQUAL,
+                    )
+                    if single_left_tree is not None and isinstance(
+                        single_left_tree.symbol, NonTerminal
+                    ):
+                        for cand in _bound_candidates(right, need_less_left, inclusive):
+                            suggestions.append(
+                                EqualComparisonSuggestion(single_left_tree, str(cand))
+                            )
+                    if single_right_tree is not None and isinstance(
+                        single_right_tree.symbol, NonTerminal
+                    ):
+                        for cand in _bound_candidates(
+                            left, not need_less_left, inclusive
+                        ):
+                            suggestions.append(
+                                EqualComparisonSuggestion(single_right_tree, str(cand))
+                            )
 
         return fitness, ApplyFirstSuggestion(suggestions)
 
