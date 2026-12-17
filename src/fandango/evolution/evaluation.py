@@ -18,6 +18,7 @@ from fandango.constraints.soft import SoftValue
 from fandango.evolution import GeneratorWithReturn
 from fandango.language.grammar.grammar import Grammar
 from fandango.language.grammar.k_paths import GrammarKPaths
+from fandango.language.symbols.non_terminal import NonTerminal
 from fandango.language.tree import DerivationTree
 from fandango.logger import LOGGER, print_exception
 from fandango.utils import cache_size
@@ -75,6 +76,31 @@ class Evaluator:
                 self._hard_constraints.append(constraint)
             else:
                 raise ValueError(f"Invalid constraint type: {type(constraint)}")
+        constrained: set[NonTerminal] = set()
+        for c in self._hard_constraints:
+            constrained.update(self._collect_referenced_symbols(c))
+        for c in self._repetition_bounds_constraints:
+            constrained.update(self._collect_referenced_symbols(c))
+        self._grammar.set_constrained_symbols(constrained)
+
+    def _collect_referenced_symbols(self, constraint: Constraint) -> set[NonTerminal]:
+        from fandango.constraints.conjunction import ConjunctionConstraint
+        from fandango.constraints.disjunct import DisjunctionConstraint
+        from fandango.constraints.exists import ExistsConstraint
+        from fandango.constraints.forall import ForallConstraint
+        from fandango.constraints.implication import ImplicationConstraint
+
+        syms: set[NonTerminal] = set(constraint.get_access_points(include_base=True))
+        if isinstance(constraint, (ForallConstraint, ExistsConstraint)):
+            syms.update(constraint.search.get_access_points(include_base=True))
+            syms.update(self._collect_referenced_symbols(constraint.statement))
+        elif isinstance(constraint, (ConjunctionConstraint, DisjunctionConstraint)):
+            for sub in constraint.constraints:
+                syms.update(self._collect_referenced_symbols(sub))
+        elif isinstance(constraint, ImplicationConstraint):
+            syms.update(self._collect_referenced_symbols(constraint.antecedent))
+            syms.update(self._collect_referenced_symbols(constraint.consequent))
+        return syms
 
     @property
     def stop_criterion_met(self) -> bool:

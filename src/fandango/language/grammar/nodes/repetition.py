@@ -89,6 +89,25 @@ class Repetition(Node):
         if override_iterations_to_perform is not None:
             rep_goal = override_iterations_to_perform - override_starting_repetition
 
+        if (
+            override_iterations_to_perform is None
+            and not in_message
+            and self.node.node_type == NodeType.NON_TERMINAL
+            and str(self.node.to_symbol()) == "<byte>"
+            and rep_goal > 0
+            and (byte_cost := grammar.get_byte_coalesce_cost()) is not None
+        ):
+            from fandango.language.symbols import Terminal
+
+            if rep_goal > self.min:
+                budget_reps = max(0, int(max_nodes) // byte_cost)
+                rep_goal = max(self.min, min(rep_goal, budget_reps))
+            leaf = DerivationTree(Terminal(random.randbytes(rep_goal)))
+            leaf._logical_size = byte_cost * rep_goal
+            leaf.origin_repetitions.insert(0, (self.id, current_iteration, 0))
+            parent.add_child(leaf)
+            return
+
         reserved_max_nodes = self.distance_to_completion
 
         for rep in range(rep_goal):
