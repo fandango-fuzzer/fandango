@@ -1,3 +1,4 @@
+import functools
 import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Collection
@@ -66,6 +67,11 @@ class Constraint(GeneticBase, ABC):
         return self.searches.values()
 
     @staticmethod
+    @functools.lru_cache(maxsize=4096)
+    def _compile_expression(expression: str) -> Any:
+        return compile(expression, "<constraint>", "eval")
+
+    @staticmethod
     def eval(
         expression: str,
         global_variables: dict[str, Any],
@@ -74,7 +80,11 @@ class Constraint(GeneticBase, ABC):
         """
         Evaluate the tree in the context of local and global variables.
         """
-        return eval(expression, global_variables, local_variables)
+        return eval(
+            Constraint._compile_expression(expression),
+            global_variables,
+            local_variables,
+        )
 
     @abstractmethod
     def format_as_spec(self) -> str:

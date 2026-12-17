@@ -18,6 +18,7 @@ from fandango.constraints.soft import SoftValue
 from fandango.evolution import GeneratorWithReturn
 from fandango.language.grammar.grammar import Grammar
 from fandango.language.grammar.k_paths import GrammarKPaths
+from fandango.language.symbols.non_terminal import NonTerminal
 from fandango.language.tree import DerivationTree
 from fandango.logger import LOGGER, print_exception
 from fandango.utils import cache_size
@@ -59,6 +60,8 @@ class Evaluator:
 
             self.fcc = FCC(put, put_args)
 
+        self._anchor_map: dict[NonTerminal, list[Constraint]] = {}
+        self._always_eval_hard: list[Constraint] = []
         for constraint in constraints:
             if "DynamicAnalysis" in constraint.format_as_spec():
                 assert self.fcc is not None, (
@@ -75,6 +78,40 @@ class Evaluator:
                 self._hard_constraints.append(constraint)
             else:
                 raise ValueError(f"Invalid constraint type: {type(constraint)}")
+        self._build_hard_constraint_index()
+
+    def _get_anchor_symbol(self, constraint: Constraint) -> Optional[NonTerminal]:
+        from fandango.constraints.comparison import ComparisonConstraint
+        from fandango.constraints.conjunction import ConjunctionConstraint
+        from fandango.constraints.expression import ExpressionConstraint
+        from fandango.constraints.forall import ForallConstraint
+        from fandango.language.search import StarSearch
+
+        if isinstance(constraint, (ComparisonConstraint, ExpressionConstraint)):
+            if any(isinstance(s, StarSearch) for s in constraint.searches.values()):
+                return None
+            aps = constraint.get_access_points(include_base=True)
+            return aps[0] if aps else None
+        if isinstance(constraint, ForallConstraint):
+            if isinstance(constraint.search, StarSearch):
+                return None
+            aps = constraint.search.get_access_points(include_base=True)
+            return aps[0] if aps else None
+        if isinstance(constraint, ConjunctionConstraint) and constraint.constraints:
+            anchors = [self._get_anchor_symbol(c) for c in constraint.constraints]
+            if anchors[0] is not None and all(a == anchors[0] for a in anchors):
+                return anchors[0]
+        return None
+
+    def _build_hard_constraint_index(self) -> None:
+        self._anchor_map = {}
+        self._always_eval_hard = []
+        for c in self._hard_constraints:
+            anchor = self._get_anchor_symbol(c)
+            if anchor is not None:
+                self._anchor_map.setdefault(anchor, []).append(c)
+            else:
+                self._always_eval_hard.append(c)
 
     @property
     def stop_criterion_met(self) -> bool:
@@ -174,7 +211,26 @@ class Evaluator:
     def evaluate_hard_constraints(
         self, individual: DerivationTree
     ) -> tuple[float, list[FailingTree], Suggestion]:
-        return self._evaluate_constraints(individual, self._hard_constraints)
+        total = len(self._hard_constraints)
+        if total == 0:
+            return 1.0, [], NopSuggestion()
+        if individual._subtree_index is None:
+            next(individual.find_subtrees(individual.nonterminal), None)
+        present = individual._subtree_index
+        assert present is not None
+        active: list[Constraint] = list(self._always_eval_hard)
+        for sym in present:
+            bucket = self._anchor_map.get(sym)
+            if bucket is not None:
+                active.extend(bucket)
+        skipped = total - len(active)
+        if not active:
+            return 1.0, [], NopSuggestion()
+        sub_fit, failing_trees, suggestion = self._evaluate_constraints(
+            individual, active
+        )
+        fitness = (sub_fit * len(active) + skipped) / total
+        return fitness, failing_trees, suggestion
 
     def evaluate_repetition_bounds_constraints(
         self,

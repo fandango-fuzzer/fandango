@@ -158,7 +158,11 @@ class DerivationTree:
         self.origin_repetitions: list[tuple[str, int, int]] = origin_repetitions
         self.read_only = read_only
         self._size: Optional[int] = None
-        self.set_children(children or [])
+        self._subtree_index: Optional[dict[NonTerminal, list["DerivationTree"]]] = None
+        self._origin_index: Optional[dict[str, list["DerivationTree"]]] = None
+        self._value_cache: Optional[TreeValue] = None
+        if children:
+            self.set_children(children)
         self._parent = parent
 
     def __len__(self) -> int:
@@ -247,6 +251,9 @@ class DerivationTree:
         node: Optional[DerivationTree] = self
         while node is not None:
             node.hash_cache = None
+            node._subtree_index = None
+            node._origin_index = None
+            node._value_cache = None
             if update_size:
                 node._size = None
             node = node._parent
@@ -342,12 +349,13 @@ class DerivationTree:
 
     @sources.setter
     def sources(self, source: list["DerivationTree"]) -> None:
-        if source is None:
-            self._sources = []
-        else:
-            self._sources = source
+        new_sources = [] if source is None else source
+        if not new_sources and not self._sources:
+            return
+        self._sources = new_sources
         for param in self._sources:
             param._parent = self
+        self.invalidate_hash(update_size=False)
 
     def add_child(self, child: "DerivationTree") -> None:
         self._children.append(child)
@@ -373,12 +381,25 @@ class DerivationTree:
             symbol = NonTerminal(symbol)
         else:
             assert isinstance(symbol, NonTerminal)
-        queue = deque([self])
-        while queue:
-            current = queue.popleft()
-            if current.symbol.is_non_terminal and current.symbol == symbol:
-                yield current
-            queue.extend([*current._children, *current._sources])
+        index = self._subtree_index
+        if index is None:
+            index = {}
+            queue = deque([self])
+            while queue:
+                current = queue.popleft()
+                sym = current._symbol
+                if isinstance(sym, NonTerminal):
+                    bucket = index.get(sym)
+                    if bucket is None:
+                        index[sym] = [current]
+                    else:
+                        bucket.append(current)
+                if current._children:
+                    queue.extend(current._children)
+                if current._sources:
+                    queue.extend(current._sources)
+            self._subtree_index = index
+        yield from index.get(symbol, ())
 
     def find_all_trees(self, symbol: NonTerminal | str) -> list["DerivationTree"]:
         warnings.warn(
@@ -400,23 +421,34 @@ class DerivationTree:
         Return all non-terminal subtrees, including this tree, that stem from the repetition `node_id`.
         Subtrees are returned in post-order, children before their parent.
         """
-        trees = []
-        # (node, is_below_visited): False = expand the node's children next,
-        # True = its children are done, check the node itself.
-        pending: list[tuple[DerivationTree, bool]] = [(self, False)]
-        while pending:
-            node, is_below_visited = pending.pop()
-            if is_below_visited:
-                if node._is_repetition_origin(node_id):
-                    trees.append(node)
-                continue
-            pending.append((node, True))
-            pending.extend(
-                (child, False)
-                for child in reversed([*node._children, *node._sources])
-                if child.symbol.is_non_terminal
-            )
-        return trees
+        index = self._origin_index
+        if index is None:
+            index = {}
+            pending: list[tuple[DerivationTree, bool]] = [(self, False)]
+            while pending:
+                node, is_below_visited = pending.pop()
+                if is_below_visited:
+                    if node.origin_repetitions:
+                        seen_ids: set[str] = set()
+                        for rep_id, _, _ in node.origin_repetitions:
+                            if rep_id not in seen_ids:
+                                seen_ids.add(rep_id)
+                                bucket = index.get(rep_id)
+                                if bucket is None:
+                                    index[rep_id] = [node]
+                                else:
+                                    bucket.append(node)
+                    continue
+                pending.append((node, True))
+                for child in reversed(node._sources):
+                    if child._symbol.is_non_terminal:
+                        pending.append((child, False))
+                for child in reversed(node._children):
+                    if child._symbol.is_non_terminal:
+                        pending.append((child, False))
+            self._origin_index = index
+        bucket = index.get(node_id)
+        return list(bucket) if bucket is not None else []
 
     def _is_repetition_origin(self, node_id: str) -> bool:
         """
@@ -441,6 +473,9 @@ class DerivationTree:
         state = self.__dict__.copy()
         # don't serialize caches, as these aren't stable across processes
         state["hash_cache"] = None
+        state["_subtree_index"] = None
+        state["_origin_index"] = None
+        state["_value_cache"] = None
         return state
 
     def get_last_by_path(self, path: list[NonTerminal]) -> "DerivationTree":
@@ -586,14 +621,14 @@ class DerivationTree:
                 node_copy._children = kids
                 for kid in kids:
                     kid._parent = node_copy
-                if node is not self:
-                    node_copy.sources = copy.deepcopy(node.sources, memo)
+                if node is not self and node._sources:
+                    node_copy.sources = copy.deepcopy(node._sources, memo)
 
         # Set the parent to None or update if necessary
-        if copy_parent:
-            copied._parent = copy.deepcopy(self.parent, memo)
-        if copy_params:
-            copied.sources = copy.deepcopy(self.sources, memo)
+        if copy_parent and self._parent is not None:
+            copied._parent = copy.deepcopy(self._parent, memo)
+        if copy_params and self._sources:
+            copied.sources = copy.deepcopy(self._sources, memo)
 
         return copied
 
@@ -1124,27 +1159,32 @@ class DerivationTree:
             return -1
 
     def value(self) -> TreeValue:
-        if self.symbol.is_terminal:
-            return self.symbol.value()
+        if self._symbol.is_terminal:
+            return self._symbol.value()
+        cached = self._value_cache
+        if cached is not None:
+            return cached
 
-        # The values are appended in the order recursion would append them, as append can change
-        # the left value. (iterator over the remaining children, value of the children so far): the ancestors left
-        # off at a non-terminal child.
-        suspended: list[tuple[Iterator[DerivationTree], TreeValue]] = []
+        suspended: list[tuple[Iterator[DerivationTree], TreeValue, DerivationTree]] = []
+        cur_node = self
         children, aggregate = iter(self._children), TreeValue.empty()
         while True:
             for child in children:
-                if child.symbol.is_terminal:
-                    aggregate = aggregate.append(child.symbol.value())
+                if child._symbol.is_terminal:
+                    aggregate = aggregate.append(child._symbol.value())
+                elif child._value_cache is not None:
+                    aggregate = aggregate.append(child._value_cache)
                 else:
-                    suspended.append((children, aggregate))
+                    suspended.append((children, aggregate, cur_node))
+                    cur_node = child
                     children, aggregate = iter(child._children), TreeValue.empty()
                     break
             else:  # all children done
+                cur_node._value_cache = aggregate
                 if not suspended:
                     return aggregate
                 child_value = aggregate
-                children, aggregate = suspended.pop()
+                children, aggregate, cur_node = suspended.pop()
                 aggregate = aggregate.append(child_value)
 
     def to_value(self) -> str:
