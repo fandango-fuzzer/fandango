@@ -161,7 +161,8 @@ class DerivationTree:
         self._subtree_index: Optional[dict[NonTerminal, list["DerivationTree"]]] = None
         self._origin_index: Optional[dict[str, list["DerivationTree"]]] = None
         self._value_cache: Optional[TreeValue] = None
-        self.set_children(children or [])
+        if children:
+            self.set_children(children)
         self._parent = parent
 
     def __len__(self) -> int:
@@ -348,10 +349,10 @@ class DerivationTree:
 
     @sources.setter
     def sources(self, source: list["DerivationTree"]) -> None:
-        if source is None:
-            self._sources = []
-        else:
-            self._sources = source
+        new_sources = [] if source is None else source
+        if not new_sources and not self._sources:
+            return
+        self._sources = new_sources
         for param in self._sources:
             param._parent = self
         self.invalidate_hash(update_size=False)
@@ -620,14 +621,14 @@ class DerivationTree:
                 node_copy._children = kids
                 for kid in kids:
                     kid._parent = node_copy
-                if node is not self:
-                    node_copy.sources = copy.deepcopy(node.sources, memo)
+                if node is not self and node._sources:
+                    node_copy.sources = copy.deepcopy(node._sources, memo)
 
         # Set the parent to None or update if necessary
-        if copy_parent:
-            copied._parent = copy.deepcopy(self.parent, memo)
-        if copy_params:
-            copied.sources = copy.deepcopy(self.sources, memo)
+        if copy_parent and self._parent is not None:
+            copied._parent = copy.deepcopy(self._parent, memo)
+        if copy_params and self._sources:
+            copied.sources = copy.deepcopy(self._sources, memo)
 
         return copied
 

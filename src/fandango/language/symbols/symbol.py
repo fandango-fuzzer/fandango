@@ -16,6 +16,8 @@ class Symbol:
     def __init__(self, value: str | bytes | int | TreeValue, type_: SymbolType):
         self._value = value if isinstance(value, TreeValue) else TreeValue(value)
         self._type = type_
+        self.is_terminal: bool = type_ == SymbolType.TERMINAL
+        self.is_non_terminal: bool = type_ == SymbolType.NON_TERMINAL
         self._is_regex = False
         self._hash_cache: Optional[int] = None
 
@@ -28,14 +30,6 @@ class Symbol:
     def check_all(self, word: str | int | bytes) -> bool:
         """Return True if `word` matches"""
         return False
-
-    @property
-    def is_terminal(self) -> bool:
-        return self._type == SymbolType.TERMINAL
-
-    @property
-    def is_non_terminal(self) -> bool:
-        return self._type == SymbolType.NON_TERMINAL
 
     @property
     def is_slice(self) -> bool:
