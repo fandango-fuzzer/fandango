@@ -1,9 +1,11 @@
+import functools
 import random
 import re
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
-import exrex
+from matchmaker.compact import CompactRegexGraphBuilder
+from matchmaker.compact.balanced_sampler import BranchBalancedSampler
 
 import fandango.language.grammar.nodes as nodes
 from fandango.errors import FandangoValueError
@@ -16,6 +18,24 @@ from fandango.logger import LOGGER
 
 if TYPE_CHECKING:
     import fandango.language.grammar.node_visitors
+
+
+@functools.cache
+def _regex_graph(pattern: str) -> CompactRegexGraphBuilder:
+    return CompactRegexGraphBuilder(pattern)  # type: ignore[no-untyped-call] # matchmaker doesn't provide types
+
+
+def instantiate_regex(pattern: str) -> str:
+    """Return a random string matching `pattern`."""
+    # The branch-balanced sampler picks regex alternatives uniformly instead of
+    # by the number of strings they hold. Matchmaker's public `generate_samples()`
+    # re-parses the regex on every call and prefers boundary values, so we draw
+    # directly from the full graph instead.
+    sampler = BranchBalancedSampler(_regex_graph(pattern), validate=True)  # type: ignore[no-untyped-call] # matchmaker doesn't provide types
+    samples = sampler._generate_direct(1, seed=random.getrandbits(32), seen=set())  # type: ignore[no-untyped-call] # matchmaker doesn't provide types
+    if not samples:
+        raise FandangoValueError(f"Cannot produce a string matching regex {pattern!r}")
+    return str(samples[0])
 
 
 class TerminalNode(Node):
@@ -57,8 +77,7 @@ class TerminalNode(Node):
                     if random.random() < self.settings.get("invert_regex"):
                         attempts = 0
                         while attempts < self.settings.get("max_out_of_regex_tries"):
-                            attempt = exrex.getone(".*")  # type: ignore [no-untyped-call] # exrex doesn't provide types
-                            assert isinstance(attempt, str)
+                            attempt = instantiate_regex(".*")
                             if not re.match(pattern, attempt):
                                 return attempt
                             attempts += 1
@@ -66,13 +85,11 @@ class TerminalNode(Node):
                             f"Failed to generate a non-matching regex: {pattern}, falling back to matching regex"
                         )
 
-                    res = exrex.getone(pattern)  # type: ignore [no-untyped-call] # exrex doesn't provide types
-                    assert isinstance(res, str)
-                    return res
+                    return instantiate_regex(pattern)
 
                 instance: str | bytes
                 if self.symbol.is_type(TreeValueType.BYTES):
-                    # Exrex can't do bytes, so we decode to str and back
+                    # Matchmaker can't do bytes, so we decode to str and back
                     pattern = self.symbol.value().to_string("latin-1")
                     instance = get_one(pattern).encode("latin-1")
                 elif self.symbol.is_type(TreeValueType.STRING):

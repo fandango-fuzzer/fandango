@@ -93,25 +93,24 @@ Here is an example:
 ## Fine Points about Regular Expressions
 
 For parsing inputs, Fandango uses the Python [`re`](https://docs.python.org/3/library/re.html) module for matching strings against regular expressions;
-for producing inputs, Fandango uses the Python [`exrex`](https://github.com/asciimoo/exrex) module for generating strings that match regular expressions.
-All the `re` and `exrex` capabilities and limitations thus extend to Fandango.
+for producing inputs, Fandango uses the Python [Matchmaker](https://github.com/kal-purush/Matchmaker) module for generating strings that match regular expressions.
+All the `re` and Matchmaker capabilities and limitations thus extend to Fandango.
 
-% No longer true -- AZ
-% :::{tip}
-% For regex shortcuts, the `exrex` producer only produces characters in the range `\0x00` to `\0xff`:
-%
-% * for digits (`\d`), the characters `[0-9]`
-% * for whitespace (`\s`), the characters `[ \t\n\r\f\v]`
-% * for words (`\w`), the characters `[a-zA-Z0-9_]`
-% * for non-words (`\W`), the character range `[^a-zA-Z0-9_]`
-%
-% To produce Unicode characters, make them part of an explicit range (e.g. `[äöüÄÖÜß]`).
-% :::
+:::{tip}
+For regex shortcuts, Matchmaker only produces ASCII characters:
+
+* for digits (`\d`), the characters `[0-9]`
+* for whitespace (`\s`), the characters `[ \t\n\r\f\v]`
+* for words (`\w`), the characters `[a-zA-Z0-9_]`
+* for `.`, the negated shortcuts (`\D`, `\S`, `\W`), and negated character classes (`[^...]`), printable ASCII characters
+
+To produce other characters, make them part of an explicit range (e.g. `[äöüÄÖÜß]` or `[\x00-\xff]`).
+:::
 
 
 ### Repetition Limits
 
-Most notably, `exrex` imposes a _repetition limit_ of 20 on generated strings that in principle can have arbitrary length; a `+` or `*` operator will not expand to more than 20 repetitions.
+Most notably, Matchmaker imposes a _repetition limit_ on generated strings that in principle can have arbitrary length; a `+`, `*`, or `{n,}` operator will not expand to more than three repetitions beyond its minimum.
 Thus, a grammar [`infinity.fan`](infinity.fan)
 
 ```{code-cell}
@@ -119,7 +118,7 @@ Thus, a grammar [`infinity.fan`](infinity.fan)
 !cat infinity.fan
 ```
 
-that in principle, could produce arbitrary long sequences `abcabcabcabc...` will be limited to 20 repetitions at most:
+that in principle, could produce arbitrary long sequences `abcabcabcabc...` will be limited to 4 repetitions at most:
 
 ```shell
 $ fandango fuzz -f infinity.fan -n 10
