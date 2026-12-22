@@ -31,7 +31,7 @@ jobs:
       - uses: actions/checkout@v7
       
       - name: Build wheels
-        uses: pypa/cibuildwheel@v4.3.5
+        uses: pypa/cibuildwheel@v4.4.0
         env:
           FANDANGO_REQUIRE_BINARY_BUILD: "1"
           # Restrict Windows builds to 64-bit only (skips the failing win32 builds)
