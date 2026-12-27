@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import enum
+import functools
 import warnings
 from collections.abc import Callable
 from typing import Any, Optional
@@ -61,6 +62,7 @@ def _bytes_to_str(value: bytes, encoding: str) -> str:
         ) from e
 
 
+@functools.cache
 def _get_exclusive_base_type_method_is_implemented_for(name: str) -> Optional[type]:
     """
     If the method, whose name is passed, is implemented on only one of int, str, bytes, return that type.
