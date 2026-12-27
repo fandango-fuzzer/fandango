@@ -5,7 +5,10 @@ from typing import Optional
 
 from cachetools import LRUCache
 
+from fandango.constraints.comparison import ComparisonConstraint
+from fandango.constraints.conjunction import ConjunctionConstraint
 from fandango.constraints.constraint import Constraint
+from fandango.constraints.expression import ExpressionConstraint
 from fandango.constraints.failing_tree import (
     ApplyAllSuggestions,
     FailingTree,
@@ -13,11 +16,13 @@ from fandango.constraints.failing_tree import (
     PrioritizedSuggestion,
     Suggestion,
 )
+from fandango.constraints.forall import ForallConstraint
 from fandango.constraints.repetition_bounds import RepetitionBoundsConstraint
 from fandango.constraints.soft import SoftValue
 from fandango.evolution import GeneratorWithReturn
 from fandango.language.grammar.grammar import Grammar
 from fandango.language.grammar.k_paths import GrammarKPaths
+from fandango.language.search import StarSearch
 from fandango.language.symbols.non_terminal import NonTerminal
 from fandango.language.tree import DerivationTree
 from fandango.logger import LOGGER, print_exception
@@ -81,12 +86,6 @@ class Evaluator:
         self._build_hard_constraint_index()
 
     def _get_anchor_symbol(self, constraint: Constraint) -> Optional[NonTerminal]:
-        from fandango.constraints.comparison import ComparisonConstraint
-        from fandango.constraints.conjunction import ConjunctionConstraint
-        from fandango.constraints.expression import ExpressionConstraint
-        from fandango.constraints.forall import ForallConstraint
-        from fandango.language.search import StarSearch
-
         if isinstance(constraint, (ComparisonConstraint, ExpressionConstraint)):
             if any(isinstance(s, StarSearch) for s in constraint.searches.values()):
                 return None
