@@ -263,7 +263,12 @@ def lift(
         rules[symbol] = (
             allowed[0]
             if len(allowed) == 1
-            else Alternative(allowed, settings, id=getattr(current, "id", None))
+            # The parser names a rule after its id: two rules must not share one.
+            else Alternative(
+                allowed,
+                settings,
+                id=getattr(current, "id", None) or f"lifted_{symbol.name()[1:-1]}",
+            )
         )
         lifted.append(symbol.name())
     rules = _inline_literal_helpers(grammar, rules, constraints, lifted)
