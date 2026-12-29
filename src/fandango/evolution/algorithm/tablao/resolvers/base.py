@@ -137,11 +137,15 @@ class GenerationContext:
         def current(node: DerivationTree) -> Any:
             return bytes(node) if is_bytes else str(node)
 
+        wanted: Any = value
         if tree_value is not None and _unaligned(tree_value):
             # Compare bit fields by their bits; `value` stays the subtree.
             bits = tree_value.to_bits()
             value = tree_value
-            current = lambda node: value if node.to_bits() == bits else bits  # noqa: E731
+            current = lambda node: node.to_bits()  # noqa: E731
+            wanted = bits
+            if tree_value.symbol != symbol:
+                tree_value = None  # a copy of another field: its bits are parsed
 
         # Every occurrence needing the new value is replaced in ONE `replace_multiple` pass
         # (distinct `get_choices_path`s -> distinct targets), so a K-occurrence field costs a
@@ -149,7 +153,7 @@ class GenerationContext:
         # occurrence made this the decode throughput bottleneck (the rebuild and its hash/size
         # recomputation dominate). Parse once and deepcopy per extra target so occurrences
         # never share structure.
-        targets = [n for n in self.tree.find_all_nodes(symbol) if current(n) != value]
+        targets = [n for n in self.tree.find_all_nodes(symbol) if current(n) != wanted]
         if targets:
             parsed = (
                 tree_value

@@ -16,6 +16,8 @@ import pytest
 from fandango.evolution.algorithm.tablao.analyzer import ConstraintAnalyzer
 from fandango.evolution.algorithm.tablao.planner import Planner
 from fandango.evolution.algorithm.tablao.producer import Producer
+from fandango.evolution.algorithm.tablao.sampler import PartitionSampler
+from fandango.language.symbols.non_terminal import NonTerminal
 
 from .fixtures import parse
 
@@ -90,3 +92,27 @@ def test_field_is_computed_from_bits_that_fill_no_byte(spec):
         assert raw and all(
             raw[i + 1] == (raw[i] >> 4) + 1 for i in range(0, len(raw), 2)
         )
+
+
+@pytest.mark.parametrize("bits", [4, 11, 13])
+def test_a_field_takes_the_bits_of_another(bits: int):
+    # The fields fill no whole bytes, and are rarely equal by chance.
+    grammar, constraints = parse(
+        f"<start> ::= <a> <b> <pad>\n<a> ::= <bit>{{{bits}}}\n<b> ::= <bit>{{{bits}}}\n"
+        f"<pad> ::= <bit>{{{8 - 2 * bits % 8}}}\n<bit> ::= 0 | 1\n"
+        "where int(<a>) == int(<b>)\n",
+        use_stdlib=False,
+        use_cache=False,
+    )
+    random.seed(1)
+    sampler = PartitionSampler(grammar, constraints)
+    values = set()
+    for tree in sampler.generate(10):
+        assert all(constraint.check(tree) for constraint in constraints)
+        first, second = (
+            tree.find_all_nodes(NonTerminal("<a>"))[0],
+            tree.find_all_nodes(NonTerminal("<b>"))[0],
+        )
+        assert first.to_bits() == second.to_bits()
+        values.add(first.to_bits())
+    assert len(values) > 5
