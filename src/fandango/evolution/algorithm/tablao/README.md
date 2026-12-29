@@ -91,8 +91,9 @@ reads it (`repetition.py`), and a field of constrained length picks an alternati
 proportion to the strings of that length it derives (`counting.py`).
 
 A function that both makes and checks a field (`bytes(<start>) == repair(<start>)`, `repairs.py`)
-runs before the counts are settled, and again until it returns the field as it is. A draw that it
-moves to another class is given up at once. If it fails on every draw, inference stops early and
+runs before the counts are settled, and again until it returns the field as it is. What it returns
+is read back along the tree it was given (`reread.py`), and parsed only if that does not get
+through. A draw that it moves to another class is given up at once. If it fails on every draw, inference stops early and
 the error names the reason: it raises, returns what the grammar does not derive, or changes its
 own output.
 
