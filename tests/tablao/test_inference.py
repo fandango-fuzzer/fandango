@@ -605,3 +605,27 @@ def test_the_least_alternative_is_the_shortest_whatever_the_order():
     assert _base(grammar, alternatives("<e>")) == 1
     assert _base(grammar, alternatives("<f>")) == 1
     assert _base(grammar, alternatives("<g>")) is None
+
+
+def test_inference_without_repeated_choices_keeps_the_options(monkeypatch):
+    """When no class has a valid trial, the classes are inferred again without the repeated
+    choices: with the options given, `values` among them."""
+    from fandango.evolution.algorithm.tablao import inference as module
+
+    grammar, constraints = _spec(
+        '<start> ::= <kind> <n> <item>{1,3}\n<kind> ::= "a" | "b"\n'
+        '<n> ::= <d>{2}\n<d> ::= "1" | "2"\n<item> ::= "x" | "y" <d>\n'
+        'where int(<n>) in ([11, 12] if str(<kind>) == "a" else [21, 22])\n'
+        "where sum(map(ord, str(<start>))) == 1\n"  # never, and no folding tells
+    )
+    again = []
+
+    def recorded(*args, **kwargs):
+        again.append((kwargs["use_repeated"], kwargs["members"], kwargs["values"]))
+        return infer_partition(*args, **kwargs)
+
+    monkeypatch.setattr(module, "infer_partition", recorded)
+    random.seed(0)
+    with pytest.raises(ValueError, match="no input"):
+        infer_partition(grammar, constraints, members=True)
+    assert again == [(False, True, False)]

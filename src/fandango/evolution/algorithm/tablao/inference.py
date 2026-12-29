@@ -3640,8 +3640,7 @@ def infer_partition(
                 if membership is None or total + len(membership[1]) - 1 > max_classes:
                     grown.append((index, mode, folded))
                     continue
-                at, values = membership  # type: ignore[assignment]  # hides the option
-                tests: list[Any] = membership[1]
+                at, tests = membership
                 total += len(tests) - 1
                 for part in tests:
                     text = part.format_as_spec()
