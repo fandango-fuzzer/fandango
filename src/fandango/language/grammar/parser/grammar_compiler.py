@@ -313,6 +313,7 @@ class GrammarCompiler(
         first: dict[NonTerminal, FirstCharacters] = {
             nonterminal: (frozenset(), False) for nonterminal in rules
         }
+        known: dict[Optional[frozenset[int]], Optional[frozenset[int]]] = {}
         changed = True
         while changed:
             changed = False
@@ -328,6 +329,8 @@ class GrammarCompiler(
                         *(c for c, _ in of_alternatives if c is not None)
                     )
                 )
+                # Most rules begin with the same characters: equal sets are kept once
+                characters = known.setdefault(characters, characters)
                 result = (characters, any(empty for _, empty in of_alternatives))
                 if result != first[nonterminal]:
                     first[nonterminal] = result
