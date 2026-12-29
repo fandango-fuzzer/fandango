@@ -35,10 +35,10 @@ def _kinds(raw: bytes) -> set[int]:
     return {raw[i] for i in range(0, len(raw), 2)}
 
 
-# Members of a few hundred derivation-tree nodes each: Fandango's node budget stops the
+# Members of over a hundred derivation-tree nodes each: Fandango's node budget stops the
 # repetition at one member.
 LARGE = (
-    "<start> ::= <member>{1,4}\n<member> ::= b'M' <body>\n<body> ::= <byte>{200}\n"
+    "<start> ::= <member>{1,4}\n<member> ::= b'M' <body>\n<body> ::= <byte>{100}\n"
     + _BYTE
 )
 
@@ -47,14 +47,14 @@ def _counts(stratify: bool, seed: int = 3, draws: int = 90) -> list[int]:
     grammar, constraints = _spec(LARGE)
     random.seed(seed)
     generator = PartitionSampler(grammar, constraints, use_repetitions=stratify)
-    return [len(generator.step().to_bytes()) // 201 for _ in range(draws)]
+    return [len(generator.step().to_bytes()) // 101 for _ in range(draws)]
 
 
 def test_counts_are_drawn_from_the_bounds_whatever_the_budget(monkeypatch):
     # A budget that does not grow with the smallest derivation (`producer.fuzz_budget`).
     monkeypatch.setattr(
         "fandango.evolution.algorithm.tablao.producer.fuzz_budget",
-        lambda *_args: random.randint(64, 400),
+        lambda *_args: random.randint(32, 200),
     )
     plain = _counts(False)
     counted = _counts(True)
