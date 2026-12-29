@@ -78,8 +78,9 @@ from __future__ import annotations
 import math
 import random
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from typing import Any, cast
 
 from fandango.constraints.constraint import Constraint
 from fandango.constraints.soft import SoftValue
@@ -157,7 +158,7 @@ Choice = tuple[str, int]  # (nonterminal name, alternative index)
 # A class of a repeated choice: (nonterminal name, alternative index, alternatives, the
 # alternatives with a class of their own); the index equal to the alternatives is the class of
 # the rest (`repeated_symbols`).
-Requirement = tuple[str, int, int, frozenset]
+Requirement = tuple[str, int, int, frozenset[Any]]
 # Fuzzed inputs from which a repeated choice's classes get their natural shares, and the least
 # share of them that must hold the choice for it to be split: a class needs at least one
 # occurrence, which the producer meets by drawing again (`Producer.produce_one`).
@@ -165,7 +166,7 @@ _SHARE_SAMPLES = 64
 _PRESENT_MIN = 0.5
 # The latest sets of those inputs, each with its grammar (`_share_samples`).
 _SAMPLE_SETS = 8
-_samples: dict[tuple, tuple[Grammar, list[DerivationTree]]] = {}
+_samples: dict[tuple[Any, ...], tuple[Grammar, list[DerivationTree]]] = {}
 
 
 @dataclass(frozen=True)
@@ -184,7 +185,7 @@ class InputClass:
     # The class's repeated choices, the test of membership they need, and the share of the
     # grammar fuzzer's inputs in them (the natural weight of `sampler.natural_weights`).
     requirements: tuple[Requirement, ...] = ()
-    requirement: object = None
+    requirement: Callable[[DerivationTree], bool] | None = None
     natural_share: float = 1.0
     # The other choices whose share `natural_share` holds: parts of first occurrences and the
     # presence and family categories.
@@ -233,7 +234,7 @@ class InferenceReport:
     count_groups: list[str] = field(default_factory=list)
 
 
-def _read_symbols(modes_alive) -> set[NonTerminal]:
+def _read_symbols(modes_alive: Iterable[Any]) -> set[NonTerminal]:
     """Nonterminals the folded alive modes' constraints read (quantified bodies included)."""
     from fandango.evolution.algorithm.tablao.dependencies import _quantified_referenced
 
@@ -247,7 +248,9 @@ def _read_symbols(modes_alive) -> set[NonTerminal]:
     return {NonTerminal(name) for name in names}
 
 
-def _membership(folded: Mode, present: set[NonTerminal]):
+def _membership(
+    folded: Mode, present: set[NonTerminal]
+) -> tuple[int, list[Any]] | None:
     """The first constraint of a folded mode that is a membership in a few literal values
     (`f(<x>) in [v1, ..., vk]`, k <= `MAX_ENUMERATION`) over fields every input holds, as its
     position and one constraint per value; None if there is none."""
@@ -283,11 +286,12 @@ def _largest_category(grammar: Grammar, start: NonTerminal, use_repeated: bool) 
     """The most classes one category can take: the alternatives of a choice that occurs once,
     or those of a repeated choice and its rest class."""
     sizes = [
-        len(grammar.rules[s].alternatives) for s in splittable_symbols(grammar, start)
+        len(cast(Alternative, grammar.rules[s]).alternatives)
+        for s in splittable_symbols(grammar, start)
     ]
     if use_repeated:
         sizes += [
-            len(grammar.rules[s].alternatives) + 1
+            len(cast(Alternative, grammar.rules[s]).alternatives) + 1
             for s in repeated_symbols(grammar, start)
         ]
     return max(sizes, default=0)
@@ -301,7 +305,7 @@ def _satisfies(mode: Mode, tree: DerivationTree) -> bool:
 
 
 def _node_profile(
-    grammar: Grammar, node: Node, memo: dict, stack: frozenset
+    grammar: Grammar, node: Node, memo: dict[Any, Any], stack: frozenset[Any]
 ) -> dict[NonTerminal, float]:
     """Upper bound on how often each nonterminal occurs in one derivation of `node`."""
     if isinstance(node, NonTerminalNode):
@@ -311,7 +315,7 @@ def _node_profile(
             profile[inner] = profile.get(inner, 0.0) + count
         return profile
     if isinstance(node, Alternative):
-        profile: dict[NonTerminal, float] = {}
+        profile = {}
         for alternative in node.alternatives:
             for symbol, count in _node_profile(
                 grammar, alternative, memo, stack
@@ -340,7 +344,7 @@ def _generator_sources(grammar: Grammar, symbol: NonTerminal) -> list[NonTermina
 
 
 def _symbol_profile(
-    grammar: Grammar, symbol: NonTerminal, memo: dict, stack: frozenset
+    grammar: Grammar, symbol: NonTerminal, memo: dict[Any, Any], stack: frozenset[Any]
 ) -> dict[NonTerminal, float]:
     if symbol not in grammar.rules:
         return {}
@@ -359,7 +363,8 @@ def _symbol_profile(
             for nested, count in _symbol_profile(grammar, source, memo, inner).items():
                 profile[nested] = profile.get(nested, 0.0) + count
         memo[symbol] = profile
-    return memo[symbol]
+    known: dict[NonTerminal, float] = memo[symbol]
+    return known
 
 
 def _most(grammar: Grammar, start: NonTerminal) -> dict[NonTerminal, float]:
@@ -413,10 +418,11 @@ def _literal_text(node: Node) -> bytes | str | None:
         return _literal_text(noted)
     if not _is_literal(node):
         return None
-    parts = [_literal_text(child) for child in node.children()]
+    parts: list[Any] = [_literal_text(child) for child in node.children()]
     if any(part is None for part in parts) or len({type(part) for part in parts}) != 1:
         return None
-    return parts[0][:0].join(parts)  # type: ignore[index]
+    text: bytes | str = parts[0][:0].join(parts)
+    return text
 
 
 def _is_literal(node: Node) -> bool:
@@ -508,7 +514,7 @@ def value_turns(
     computed = (FieldKind.DERIVED, FieldKind.REFERENCE, FieldKind.ELEMENT_DERIVE)
     found = []
     for symbol in splittable_symbols(grammar, start):
-        alternatives = grammar.rules[symbol].alternatives
+        alternatives = cast(Alternative, grammar.rules[symbol]).alternatives
         field_class = plan.field_classes.get(symbol.name())
         if (
             len(alternatives) <= MAX_ENUMERATION
@@ -519,7 +525,9 @@ def value_turns(
     return found
 
 
-def _least_length(grammar: Grammar, node: Node, memo: dict, stack: frozenset) -> float:
+def _least_length(
+    grammar: Grammar, node: Node, memo: dict[Any, Any], stack: frozenset[Any]
+) -> float:
     """The fewest bytes (characters) a derivation of `node` holds; a regular expression counts
     as one."""
     if isinstance(node, NonTerminalNode):
@@ -532,7 +540,8 @@ def _least_length(grammar: Grammar, node: Node, memo: dict, stack: frozenset) ->
             memo[symbol] = _least_length(
                 grammar, grammar.rules[symbol], memo, stack | {symbol}
             )
-        return memo[symbol]
+        least: float = memo[symbol]
+        return least
     if isinstance(node, TerminalNode):
         text = _literal_text(node)
         return float(len(text)) if text is not None else 1.0
@@ -579,7 +588,7 @@ def _base(grammar: Grammar, alternatives: list[Node]) -> int | None:
     """The least of a choice's alternatives: the one with the shortest derivation, and among
     literals of one length the smallest value; None if no single one is least. It is the
     boundary value of the choice (an empty part against a present one), whatever order the alternatives are written in."""
-    memo: dict = {}
+    memo: dict[Any, Any] = {}
     sizes = [_least_length(grammar, a, memo, frozenset()) for a in alternatives]
     least = min(sizes)
     candidates = [i for i, size in enumerate(sizes) if size == least]
@@ -598,8 +607,8 @@ def base_turns(
     plan: GenerationPlan,
     blocked: list[str],
     family_members: dict[NonTerminal, list[NonTerminal]],
-    skip: set[NonTerminal] = frozenset(),
-) -> list[tuple]:
+    skip: set[NonTerminal] | frozenset[NonTerminal] = frozenset(),
+) -> list[tuple[Any, ...]]:
     """The categories inference found but the budget blocked that remain choices in a class, as
     turns within it (`Producer.base_turns`), so that a category the classes cannot hold still
     gets each of its values in as many of the class's turns as it has values, instead of the
@@ -615,7 +624,7 @@ def base_turns(
     occurrences = _occurrences(grammar, start)
     least = {start: 1.0, **_min_occurrences(grammar, start)}
     depth = _depths(grammar, start)
-    turns = []
+    turns: list[Any] = []
     for name in blocked:
         symbol = NonTerminal(name)
         members = [
@@ -625,7 +634,7 @@ def base_turns(
             and m in depth
             and m not in skip
             and isinstance(grammar.rules[m], Alternative)
-            and len(grammar.rules[m].alternatives) >= 2
+            and len(cast(Alternative, grammar.rules[m]).alternatives) >= 2
         ]
         if not members:
             continue
@@ -635,7 +644,7 @@ def base_turns(
             for m in members
         ):
             continue
-        alternatives = grammar.rules[members[0]].alternatives
+        alternatives = cast(Alternative, grammar.rules[members[0]]).alternatives
         if (
             len(members) == 1
             and occurrences.get(members[0], 0.0) <= 1.0
@@ -657,7 +666,9 @@ def repeated_symbols(grammar: Grammar, start: NonTerminal) -> list[NonTerminal]:
     return _repeated_choices(grammar, start, _holds_nonterminal)
 
 
-def _repeated_choices(grammar: Grammar, start: NonTerminal, admit) -> list[NonTerminal]:
+def _repeated_choices(
+    grammar: Grammar, start: NonTerminal, admit: Callable[[Node], bool]
+) -> list[NonTerminal]:
     """The choices an input can hold other than exactly once of which `admit` holds for some
     alternative, ordered as `splittable_symbols`."""
     from fandango.evolution.algorithm.tablao.fold import _min_occurrences
@@ -703,7 +714,10 @@ def _enumerations_below(
         symbol
         for symbol in choices
         if symbol in below
-        and all(_is_literal(a) for a in grammar.rules[symbol].alternatives)
+        and all(
+            _is_literal(a)
+            for a in cast(Alternative, grammar.rules[symbol]).alternatives
+        )
     ]
 
 
@@ -721,10 +735,10 @@ def _lexical(grammar: Grammar) -> tuple[set[NonTerminal], Callable[[Node], bool]
     """The lexical symbols (`_tokens`), and the test of whether a repetition's body consists of
     character-level symbols and terminals only."""
 
-    def flat(repeatable) -> set[NonTerminal]:
+    def flat(repeatable: Callable[[Node], bool]) -> set[NonTerminal]:
         memo: dict[NonTerminal, bool] = {}
 
-        def lexical(symbol: NonTerminal, stack: frozenset) -> bool:
+        def lexical(symbol: NonTerminal, stack: frozenset[Any]) -> bool:
             if symbol not in grammar.rules or symbol in grammar.generators:
                 return symbol not in grammar.generators
             if symbol in stack:
@@ -784,8 +798,10 @@ def _site(
         (
             s
             for s in repetitions
-            if isinstance(grammar.rules[s].node, NonTerminalNode)
-            and once(grammar.rules[s].node.symbol)
+            if isinstance(
+                body := cast(Repetition, grammar.rules[s]).node, NonTerminalNode
+            )
+            and once(body.symbol)
         ),
         None,
     )
@@ -832,7 +848,9 @@ def _holds_nonterminal(node: Node) -> bool:
     return any(_holds_nonterminal(child) for child in node.children())
 
 
-def _derived_fields(grammar: Grammar, modes_alive) -> dict[NonTerminal, frozenset[str]]:
+def _derived_fields(
+    grammar: Grammar, modes_alive: Iterable[Any]
+) -> dict[NonTerminal, frozenset[str]]:
     """The fields that every mode's plan derives (or copies) from choices of the grammar, with
     those choices. Once its choices are split, such a field is no category of its own: its
     value follows from theirs, and splitting it adds only combinations that cannot be built
@@ -880,7 +898,7 @@ def _derived_fields(grammar: Grammar, modes_alive) -> dict[NonTerminal, frozense
 
 
 def _nested(
-    grammar: Grammar, depth: dict, split: list[NonTerminal]
+    grammar: Grammar, depth: dict[Any, Any], split: list[NonTerminal]
 ) -> set[NonTerminal]:
     """The nonterminals inside the alternatives of the split repeated choices that `grammar`
     derives: a repeated choice there is one of their parts, not a category of the input (a TAR
@@ -925,7 +943,7 @@ def _items(node: Node) -> list[Node]:
     return [node]
 
 
-def _matches(items: list[Node], children: list, position: int) -> bool:
+def _matches(items: list[Node], children: list[Any], position: int) -> bool:
     """Whether `children[position:]` can derive from `items` (see `_alternative_index`)."""
     if not items:
         return position == len(children)
@@ -1048,7 +1066,7 @@ def _repeated_shares(
     inference draws the same values with or without it."""
     from fandango.evolution.algorithm.tablao.producer import minimal_size
 
-    alternatives = grammar.rules[symbol].alternatives
+    alternatives = cast(Alternative, grammar.rules[symbol]).alternatives
     counts = [0.5] * (len(alternatives) + 1)
     present = drawn = 0
     # The producer's budget, so that the shares are those of the skeletons it fuzzes.
@@ -1090,7 +1108,7 @@ def _optional_parts(
         and item.max == 1
         and isinstance(item.node, NonTerminalNode)
     }
-    parts = []
+    parts: list[Any] = []
     for symbol, count in most.items():
         rule = grammar.rules.get(symbol)
         if count != 1.0 or symbol in grammar.generators or rule is None:
@@ -1121,7 +1139,7 @@ def _part_values(kind: object) -> int:
 
 
 def _node_least(
-    grammar: Grammar, node: Node, memo: dict, stack: frozenset
+    grammar: Grammar, node: Node, memo: dict[Any, Any], stack: frozenset[Any]
 ) -> dict[NonTerminal, float]:
     """Lower bound on how often each nonterminal occurs in one derivation of `node`."""
     if isinstance(node, NonTerminalNode):
@@ -1146,7 +1164,7 @@ def _node_least(
             for symbol, count in _node_least(grammar, node.node, memo, stack).items()
             if node.min > 0
         }
-    profile: dict[NonTerminal, float] = {}
+    profile = {}
     for child in node.children():
         for symbol, count in _node_least(grammar, child, memo, stack).items():
             profile[symbol] = profile.get(symbol, 0.0) + count
@@ -1161,7 +1179,7 @@ def _part_value(occurrence: DerivationTree, part: NonTerminal, kind: object) -> 
         return int(any(node.children for node in nodes))
     if kind == "inline":
         return int(bool(nodes))
-    index = _alternative_index(list(kind), nodes[0]) if nodes else None
+    index = _alternative_index(list(cast(Any, kind)), nodes[0]) if nodes else None
     return -1 if index is None else index
 
 
@@ -1178,7 +1196,7 @@ def _part_shares(
         for _ in range(_SHARE_SAMPLES // 2):
             occurrence = DerivationTree(symbol)
             try:
-                grammar.rules[symbol].alternatives[index].fuzz(
+                cast(Alternative, grammar.rules[symbol]).alternatives[index].fuzz(
                     occurrence, grammar, fuzz_budget()
                 )
             except Exception:
@@ -1196,9 +1214,9 @@ def _requirement(
     requirements: tuple[Requirement, ...],
     homogeneous: dict[str, NonTerminal | None] | None = None,
     presences: tuple[Presence, ...] = (),
-    parts: tuple = (),
-    mixtures: tuple = (),
-):
+    parts: tuple[Any, ...] = (),
+    mixtures: tuple[Any, ...] = (),
+) -> Callable[[DerivationTree], bool]:
     """Membership in a class of repeated choices: the alternative the first occurrence takes;
     for the rest, no occurrence or a first occurrence whose alternative the budget left
     without a class. The other occurrences are not constrained, so a class's inputs keep the
@@ -1237,16 +1255,17 @@ def _requirement(
                 return False
         return all(_family_kind(tree, mixture) == -1 for mixture in mixtures)
 
-    member.first = [
+    marked: Any = member
+    marked.first = [
         (NonTerminal(name), index)
         for name, index, alternatives, _kept in requirements
         if index < alternatives and name not in homogeneous
     ]
-    member.presences = presences
-    member.mixtures = mixtures
-    member.within = {}
+    marked.presences = presences
+    marked.mixtures = mixtures
+    marked.within = {}
     for name, part, kind, value in parts:
-        member.within.setdefault(NonTerminal(name), []).append(
+        marked.within.setdefault(NonTerminal(name), []).append(
             lambda occurrence, part=part, kind=kind, value=value: (
                 _part_value(occurrence, part, kind) == value
             )
@@ -1281,7 +1300,7 @@ def _split_priority(
     A choice that selects a value rather than a structure (`values`, `value_choices`: CBOR's
     argument in 1, 2, 4 or 8 bytes, XML's optional space before '>') ranks as a literal
     enumeration does."""
-    alternatives = grammar.rules[symbol].alternatives
+    alternatives = cast(Alternative, grammar.rules[symbol]).alternatives
     rank = order.get(symbol, len(order))
     if symbol in values or all(
         _is_literal(alternative) for alternative in alternatives
@@ -1293,7 +1312,12 @@ def _split_priority(
     return (0, depth, len(alternatives), rank)
 
 
-def _lexeme(grammar: Grammar, node: Node, of_characters, seen: frozenset) -> str | None:
+def _lexeme(
+    grammar: Grammar,
+    node: Node,
+    of_characters: Callable[[Node], bool],
+    seen: frozenset[Any],
+) -> str | None:
     """How `node` derives as a flat lexeme: "V" if it holds value bytes (a regular expression,
     or a repetition of characters, `_lexical`), "" if it derives one literal string, and None
     if it holds a choice, a generated field or a repetition of anything else."""
@@ -1332,7 +1356,7 @@ def _structures_held(node: Node, lexical: set[NonTerminal]) -> frozenset[NonTerm
 
 
 def value_choices(
-    grammar: Grammar, constraints, start: NonTerminal
+    grammar: Grammar, constraints: Iterable[Any], start: NonTerminal
 ) -> set[NonTerminal]:
     """The choices `start` derives that select a value of the input, not a structure
     (`_split_priority`).
@@ -1440,7 +1464,9 @@ def count_groups(grammar: Grammar) -> tuple[Grammar, dict[str, tuple[int, int, i
     for symbol, rule in list(grammar.rules.items()):
         if not isinstance(rule, Alternative) or len(rule.alternatives) < 4:
             continue
-        shapes = [_count_shape(alternative) for alternative in rule.alternatives]
+        shapes: list[Any] = [
+            _count_shape(alternative) for alternative in rule.alternatives
+        ]
         elements = {
             shape[1] for shape in shapes if shape is not None and shape[1] is not None
         }
@@ -1474,14 +1500,14 @@ def count_groups(grammar: Grammar) -> tuple[Grammar, dict[str, tuple[int, int, i
             continue
         if rules is None:
             rules = copied_rules(grammar.rules)
-        rule = rules[symbol]
+        rule = cast(Alternative, rules[symbol])
         helper = NonTerminal(f"<{symbol.name()[1:-1]}_counted>")
         rules[helper] = Alternative(
             [rule.alternatives[i] for i in members],
             rule._grammar_settings,
             id=rule.id + "_counted",
         )
-        alternatives = []
+        alternatives: list[Any] = []
         for i, alternative in enumerate(rule.alternatives):
             if i == members[0]:
                 alternatives.append(NonTerminalNode(helper, rule._grammar_settings))
@@ -1492,7 +1518,7 @@ def count_groups(grammar: Grammar) -> tuple[Grammar, dict[str, tuple[int, int, i
     return (grammar if rules is None else _copy(grammar, rules)), grouped
 
 
-def _case_tests(constraints) -> dict[NonTerminal, int]:
+def _case_tests(constraints: Iterable[Any]) -> dict[NonTerminal, int]:
     """Per field, the hard constraints that compare it with literal values (`bytes(<x>) ==
     b'..'`, `!=`, `in (...)`, `not in (...)`): the cases the constraints distinguish by it."""
     import ast
@@ -1539,9 +1565,9 @@ def _case_tests(constraints) -> dict[NonTerminal, int]:
                 (node.left, node.comparators[0]),
                 (node.comparators[0], node.left),
             ):
-                name = _subject(side)
-                if name is not None and literal(other):
-                    hit.add(names[name])
+                subject = _subject(side)
+                if subject is not None and literal(other):
+                    hit.add(names[subject])
         for field_name in hit:
             symbol = NonTerminal(field_name)
             found[symbol] = found.get(symbol, 0) + 1
@@ -1551,7 +1577,7 @@ def _case_tests(constraints) -> dict[NonTerminal, int]:
 def specialize(grammar: Grammar, symbol: NonTerminal, index: int) -> Grammar:
     """A copy of `grammar` whose `symbol` always takes its `index`-th alternative."""
     rules = copied_rules(grammar.rules)
-    rules[symbol] = rules[symbol].alternatives[index]
+    rules[symbol] = cast(Alternative, rules[symbol]).alternatives[index]
     specialized = Grammar(
         grammar.grammar_settings,
         rules,
@@ -1569,7 +1595,7 @@ def restrict(grammar: Grammar, symbol: NonTerminal, indices: list[int]) -> Gramm
     if len(indices) == 1:
         return specialize(grammar, symbol, indices[0])
     rules = copied_rules(grammar.rules)
-    rule = rules[symbol]
+    rule = cast(Alternative, rules[symbol])
     rules[symbol] = Alternative(
         [rule.alternatives[i] for i in indices], rule._grammar_settings, id=rule.id
     )
@@ -1585,7 +1611,7 @@ def restrict(grammar: Grammar, symbol: NonTerminal, indices: list[int]) -> Gramm
     return restricted
 
 
-def _copy(grammar: Grammar, rules: dict) -> Grammar:
+def _copy(grammar: Grammar, rules: dict[Any, Any]) -> Grammar:
     """A grammar like `grammar` with the rules `rules`, primed."""
     copied = Grammar(
         grammar.grammar_settings,
@@ -1599,7 +1625,7 @@ def _copy(grammar: Grammar, rules: dict) -> Grammar:
     return copied
 
 
-def _kin(grammar: Grammar, x: NonTerminal, y: NonTerminal, failed: set) -> bool:
+def _kin(grammar: Grammar, x: NonTerminal, y: NonTerminal, failed: set[Any]) -> bool:
     """Whether `y`'s rule is a copy of `x`'s one nesting level down: the rules are equal up to
     pairs of kin nonterminals (assumed while they are compared, as for a bisimulation), except
     that `y` may keep only some of `x`'s alternatives, in any order, and narrower repetition
@@ -1630,9 +1656,9 @@ def _kin(grammar: Grammar, x: NonTerminal, y: NonTerminal, failed: set) -> bool:
             return any(nodes(alternative, b) for alternative in a.alternatives)
         if type(a) is not type(b):
             return False
-        if isinstance(a, TerminalNode):
+        if isinstance(a, TerminalNode) and isinstance(b, TerminalNode):
             return a.symbol == b.symbol
-        if isinstance(a, Alternative):
+        if isinstance(a, Alternative) and isinstance(b, Alternative):
             # Each kept alternative is a copy of a distinct one of `x`'s, in any order: a
             # rule's alternatives are a set, so reordering one level's keeps the levels.
             used: set[int] = set()
@@ -1649,7 +1675,7 @@ def _kin(grammar: Grammar, x: NonTerminal, y: NonTerminal, failed: set) -> bool:
                     return False
                 used.add(match)
             return True
-        if isinstance(a, Repetition):
+        if isinstance(a, Repetition) and isinstance(b, Repetition):
             return b.min >= a.min and b.max <= a.max and nodes(a.node, b.node)
         children, others = a.children(), b.children()
         if not children and not others:
@@ -1676,7 +1702,7 @@ def _kin_pairs(
         and len(node.alternatives) >= 2
     ]
     reach = {symbol: _reachable_from(grammar, symbol) for symbol in choices}
-    failed: set = set()
+    failed: set[Any] = set()
     pairs = [
         (x, y)
         for x in choices
@@ -1734,11 +1760,15 @@ def _renaming(
     def nodes(a: Node, b: Node) -> bool:
         if type(a) is not type(b):
             return False
-        if isinstance(a, NonTerminalNode):
+        if isinstance(a, NonTerminalNode) and isinstance(b, NonTerminalNode):
             return symbols(a.symbol, b.symbol)
-        if isinstance(a, TerminalNode):
+        if isinstance(a, TerminalNode) and isinstance(b, TerminalNode):
             return a.symbol == b.symbol
-        if isinstance(a, Repetition) and (a.min != b.min or a.max != b.max):
+        if (
+            isinstance(a, Repetition)
+            and isinstance(b, Repetition)
+            and (a.min != b.min or a.max != b.max)
+        ):
             return False
         children, others = a.children(), b.children()
         if not children and not others:
@@ -1809,7 +1839,7 @@ def _specialize_all(
     """A copy of `grammar` whose `symbols` all take their `index`-th alternative."""
     rules = copied_rules(grammar.rules)
     for symbol in symbols:
-        rules[symbol] = rules[symbol].alternatives[index]
+        rules[symbol] = cast(Alternative, rules[symbol]).alternatives[index]
     return _copy(grammar, rules)
 
 
@@ -1846,7 +1876,7 @@ def _decided(grammar: Grammar, folded: Mode) -> dict[NonTerminal, int]:
             if len(searches) != 1 or others:
                 continue
             ((name, search),) = searches.items()
-            rule = grammar.rules.get(getattr(search, "symbol", None))
+            rule = grammar.rules.get(cast(Any, getattr(search, "symbol", None)))
             if (
                 type(search) is not RuleSearch
                 or source.strip() != name
@@ -1901,7 +1931,7 @@ def _family_shares(
     return [count / total for count in counts]
 
 
-def presence_chains(grammar: Grammar, start: NonTerminal) -> list[list[frozenset]]:
+def presence_chains(grammar: Grammar, start: NonTerminal) -> list[list[frozenset[Any]]]:
     """Levels of nesting whose deepest one an input reaches (presence categories).
 
     A choice kin to a choice it derives (`_kin`) is one level of an unrolled recursion. Its
@@ -1937,7 +1967,7 @@ def presence_chains(grammar: Grammar, start: NonTerminal) -> list[list[frozenset
         stops: set[NonTerminal] = set()
         held: set[NonTerminal] = set()
         count = False
-        for alternative in grammar.rules[choice].alternatives:
+        for alternative in cast(Alternative, grammar.rules[choice]).alternatives:
             inner = {n.symbol for n in _nonterminal_nodes(alternative)}
             found = {n for n in inner if (_reachable_from(grammar, n) - {choice}) & kin}
             if not found:
@@ -1972,14 +2002,14 @@ def presence_chains(grammar: Grammar, start: NonTerminal) -> list[list[frozenset
     # Two families can take turns in one chain, a choice of each between two levels (XML's
     # element content between an item and its element, CBOR's tag between an item and the
     # tagged one). The family of the outermost level counts the levels.
-    chains = [
+    levelled = [
         [level for level, families in chain if families & chain[0][1]]
         for chain in chains
     ]
-    return [[frozenset(level) for level in chain] for chain in chains]
+    return [[frozenset(level) for level in chain] for chain in levelled]
 
 
-def _alike(grammar: Grammar, x: NonTerminal, y: NonTerminal, failed: set) -> bool:
+def _alike(grammar: Grammar, x: NonTerminal, y: NonTerminal, failed: set[Any]) -> bool:
     """Whether `x`'s and `y`'s rules are equal up to pairs of alike nonterminals and their
     terminals (assumed while they are compared, as in `_kin`): parallel slots of one structure
     that differ only in their spellings (sections whose headers differ only in the slot's
@@ -2003,11 +2033,15 @@ def _alike(grammar: Grammar, x: NonTerminal, y: NonTerminal, failed: set) -> boo
     def nodes(a: Node, b: Node) -> bool:
         if type(a) is not type(b):
             return False
-        if isinstance(a, NonTerminalNode):
+        if isinstance(a, NonTerminalNode) and isinstance(b, NonTerminalNode):
             return symbols(a.symbol, b.symbol)
         if isinstance(a, TerminalNode):
             return True
-        if isinstance(a, Repetition) and (a.min, a.max) != (b.min, b.max):
+        if (
+            isinstance(a, Repetition)
+            and isinstance(b, Repetition)
+            and (a.min, a.max) != (b.min, b.max)
+        ):
             return False
         children, others = a.children(), b.children()
         return len(children) == len(others) and all(
@@ -2026,7 +2060,7 @@ def _container(grammar: Grammar, node: Node) -> NonTerminal | None:
     return None
 
 
-def slot_chains(grammar: Grammar, start: NonTerminal) -> list[list[frozenset]]:
+def slot_chains(grammar: Grammar, start: NonTerminal) -> list[list[frozenset[Any]]]:
     """Levels of structure that parallel slots hold, whose richest one an input reaches (slot
     categories).
 
@@ -2050,7 +2084,7 @@ def slot_chains(grammar: Grammar, start: NonTerminal) -> list[list[frozenset]]:
         and all(_container(grammar, a) for a in node.alternatives)
     ]
     reach = {symbol: _reachable_from(grammar, symbol) for symbol in choices}
-    failed: set = set()
+    failed: set[Any] = set()
     families: list[list[NonTerminal]] = []
     for choice in choices:
         for family in families:
@@ -2067,10 +2101,15 @@ def slot_chains(grammar: Grammar, start: NonTerminal) -> list[list[frozenset]]:
             continue
         levels = [
             frozenset(
-                _container(grammar, grammar.rules[member].alternatives[position])
+                _container(
+                    grammar,
+                    cast(Alternative, grammar.rules[member]).alternatives[position],
+                )
                 for member in family
             )
-            for position in range(len(grammar.rules[family[0]].alternatives))
+            for position in range(
+                len(cast(Alternative, grammar.rules[family[0]]).alternatives)
+            )
         ]
         if len(frozenset().union(*levels)) == len(family) * len(levels):
             chains.append(levels)
@@ -2088,8 +2127,8 @@ def _marked(grammar: Grammar, alternatives: list[Node]) -> NonTerminal | None:
 
 
 def form_chains(
-    grammar: Grammar, start: NonTerminal, chains: list[list[frozenset]]
-) -> list[list[frozenset]]:
+    grammar: Grammar, start: NonTerminal, chains: list[list[frozenset[Any]]]
+) -> list[list[frozenset[Any]]]:
     """The marked forms that every level of an unrolled recursion offers, some of which an
     input takes or none (existential categories).
 
@@ -2139,7 +2178,7 @@ def form_chains(
                 grammar,
                 [
                     a
-                    for a in grammar.rules[choice].alternatives
+                    for a in cast(Alternative, grammar.rules[choice]).alternatives
                     if not any(
                         _reachable_from(grammar, n.symbol) & cut
                         for n in _nonterminal_nodes(a)
@@ -2149,7 +2188,7 @@ def form_chains(
             for choice in values
         }
         if len(forms) == 1 and None not in forms:
-            marked |= forms
+            marked |= cast(set[Any], forms)
         # The layout of the containers: a choice that a container of every level holds.
         held = [
             set().union(
@@ -2199,7 +2238,9 @@ def _nonterminal_nodes(node: Node) -> list[NonTerminalNode]:
     return found
 
 
-def absent(grammar: Grammar, symbols: frozenset, start: NonTerminal) -> Grammar | None:
+def absent(
+    grammar: Grammar, symbols: frozenset[Any], start: NonTerminal
+) -> Grammar | None:
     """A copy of `grammar` that derives none of `symbols`: every alternative each derivation of
     which holds one is removed, and an optional repetition of such an element is dropped
     (constructive absence, as `restrict` is for alternatives). None if `start` derives only
@@ -2270,11 +2311,18 @@ class HoldingRepetition(Concatenation):
         # The number of the latest derivation, as a repetition has one.
         self.iteration = original.iteration
 
-    def fuzz(self, parent, grammar, max_nodes=100, in_message=False) -> None:
+    def fuzz(
+        self,
+        parent: DerivationTree,
+        grammar: Grammar,
+        max_nodes: int = 100,
+        in_message: bool = False,
+    ) -> None:
         before = len(parent.children)
         self.iteration += 1
         if len(self.nodes) > 1:
-            self.nodes[0].iteration = self.iteration - 1  # it counts up as it derives
+            # it counts up as it derives
+            cast(Repetition, self.nodes[0]).iteration = self.iteration - 1
         super().fuzz(parent, grammar, max_nodes, in_message)
         index = 0
         for child in parent.children[before:]:
@@ -2308,7 +2356,7 @@ def _forced(
         return None
     path = [target]
     while parent[path[-1]] is not None:
-        path.append(parent[path[-1]])
+        path.append(cast(NonTerminal, parent[path[-1]]))
     path.reverse()
 
     def holding(node: Node, symbol: NonTerminal) -> Node | None:
@@ -2340,8 +2388,8 @@ def _forced(
         return None
 
     rules = copied_rules(grammar.rules)
-    for symbol, nxt in zip(path, path[1:], strict=False):
-        forced = holding(rules[symbol], nxt)
+    for symbol, following in zip(path, path[1:], strict=False):
+        forced = holding(rules[symbol], following)
         if forced is None:
             return None
         rules[symbol] = forced
@@ -2357,7 +2405,11 @@ class Presence:
     its draw."""
 
     def __init__(
-        self, grammar: Grammar, start: NonTerminal, level: frozenset, deeper: frozenset
+        self,
+        grammar: Grammar,
+        start: NonTerminal,
+        level: frozenset[Any],
+        deeper: frozenset[Any],
     ) -> None:
         self._grammar = grammar
         self._start = start
@@ -2367,7 +2419,7 @@ class Presence:
             (s for s in level if s in _reachable_from(grammar, start)),
             key=lambda s: s.name(),
         )
-        self._forced: dict[NonTerminal, tuple | None] = {}
+        self._forced: dict[NonTerminal, tuple[Any, ...] | None] = {}
 
     def holds(self, tree: DerivationTree) -> bool:
         if any(tree.find_all_nodes(s, exclude_read_only=False) for s in self.deeper):
@@ -2386,7 +2438,7 @@ class Presence:
             self._forced[target] = _forced(self._grammar, self._start, target)
         if self._forced[target] is None:
             return skeleton
-        forced, path = self._forced[target]
+        forced, path = cast(tuple[Any, ...], self._forced[target])
         for symbol in reversed(path):
             nodes = skeleton.find_all_nodes(symbol, exclude_read_only=False)
             if symbol == self._start and not nodes:
@@ -2402,7 +2454,7 @@ class Presence:
 
 
 def _presence_shares(
-    grammar: Grammar, start: NonTerminal, chain: list[frozenset]
+    grammar: Grammar, start: NonTerminal, chain: list[frozenset[Any]]
 ) -> list[float]:
     """The share of the grammar fuzzer's inputs whose deepest level of `chain` is each level
     (none first), as `_repeated_shares` estimates a repeated choice's."""
@@ -2536,13 +2588,13 @@ def _label(choices: tuple[Choice, ...], mode_index: int, modes: int) -> str:
 
 def _pairwise_selection(
     parents: dict[int, tuple[Choice, ...]],
-    split: dict[int, list],
+    split: dict[int, list[Any]],
     room: int,
-    weight,
+    weight: Callable[[Any], int],
     rest: dict[int, int],
     mandatory: dict[int, int],
-    canonical: dict[tuple[int, int], tuple] | None = None,
-) -> tuple[dict[int, list], int] | None:
+    canonical: dict[tuple[int, int], tuple[Any, ...]] | None = None,
+) -> tuple[dict[int, list[Any]], int] | None:
     """Classes for a category whose product with the others exceeds the budget.
 
     `split[p]` holds the feasible specializations of structure `p` to each choice of the
@@ -2575,11 +2627,11 @@ def _pairwise_selection(
     left uncovered, or None if one choice per structure already exceeds `room`.
     """
 
-    def items(position: int, replacement) -> set:
+    def items(position: int, replacement: Any) -> set[Any]:
         value = replacement[0][-1][1]
         return {("choice", value)} | {(value, choice) for choice in parents[position]}
 
-    required: set = set()
+    required: set[Any] = set()
     for position, replacements in split.items():
         for replacement in replacements:
             required |= items(position, replacement)
@@ -2595,9 +2647,11 @@ def _pairwise_selection(
         split, key=lambda p: min(canonical[key][1:] for key in keys if key[0] == p)
     )
 
-    def grow(tie: dict[tuple[int, int], float]):
-        covered: set = set()
-        selected: dict[int, list] = {}
+    def grow(
+        tie: dict[tuple[int, int], float],
+    ) -> tuple[dict[int, list[Any]], int, int] | None:
+        covered: set[Any] = set()
+        selected: dict[int, list[Any]] = {}
         used: set[tuple[int, int]] = set()
         total = 0
         left: dict[int, int] = {}  # per structure, the choices not selected yet
@@ -2623,7 +2677,7 @@ def _pairwise_selection(
         if total > room:
             return None
 
-        def cost(position: int, replacement) -> int:
+        def cost(position: int, replacement: Any) -> int:
             # Selecting a structure's last choice left out makes its rest class unneeded.
             return weight(replacement[2]) - (
                 rest[position] if left[position] == 1 else 0
@@ -2675,20 +2729,20 @@ def _pairwise_selection(
 
 
 def _presence_split(
-    structures,
-    chain: list[frozenset],
+    structures: list[Any],
+    chain: list[frozenset[Any]],
     symbol: NonTerminal,
     start: NonTerminal,
-    alive,
+    alive: Callable[[Grammar], Any],
     report: InferenceReport,
-    presence: dict,
-    presence_share: dict,
-) -> dict[int, list]:
+    presence: dict[Any, Any],
+    presence_share: dict[Any, Any],
+) -> dict[int, list[Any]]:
     """The classes of a presence category in each structure that derives its containers: one
     per level that the structure can make the deepest (its grammar without the deeper levels'
     containers, `absent`), and one without any, where they are feasible. A structure with fewer
     than two keeps its class."""
-    split: dict[int, list] = {}
+    split: dict[int, list[Any]] = {}
     for position, (choices, g, _a) in enumerate(structures):
         if not any(s in _reachable_from(g, start) for level in chain for s in level):
             continue
@@ -2860,7 +2914,7 @@ def infer_partition(
     alternatives_at: dict[tuple[tuple[Choice, ...], str], list[Node]] = {}
     split_repeated: list[NonTerminal] = []
     kept: dict[
-        tuple[Choice, ...], frozenset
+        tuple[Choice, ...], frozenset[Any]
     ] = {}  # rest class choices -> alternatives kept
     # The rest class of a pairwise selection (its choices up to and including the rest) -> the
     # number of alternatives it holds.
@@ -2892,7 +2946,7 @@ def infer_partition(
         )
     }
     chains.update(forms)
-    presence: dict[tuple[Choice, ...], tuple[frozenset, frozenset]] = {}
+    presence: dict[tuple[Choice, ...], tuple[frozenset[Any], frozenset[Any]]] = {}
     presence_share: dict[tuple[Choice, ...], float] = {}
     # Family categories (`use_families=True`): a pseudo-symbol per family, whose members are
     # its category's only, never split one by one; each mixed class's members and their
@@ -2906,10 +2960,10 @@ def infer_partition(
     for members_found in family_of.values():
         settled.update(members_found)
     family_names: set[str] = set()
-    mixtures: dict[tuple[Choice, ...], tuple] = {}
+    mixtures: dict[tuple[Choice, ...], tuple[Any, ...]] = {}
     family_share: dict[tuple[Choice, ...], float] = {}
 
-    def symbols_of(find, g: Grammar) -> list[NonTerminal]:
+    def symbols_of(find: Any, g: Grammar) -> list[NonTerminal]:
         key = (id(g), find.__name__)
         if key not in found or found[key][0] is not g:
             found[key] = (g, find(g, start))
@@ -2933,7 +2987,10 @@ def infer_partition(
         found_symbols = [
             symbol
             for symbol in choices
-            if any(_holds_nonterminal(a) for a in g.rules[symbol].alternatives)
+            if any(
+                _holds_nonterminal(a)
+                for a in cast(Alternative, g.rules[symbol]).alternatives
+            )
         ]
         fixed = [
             NonTerminal(name)
@@ -2950,7 +3007,9 @@ def infer_partition(
 
     repeated_of.__name__ = "repeated_of"
     # Per grammar: the symbols each repeated candidate derives, and whether it derives itself.
-    below: dict[int, tuple[Grammar, dict[NonTerminal, tuple[set, bool]], dict]] = {}
+    below: dict[
+        int, tuple[Grammar, dict[NonTerminal, tuple[set[Any], bool]], dict[Any, Any]]
+    ] = {}
 
     def dominated(g: Grammar) -> set[NonTerminal]:
         """The repeated choices of `g` that another one still unsplit there derives (a
@@ -2966,9 +3025,10 @@ def infer_partition(
         # The answer changes only when a symbol is settled or a repeated one split.
         state = (len(settled), len(split_repeated))
         if state in known:
-            return known[state]
+            answer: set[NonTerminal] = known[state]
+            return answer
 
-        def info(s: NonTerminal) -> tuple[set, bool]:
+        def info(s: NonTerminal) -> tuple[set[Any], bool]:
             if s not in reach:
                 reach[s] = (_reachable_from(g, s) - {s}, _derives_itself(g, s))
             return reach[s]
@@ -3005,7 +3065,7 @@ def infer_partition(
                 break
             rules = copied_rules(g.rules)
             for symbol, index in decided:
-                rules[symbol] = rules[symbol].alternatives[index]
+                rules[symbol] = cast(Alternative, rules[symbol]).alternatives[index]
             g = _copy(g, rules)
             modes_alive = alive(g)
         return g, modes_alive
@@ -3018,7 +3078,7 @@ def infer_partition(
         always = next((m for m in members if least.get(m, 0.0) >= 1.0), None)
         if always is None or not isinstance(g.rules.get(always), Alternative):
             return True
-        options = g.rules[always].alternatives
+        options = cast(Alternative, g.rules[always]).alternatives
         return (
             sum(
                 bool(propagated(specialize(g, always, i))[1])
@@ -3027,7 +3087,9 @@ def infer_partition(
             > 1
         )
 
-    def family_split(symbol: NonTerminal, members: list[NonTerminal], total: int):
+    def family_split(
+        symbol: NonTerminal, members: list[NonTerminal], total: int
+    ) -> dict[int, list[Any]] | None:
         """The classes of a family category in each structure that holds it, or None (blocked,
         reported). A structure holds it where its members are still choices and one of them
         is in every input (an input without one would be in every class). A mixed class needs
@@ -3043,7 +3105,7 @@ def infer_partition(
             ]
             if present and any(least.get(m, 0.0) >= 1.0 for m in present):
                 targets[position] = present
-        options = grammar.rules[members[0]].alternatives
+        options = cast(Alternative, grammar.rules[members[0]]).alternatives
         bound = total + sum(
             (len(options) - (len(present) < 2)) * weight(structures[p][2])
             for p, present in targets.items()
@@ -3060,7 +3122,7 @@ def infer_partition(
             ):
                 report.ambiguous_symbols.append(symbol.name())
                 return None
-        split: dict[int, list] = {}
+        split: dict[int, list[Any]] = {}
         for position, present in targets.items():
             choices, g, modes_alive = structures[position]
             earlier = [
@@ -3081,7 +3143,8 @@ def infer_partition(
             if len(present) > 1 and (len(feasible) > 1 or mixable(g, present)):
                 replacements.append((label_choices, g, modes_alive))
                 mixtures[label_choices] = tuple(
-                    (m.name(), g.rules[m].alternatives) for m in present
+                    (m.name(), cast(Alternative, g.rules[m]).alternatives)
+                    for m in present
                 )
             elif len(present) > 1:
                 report.infeasible.append(_label(label_choices, -1, 1))
@@ -3097,16 +3160,19 @@ def infer_partition(
         # of members present (the entry count), as for the shares of a repeated choice.
         shared: dict[tuple[NonTerminal, ...], list[float]] = {}
         for position, replacements in split.items():
-            present = tuple(targets[position])
-            if present not in shared:
+            held_members = tuple(targets[position])
+            if held_members not in shared:
                 g = structures[position][1]
-                shared[present] = _family_shares(
+                shared[held_members] = _family_shares(
                     g,
                     start,
-                    tuple((m.name(), g.rules[m].alternatives) for m in present),
+                    tuple(
+                        (m.name(), cast(Alternative, g.rules[m]).alternatives)
+                        for m in held_members
+                    ),
                 )
             for label_choices, _g, _a in replacements:
-                family_share[label_choices] = shared[present][label_choices[-1][1]]
+                family_share[label_choices] = shared[held_members][label_choices[-1][1]]
         return split
 
     while True:
@@ -3114,8 +3180,8 @@ def infer_partition(
         for find in (
             (splittable_symbols, repeated_of) if use_repeated else (splittable_symbols,)
         ):
-            candidates: dict[NonTerminal, tuple] = {}
-            for choices, g, _a in structures:
+            candidates: dict[NonTerminal, tuple[Any, ...]] = {}
+            for _choices, g, _a in structures:
                 depth = depth_of(g)
                 nested = (
                     _nested(g, depth, split_repeated) if find is repeated_of else set()
@@ -3155,7 +3221,9 @@ def infer_partition(
                         for m in members_found
                     ):
                         continue
-                    options = grammar.rules[members_found[0]].alternatives
+                    options = cast(
+                        Alternative, grammar.rules[members_found[0]]
+                    ).alternatives
                     candidates[pseudo] = (
                         (1, len(options) + 1, 0, -1)
                         if all(_is_literal(a) for a in options)
@@ -3213,9 +3281,10 @@ def infer_partition(
             structures = rebuilt
             continue
         if symbol in family_of:
-            split = family_split(symbol, family_of[symbol], total)
-            if split is None:
+            family = family_split(symbol, family_of[symbol], total)
+            if family is None:
                 continue
+            split = family
             report.split_symbols.append(symbol.name())
             report.family_symbols.append(",".join(m.name() for m in family_of[symbol]))
             family_names.update(m.name() for m in family_of[symbol])
@@ -3253,14 +3322,17 @@ def infer_partition(
         # per alternative (the rest class is the last).
         bound = total + sum(
             (
-                len(structures[p][1].rules[symbol].alternatives)
+                len(cast(Alternative, structures[p][1].rules[symbol]).alternatives)
                 - (0 if is_repeated else 1)
             )
             * weight(structures[p][2])
             for p in targets
         )
         if bound > max_classes * _PRUNE_SLACK and not (
-            sum(len(structures[p][1].rules[symbol].alternatives) for p in targets)
+            sum(
+                len(cast(Alternative, structures[p][1].rules[symbol]).alternatives)
+                for p in targets
+            )
             <= _SPECIALIZATIONS_PER_CLASS * max_classes
             and (
                 pairwise
@@ -3302,11 +3374,11 @@ def infer_partition(
             if present_share < _PRESENT_MIN:
                 report.blocked_symbols.append(symbol.name())
                 continue
-        split: dict[int, list] = {}
+        split = {}
         ambiguous = False
         for position in targets:
             choices, g, _a = structures[position]
-            alternatives = g.rules[symbol].alternatives
+            alternatives = cast(Alternative, g.rules[symbol]).alternatives
             specialized = [specialize(g, symbol, i) for i in range(len(alternatives))]
             texts = [_literal_text(a) for a in alternatives]
             distinct_literals = None not in texts and len(set(texts)) == len(texts)
@@ -3352,7 +3424,9 @@ def infer_partition(
                 repeated[symbol.name()] = len(alternatives)
                 repeated_at[(choices, symbol.name())] = len(alternatives)
                 alternatives_at[(choices, symbol.name())] = alternatives
-                first = structures[targets[0]][1].rules[symbol].alternatives
+                first = cast(
+                    Alternative, structures[targets[0]][1].rules[symbol]
+                ).alternatives
                 # A structure with other alternatives has shares of its own, of the same classes
                 # (every occurrence, inside the site, of a homogeneous choice).
                 shares_at[(choices, symbol.name())] = (
@@ -3417,7 +3491,12 @@ def infer_partition(
                             indices = [c[-1][1] for c, _g, _a in out]
                             g_rest = restrict(g, symbol, indices)
                             label_choices = choices + (
-                                (symbol.name(), len(g.rules[symbol].alternatives)),
+                                (
+                                    symbol.name(),
+                                    len(
+                                        cast(Alternative, g.rules[symbol]).alternatives
+                                    ),
+                                ),
                             )
                             rest_alive = alive(g_rest)
                             if rest_alive:
@@ -3452,12 +3531,12 @@ def infer_partition(
             # The alternatives that kept a class of their own (pairwise selection may leave some
             # out), for the rest class of each structure.
             for position, replacements in split.items():
-                alternatives = repeated_at[(replacements[0][0][:-1], symbol.name())]
+                offered = repeated_at[(replacements[0][0][:-1], symbol.name())]
                 own = frozenset(
-                    c[-1][1] for c, _g, _a in replacements if c[-1][1] < alternatives
+                    c[-1][1] for c, _g, _a in replacements if c[-1][1] < offered
                 )
                 for c, _g, _a in replacements:
-                    if c[-1][1] == alternatives:
+                    if c[-1][1] == offered:
                         kept[c] = own
                 # The rest class is empty where every input holds the choice and each of its
                 # alternatives has a class (TAR's members, one or more per archive): its trials
@@ -3465,13 +3544,11 @@ def infer_partition(
                 # the inputs whose occurrences mix alternatives, which is not empty.
                 if (
                     not is_uniform
-                    and len(own) == alternatives
+                    and len(own) == offered
                     and _min_occurrences(structures[position][1], start).get(symbol, 0)
                     >= 1
                 ):
-                    split[position] = [
-                        r for r in replacements if r[0][-1][1] < alternatives
-                    ]
+                    split[position] = [r for r in replacements if r[0][-1][1] < offered]
         rebuilt = []
         for position, structure in enumerate(structures):
             rebuilt.extend(split.get(position, [structure]))
@@ -3485,7 +3562,7 @@ def infer_partition(
     settled_parts: set[NonTerminal] = set()
     while use_optional and use_repeated:
         found_parts: dict[NonTerminal, tuple[int, int, int]] = {}
-        owners: dict[int, list] = {}
+        owners: dict[int, list[Any]] = {}
         for position, (choices, g, _a) in enumerate(structures):
             # A homogeneous choice's class already fixes every occurrence, and the choices
             # inside it are categories of their own.
@@ -3499,22 +3576,24 @@ def infer_partition(
             if not owned:
                 continue
             name, index = owned[-1]
-            alternative = g.rules[NonTerminal(name)].alternatives[index]
+            alternative = cast(Alternative, g.rules[NonTerminal(name)]).alternatives[
+                index
+            ]
             for part, kind in _optional_parts(g, alternative):
                 if part in settled_parts or any(c[0] == part.name() for c in choices):
                     continue
-                rank, cost, depth = found_parts.get(part, (0, 0, 1 << 30))
+                rank, cost, outer = found_parts.get(part, (0, 0, 1 << 30))
                 found_parts[part] = (
                     max(rank, int(isinstance(kind, tuple))),
                     cost + (_part_values(kind) - 1) * weight(_a),
-                    min(depth, depth_of(g)[part]),
+                    min(outer, depth_of(g)[part]),
                 )
                 owners.setdefault(position, []).append((part, kind, name, index))
         if not found_parts:
             break
         part = min(found_parts, key=lambda p: (*found_parts[p], order.get(p, 0)))
         settled_parts.add(part)
-        targets = {
+        chosen = {
             p: next(o for o in owned if o[0] == part)
             for p, owned in owners.items()
             if any(o[0] == part for o in owned)
@@ -3526,13 +3605,13 @@ def infer_partition(
         report.split_symbols.append(part.name())
         rebuilt = []
         for position, structure in enumerate(structures):
-            if position not in targets:
+            if position not in chosen:
                 rebuilt.append(structure)
                 continue
             choices, g, modes_alive = structure
-            _part, kind, name, index = targets[position]
-            shares = _part_shares(g, NonTerminal(name), index, part, kind)
-            for value, value_share in enumerate(shares):
+            _part, kind, name, index = chosen[position]
+            value_shares = _part_shares(g, NonTerminal(name), index, part, kind)
+            for value, value_share in enumerate(value_shares):
                 label_choices = choices + ((part.name(), value),)
                 parts[label_choices] = (name, part, kind, value)
                 part_share[label_choices] = value_share
@@ -3549,18 +3628,19 @@ def infer_partition(
         total = sum(weight(a) for _c, _g, a in structures)
         for position in breadth_first([c for c, _g, _a in structures]):
             choices, g, modes_alive = structures[position]
-            present = {start} | {
+            occurring = {start} | {
                 s for s, n in _min_occurrences(g, start).items() if n >= 1
             }
             grown: Alive = []
             for index, mode, folded in modes_alive:
-                found = _membership(folded, present)
-                if found is None or total + len(found[1]) - 1 > max_classes:
+                membership = _membership(folded, occurring)
+                if membership is None or total + len(membership[1]) - 1 > max_classes:
                     grown.append((index, mode, folded))
                     continue
-                at, values = found
-                total += len(values) - 1
-                for part in values:
+                at, values = membership  # type: ignore[assignment]  # hides the option
+                tests: list[Any] = membership[1]
+                total += len(tests) - 1
+                for part in tests:
                     text = part.format_as_spec()
                     sub = Mode(
                         constraints=mode.constraints + (part,),
@@ -3578,7 +3658,7 @@ def infer_partition(
                     )
                     modes.append(sub)
                     grown.append((len(modes) - 1, sub, sub_folded))
-                report.member_modes += len(values) - 1
+                report.member_modes += len(tests) - 1
             structures[position] = (choices, g, grown)
 
     # Constructive trials for the final classes only.
@@ -3700,6 +3780,7 @@ def infer_partition(
                 drawn += 1
                 # A class whose first draws all fail to build (a derived value its grammar
                 # cannot hold) is not drawn further.
+                assert producer is not None  # without one there are no draws
                 try:
                     tree = producer.produce_one()
                 except Exception:
@@ -3744,8 +3825,8 @@ def infer_partition(
                 forward = sum(_satisfies(earlier_mode, tree) for tree in valid)
                 backward = sum(_satisfies(mode, tree) for tree in earlier_valid)
                 if forward or backward:
-                    key = f"{_label(choices, earlier_index, len(modes))}~{label}"
-                    report.overlaps[key] = forward + backward
+                    pair = f"{_label(choices, earlier_index, len(modes))}~{label}"
+                    report.overlaps[pair] = forward + backward
             excluded = tuple(earlier_mode for _i, earlier_mode, _v, _p in accepted)
             earlier = tuple(position for _i, _m, _v, position in accepted)
             accepted.append((index, mode, valid, len(classes)))
