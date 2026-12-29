@@ -113,13 +113,17 @@ def length_bound(constraint: Constraint) -> LengthBound | None:
         return None
     left = _single_nt_side(constraint._left, constraint._left_searches)
     right = _single_nt_side(constraint._right, constraint._right_searches)
-    if left is not None and left[1] in _LENGTH_WRAPPERS and not (
-        right is not None and right[1] in _LENGTH_WRAPPERS
+    if (
+        left is not None
+        and left[1] in _LENGTH_WRAPPERS
+        and not (right is not None and right[1] in _LENGTH_WRAPPERS)
     ):
         (field, wrapper), op = left, constraint._operator
         expression, searches = constraint._right, constraint._right_searches
-    elif right is not None and right[1] in _LENGTH_WRAPPERS and not (
-        left is not None and left[1] in _LENGTH_WRAPPERS
+    elif (
+        right is not None
+        and right[1] in _LENGTH_WRAPPERS
+        and not (left is not None and left[1] in _LENGTH_WRAPPERS)
     ):
         (field, wrapper), op = right, _FLIP_OP[constraint._operator]
         expression, searches = constraint._left, constraint._left_searches
@@ -247,7 +251,9 @@ class DependencyGraph:
         result: set[tuple[str, str]] = set()
         for dep in self._deps:
             if dep.length is not None:
-                result.update((dep.length.field, source) for source in dep.length.sources)
+                result.update(
+                    (dep.length.field, source) for source in dep.length.sources
+                )
                 continue
             if dep.is_link or len(dep.derive_targets) != 1:
                 continue
@@ -426,7 +432,9 @@ def _element_derive(constraint: Constraint) -> tuple[str, frozenset[str]] | None
     right = _single_nt_side(statement._right, statement._right_searches)
     left_inv = left is not None and left[1] in _INVERTIBLE_WRAPPERS
     right_inv = right is not None and right[1] in _INVERTIBLE_WRAPPERS
-    if left_inv == right_inv:  # need EXACTLY one invertible target side (else: link/opaque)
+    if (
+        left_inv == right_inv
+    ):  # need EXACTLY one invertible target side (else: link/opaque)
         return None
 
     target = left[0] if left_inv else right[0]  # type: ignore[index]

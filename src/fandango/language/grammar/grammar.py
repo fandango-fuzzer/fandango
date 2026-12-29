@@ -2,8 +2,7 @@ import itertools
 import os
 import warnings
 import weakref
-from collections import OrderedDict
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from collections.abc import Generator, Iterator, Sequence
 from typing import Any, Optional, cast
 
@@ -29,8 +28,6 @@ from fandango.language.tree import DerivationTree, TreeTuple
 from fandango.language.tree_value import TreeValueType
 from fandango.logger import LOGGER
 
-
-
 # Grammars whose compiled parser is kept, most recently used last. A program that derives
 # many grammars (Tablao keeps one per input class: hundreds on PDF) would otherwise keep a
 # parser of hundreds of megabytes for each; a dropped parser is compiled again on next use.
@@ -49,6 +46,7 @@ def _remember_parser(grammar: "Grammar") -> None:
         old = ref()
         if old is not None:
             old._parser_instance = None
+
 
 class Grammar(NodeVisitor[list[Node], list[Node]]):
     """Represent a grammar."""

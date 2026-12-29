@@ -85,6 +85,7 @@ DEFAULT_MAX_NODES = 400_000
 # A wall-clock limit (time.monotonic()) for every search, or None; set by the caller.
 DEADLINE: list[float | None] = [None]
 
+
 def _expired() -> bool:
     """Whether the caller's wall-clock limit (`DEADLINE`) has passed."""
     return DEADLINE[0] is not None and time.monotonic() >= DEADLINE[0]
@@ -239,9 +240,18 @@ class SearchMode:
             self.failed = 0
             return
         self.failed += 1
-        if self.switches and not self.solved_by[self.moves] and self.failed >= (
-                _MOVE_TRIALS if self.moves
-                else _REDRAW_ROUNDS if self.returned else _REDRAW_OPENING):
+        if (
+            self.switches
+            and not self.solved_by[self.moves]
+            and self.failed
+            >= (
+                _MOVE_TRIALS
+                if self.moves
+                else _REDRAW_ROUNDS
+                if self.returned
+                else _REDRAW_OPENING
+            )
+        ):
             self.returned = self.returned or not self.moves
             self.moves = not self.moves
             self.failed = 0
@@ -318,16 +328,25 @@ class LocalSearchSolver(ResidualSolver):
         # Nonterminals inside the residual fields whose subtree can hold another residual
         # field: a move on one of them replaces residual nodes.
         self._containers = frozenset(
-            name for name in nested
-            if (_nested_names(grammar, frozenset({name})) - {name}) & plan.residual_fields
+            name
+            for name in nested
+            if (_nested_names(grammar, frozenset({name})) - {name})
+            & plan.residual_fields
         )
         # Constraints that read fields by name only (`<width>`, not `<a>.<b>`): a field that
         # occurs once outside the residual fields is bound to its node instead of being
         # searched for in the whole tree at every step.
-        measured = list(self._objective) + [c for own in self._own.values() for c in own]
+        measured = list(self._objective) + [
+            c for own in self._own.values() for c in own
+        ]
         self._by_name = {id(c) for c in measured if _reads_by_name(c)}
         self._named = sorted(
-            {nt for c in measured if id(c) in self._by_name for nt in c.get_access_points()},
+            {
+                nt
+                for c in measured
+                if id(c) in self._by_name
+                for nt in c.get_access_points()
+            },
             key=lambda nt: nt.name(),
         )
         self._roots: dict[str, list[DerivationTree]] = {}
@@ -336,15 +355,22 @@ class LocalSearchSolver(ResidualSolver):
         # whose rule is one regular-expression terminal (a byte, a character class), and those
         # whose rule chooses among literal terminals (in their written order).
         self._repetitions: dict[str, Repetition] = {
-            node.id: node for node in _grammar_nodes(grammar) if isinstance(node, Repetition)
+            node.id: node
+            for node in _grammar_nodes(grammar)
+            if isinstance(node, Repetition)
         }
         self._patterns: dict[str, Terminal] = {}
         self._literals: dict[str, list[Terminal]] = {}
         for symbol, rule in grammar.rules.items():
             if isinstance(rule, TerminalNode) and rule.symbol.is_regex:
                 self._patterns[symbol.name()] = rule.symbol
-            elif isinstance(rule, Alternative) and len(rule.alternatives) > 1 and all(
-                isinstance(a, TerminalNode) and not a.symbol.is_regex for a in rule.alternatives
+            elif (
+                isinstance(rule, Alternative)
+                and len(rule.alternatives) > 1
+                and all(
+                    isinstance(a, TerminalNode) and not a.symbol.is_regex
+                    for a in rule.alternatives
+                )
             ):
                 self._literals[symbol.name()] = [a.symbol for a in rule.alternatives]
 
@@ -397,8 +423,11 @@ class LocalSearchSolver(ResidualSolver):
         budget = nodes_created() + self._max_nodes
         most = self.mode.steps(self._max_steps) if self._adaptive else self._max_steps
         stale = 0
-        while (self._steps < most and nodes_created() <= budget
-               and (DEADLINE[0] is None or time.monotonic() < DEADLINE[0])):
+        while (
+            self._steps < most
+            and nodes_created() <= budget
+            and (DEADLINE[0] is None or time.monotonic() < DEADLINE[0])
+        ):
             if current is None or stale >= self._restart_after:
                 self._restart(ctx)
                 tree = ctx.tree
@@ -448,7 +477,9 @@ class LocalSearchSolver(ResidualSolver):
             stale += 1
         return False
 
-    def _evaluate(self, tree: DerivationTree, field: str | None) -> tuple[float, int] | None:
+    def _evaluate(
+        self, tree: DerivationTree, field: str | None
+    ) -> tuple[float, int] | None:
         """(distance, size) of the tree, or None if `field` left its own domain.
 
         A move never leaves the field's own domain (a height of 2**31 would make
@@ -460,7 +491,11 @@ class LocalSearchSolver(ResidualSolver):
         return self._distance(tree, field), self._size()
 
     def _climb(
-        self, tree: DerivationTree, node: DerivationTree, field: str, current: tuple[float, int]
+        self,
+        tree: DerivationTree,
+        node: DerivationTree,
+        field: str,
+        current: tuple[float, int],
     ) -> tuple[float, int] | None:
         """Move one terminal value by the alternating variable method: try one unit up and
         down, and after a decrease keep moving that way with doubled steps; repeat from the
@@ -577,11 +612,13 @@ class LocalSearchSolver(ResidualSolver):
             if self._last_field is not None and self._last_field != field:
                 seen = {id(c) for c in measured}
                 measured = measured + tuple(
-                    c for c in self._affected(self._last_field) if id(c) not in seen)
+                    c for c in self._affected(self._last_field) if id(c) not in seen
+                )
             self._since_full += 1
         for constraint in measured:
             self._parts[id(constraint)] = squash(
-                constraint_distance(constraint, tree, self._scope_for(constraint)))
+                constraint_distance(constraint, tree, self._scope_for(constraint))
+            )
             # Constraints measured through Fandango's fitness cache every tree they see.
             if constraint.cache:
                 constraint.cache.clear()
@@ -594,10 +631,12 @@ class LocalSearchSolver(ResidualSolver):
         that name no field (or navigate with `.parent`) and are measured after every move."""
         found = self._affected_by.get(field)
         if found is None:
-            related = _nested_names(self._grammar_for_names, frozenset({field})) | \
-                _containing_names(self._grammar_for_names, field)
+            related = _nested_names(
+                self._grammar_for_names, frozenset({field})
+            ) | _containing_names(self._grammar_for_names, field)
             found = tuple(
-                c for c in self._objective
+                c
+                for c in self._objective
                 if (names := _constraint_names(c)) is None or names & related
             )
             self._affected_by[field] = found
@@ -624,7 +663,11 @@ class LocalSearchSolver(ResidualSolver):
             stack = list(reversed(self._roots[field]))
             while stack:
                 node = stack.pop()
-                if id(node) in seen or node.read_only or not node.symbol.is_non_terminal:
+                if (
+                    id(node) in seen
+                    or node.read_only
+                    or not node.symbol.is_non_terminal
+                ):
                     continue
                 seen.add(id(node))
                 if node.symbol in generators:
@@ -647,8 +690,11 @@ class LocalSearchSolver(ResidualSolver):
             return None
         missed = {key for key, part in (self._parts or {}).items() if part > 0.0}
         if missed:
-            fields = [field for field in self._fields
-                      if any(id(c) in missed for c in self._affected(field))]
+            fields = [
+                field
+                for field in self._fields
+                if any(id(c) in missed for c in self._affected(field))
+            ]
             if fields and len(fields) < len(self._fields) or len(fields) > 1:
                 if random.random() < 0.5:
                     fields = [random.choice(fields)]
@@ -657,7 +703,9 @@ class LocalSearchSolver(ResidualSolver):
                     sites = focused
         steps = [site for site in sites if self._steppable(site[0])]
         repeats = [site for site in sites if self._repetition_groups(site[0])]
-        kinds = ["regrow"] + (["repeat"] if repeats else []) + (["step"] if steps else [])
+        kinds = (
+            ["regrow"] + (["repeat"] if repeats else []) + (["step"] if steps else [])
+        )
         kind = random.choice(kinds)
         pool = {"step": steps, "repeat": repeats}.get(kind, sites)
         node, field = random.choice(pool)
@@ -678,7 +726,10 @@ class LocalSearchSolver(ResidualSolver):
         return (
             len(children) == 1
             and children[0].symbol.is_terminal
-            and (name in self._literals or _single_value(_raw(children[0].symbol)) is not None)
+            and (
+                name in self._literals
+                or _single_value(_raw(children[0].symbol)) is not None
+            )
         )
 
     def _stepped(self, node: DerivationTree, delta: int) -> list[DerivationTree] | None:
@@ -764,8 +815,12 @@ class LocalSearchSolver(ResidualSolver):
         places = [i for i, child in enumerate(children) if member(child)]
         if places:
             # Before a random element, or after the last one.
-            starts = sorted({min(i for i, c in enumerate(children) if member(c, index))
-                             for index in indexes})
+            starts = sorted(
+                {
+                    min(i for i, c in enumerate(children) if member(c, index))
+                    for index in indexes
+                }
+            )
             at = random.choice(starts + [max(places) + 1])
         else:
             at = 0

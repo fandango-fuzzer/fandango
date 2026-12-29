@@ -114,7 +114,9 @@ class Graph:
         """The names of `below(symbol)`."""
         found = self._names.get(symbol)
         if found is None:
-            found = self._names[symbol] = frozenset(s.name() for s in self.below(symbol))
+            found = self._names[symbol] = frozenset(
+                s.name() for s in self.below(symbol)
+            )
         return found
 
 

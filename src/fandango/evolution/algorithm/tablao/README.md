@@ -160,8 +160,8 @@ from fandango.evolution.algorithm.tablao import PartitionSampler
 sampler = PartitionSampler(grammar, constraints)
 for tree in sampler.generate(1000):
     ...
-sampler.labels        # the classes
-sampler.inference     # what inference found (categories split, classes dropped, overlaps)
+sampler.labels  # the classes
+sampler.inference  # what inference found (categories split, classes dropped, overlaps)
 ```
 
 ## Modules

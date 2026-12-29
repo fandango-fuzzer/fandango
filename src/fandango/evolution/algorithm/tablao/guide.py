@@ -91,7 +91,9 @@ class Guide:
                 if isinstance(node, NonTerminalNode):
                     self._parents.setdefault(node.symbol.name(), set()).add(name)
                 elif isinstance(node, Alternative):
-                    self._names[name, place] = tuple(_named(o) for o in node.alternatives)
+                    self._names[name, place] = tuple(
+                        _named(o) for o in node.alternatives
+                    )
                 elif isinstance(node, Repetition):
                     self._names[name, place] = (_named(node.node),)
                     if node.bounds_constraint is not None:
@@ -171,7 +173,11 @@ class Guide:
         of an alternative one of as many options) has its places, any other has none.
         """
         kept = grammar.__dict__.get("_tablao_places")
-        if kept is not None and kept[0] is self._goals and kept[1] == len(grammar.rules):
+        if (
+            kept is not None
+            and kept[0] is self._goals
+            and kept[1] == len(grammar.rules)
+        ):
             return kept[2]
         found: dict[int, _Place] = {}
         for symbol, rule in grammar.rules.items():
@@ -184,7 +190,8 @@ class Guide:
                 written = self._goals.node(name, place)
                 if isinstance(node, Alternative):
                     if not isinstance(written, Alternative) or (
-                            len(node.alternatives) != len(written.alternatives)):
+                        len(node.alternatives) != len(written.alternatives)
+                    ):
                         break
                 elif isinstance(node, Repetition) != isinstance(written, Repetition):
                     break
@@ -201,9 +208,11 @@ class Guide:
         nearest such rule and its name."""
         if self._way is None:
             led = self._led
-            way = {name: (0, name) for name in {place[0] for place, left in
-                                                self._left.items() if left}
-                   if led.get(name, 0) < _LED}
+            way = {
+                name: (0, name)
+                for name in {place[0] for place, left in self._left.items() if left}
+                if led.get(name, 0) < _LED
+            }
             level = list(way)
             while level:
                 above = []
@@ -236,18 +245,28 @@ class Guide:
             self._way = None
         self.steered += 1
 
-    def option(self, node: Alternative, grammar: Grammar, max_nodes: int) -> Node | None:
+    def option(
+        self, node: Alternative, grammar: Grammar, max_nodes: int
+    ) -> Node | None:
         """The option of `node` a derivation with `max_nodes` to spend is steered or led
         to, or None where it is left to chance."""
-        if (self._paused or not self._left or self.mode == _CHANCE
-                or self._steers <= 0 and self._leads <= 0):
+        if (
+            self._paused
+            or not self._left
+            or self.mode == _CHANCE
+            or self._steers <= 0
+            and self._leads <= 0
+        ):
             return None
         place = self.places(grammar).get(id(node))
         if place is None:
             return None
         # As Fandango chooses: among the options the nodes left can still complete.
-        near = [option for option, alternative in enumerate(node.alternatives)
-                if alternative.distance_to_completion < max_nodes]
+        near = [
+            option
+            for option, alternative in enumerate(node.alternatives)
+            if alternative.distance_to_completion < max_nodes
+        ]
         left = self._left.get(place)
         if left and self._steers > 0:
             fresh = [option for option in near if option in left]
@@ -280,8 +299,12 @@ class Guide:
     def count(self, node: Repetition, grammar: Grammar) -> int | None:
         """The number of iterations a derivation gives `node` where it is steered or led,
         or None where it is left to chance."""
-        if (self._paused or not self._left or self.mode == _CHANCE
-                or node.bounds_constraint is not None):
+        if (
+            self._paused
+            or not self._left
+            or self.mode == _CHANCE
+            or node.bounds_constraint is not None
+        ):
             return None
         if self._steers <= 0 and self._leads <= 0:
             return None
@@ -295,7 +318,9 @@ class Guide:
             if fresh:
                 kind = random.choice(fresh)
                 self._take(place, "r", kind)
-                return kind if kind < 2 else random.randint(2, max(2, min(high, _SEVERAL)))
+                return (
+                    kind if kind < 2 else random.randint(2, max(2, min(high, _SEVERAL)))
+                )
         if self._leads <= 0 or low > 0 or high < 1:
             return None
         way = self._leading(self._names[place][0])
@@ -307,8 +332,11 @@ class Guide:
 
 def _named(node: Node) -> frozenset[str]:
     """The nonterminals that a rule's node names."""
-    return frozenset(inner.symbol.name() for inner in rule_nodes(node)
-                     if isinstance(inner, NonTerminalNode))
+    return frozenset(
+        inner.symbol.name()
+        for inner in rule_nodes(node)
+        if isinstance(inner, NonTerminalNode)
+    )
 
 
 # The guide of the open block; `Alternative.fuzz`, `Repetition.fuzz` and `Grammar.fuzz` as
@@ -320,8 +348,13 @@ _derive: Callable[..., Any] | None = None
 _open = 0
 
 
-def _steered(self: Alternative, parent: Any, grammar: Grammar, max_nodes: int = 100,
-             in_message: bool = False) -> None:
+def _steered(
+    self: Alternative,
+    parent: Any,
+    grammar: Grammar,
+    max_nodes: int = 100,
+    in_message: bool = False,
+) -> None:
     guide = _guide
     if guide is not None:
         chosen = guide.option(self, grammar, max_nodes)
@@ -332,18 +365,32 @@ def _steered(self: Alternative, parent: Any, grammar: Grammar, max_nodes: int = 
     _choose(self, parent, grammar, max_nodes, in_message)
 
 
-def _counted(self: Repetition, parent: Any, grammar: Grammar, max_nodes: int = 100,
-             in_message: bool = False, override_current_iteration: int | None = None,
-             override_starting_repetition: int = 0,
-             override_iterations_to_perform: int | None = None) -> None:
+def _counted(
+    self: Repetition,
+    parent: Any,
+    grammar: Grammar,
+    max_nodes: int = 100,
+    in_message: bool = False,
+    override_current_iteration: int | None = None,
+    override_starting_repetition: int = 0,
+    override_iterations_to_perform: int | None = None,
+) -> None:
     guide = _guide
     if guide is not None and override_iterations_to_perform is None:
         override_iterations_to_perform = guide.count(self, grammar)
         if override_iterations_to_perform is not None:
             override_starting_repetition = 0
     assert _repeat is not None
-    _repeat(self, parent, grammar, max_nodes, in_message, override_current_iteration,
-            override_starting_repetition, override_iterations_to_perform)
+    _repeat(
+        self,
+        parent,
+        grammar,
+        max_nodes,
+        in_message,
+        override_current_iteration,
+        override_starting_repetition,
+        override_iterations_to_perform,
+    )
 
 
 def _begun(self: Grammar, *args: Any, **kwargs: Any) -> Any:

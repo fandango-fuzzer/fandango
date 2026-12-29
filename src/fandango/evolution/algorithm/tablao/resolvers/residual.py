@@ -73,7 +73,8 @@ class ResidualSolver:
         # height (a list of up to 2**31 elements).
         self._own: dict[str, tuple[Constraint, ...]] = {
             field: tuple(
-                c for c in constraints
+                c
+                for c in constraints
                 if {nt.name() for nt in c.get_access_points()} == {field}
             )
             for field in self._fields

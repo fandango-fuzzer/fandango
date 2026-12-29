@@ -77,8 +77,14 @@ _LITERAL_TYPES = (bool, int, float, str, bytes, type(None))
 # A field with at most this many literal values is folded case by case (`literal_values`), and
 # a subexpression over several such fields when their combinations are at most this many.
 _MAX_CASES = 8
-_COMPARE = {"==": operator.eq, "!=": operator.ne, "<": operator.lt, ">": operator.gt,
-            "<=": operator.le, ">=": operator.ge}
+_COMPARE = {
+    "==": operator.eq,
+    "!=": operator.ne,
+    "<": operator.lt,
+    ">": operator.gt,
+    "<=": operator.le,
+    ">=": operator.ge,
+}
 
 
 def _fixed_node(grammar: Grammar, node: Node, fixed: set[NonTerminal]) -> bool:
@@ -88,13 +94,19 @@ def _fixed_node(grammar: Grammar, node: Node, fixed: set[NonTerminal]) -> bool:
     if isinstance(node, NonTerminalNode):
         return node.symbol in fixed
     if isinstance(node, Alternative):
-        return len(node.alternatives) == 1 and _fixed_node(grammar, node.alternatives[0], fixed)
+        return len(node.alternatives) == 1 and _fixed_node(
+            grammar, node.alternatives[0], fixed
+        )
     if isinstance(node, Repetition):
-        return node._max is not None and node.min == node._max and _fixed_node(
-            grammar, node.node, fixed
+        return (
+            node._max is not None
+            and node.min == node._max
+            and _fixed_node(grammar, node.node, fixed)
         )
     children = node.children()
-    return bool(children) and all(_fixed_node(grammar, child, fixed) for child in children)
+    return bool(children) and all(
+        _fixed_node(grammar, child, fixed) for child in children
+    )
 
 
 def _min_occurrences(grammar: Grammar, start: NonTerminal) -> dict[NonTerminal, float]:
@@ -114,9 +126,17 @@ def _min_occurrences(grammar: Grammar, start: NonTerminal) -> dict[NonTerminal, 
                 profile[inner] = profile.get(inner, 0.0) + count
             return profile
         if isinstance(node, Alternative):
-            options = [node_profile(alternative, stack) for alternative in node.alternatives]
-            common = set.intersection(*(set(option) for option in options)) if options else set()
-            return {symbol: min(option[symbol] for option in options) for symbol in common}
+            options = [
+                node_profile(alternative, stack) for alternative in node.alternatives
+            ]
+            common = (
+                set.intersection(*(set(option) for option in options))
+                if options
+                else set()
+            )
+            return {
+                symbol: min(option[symbol] for option in options) for symbol in common
+            }
         if isinstance(node, Repetition):
             return {
                 symbol: count * node.min
@@ -129,7 +149,9 @@ def _min_occurrences(grammar: Grammar, start: NonTerminal) -> dict[NonTerminal, 
                 profile[symbol] = profile.get(symbol, 0.0) + count
         return profile
 
-    def symbol_profile(symbol: NonTerminal, stack: frozenset) -> dict[NonTerminal, float]:
+    def symbol_profile(
+        symbol: NonTerminal, stack: frozenset
+    ) -> dict[NonTerminal, float]:
         if symbol not in grammar.rules or symbol in stack:
             return {}  # recursion: a lower bound of zero further occurrences is sound
         if symbol not in memo:
@@ -156,7 +178,9 @@ def regex_width(pattern: bytes | str) -> tuple[int, int]:
     return _regex_parser.parse(pattern).getwidth()
 
 
-def _node_byte_length(grammar: Grammar, node: Node, memo: dict, stack: frozenset) -> int | None:
+def _node_byte_length(
+    grammar: Grammar, node: Node, memo: dict, stack: frozenset
+) -> int | None:
     """The byte length every derivation of `node` has, or None if it varies or is unknown."""
     if isinstance(node, TerminalNode):
         value = node.symbol._value
@@ -172,7 +196,9 @@ def _node_byte_length(grammar: Grammar, node: Node, memo: dict, stack: frozenset
     if isinstance(node, NonTerminalNode):
         return _symbol_byte_length(grammar, node.symbol, memo, stack)
     if isinstance(node, Alternative):
-        lengths = {_node_byte_length(grammar, a, memo, stack) for a in node.alternatives}
+        lengths = {
+            _node_byte_length(grammar, a, memo, stack) for a in node.alternatives
+        }
         return lengths.pop() if len(lengths) == 1 else None
     if isinstance(node, Repetition):
         if node._max is None or node.min != node._max:
@@ -197,14 +223,20 @@ def _symbol_byte_length(
     if symbol not in grammar.rules or symbol in stack or symbol in grammar.generators:
         return None  # unknown, recursive, or computed by a `:=` generator
     if symbol not in memo:
-        memo[symbol] = _node_byte_length(grammar, grammar.rules[symbol], memo, stack | {symbol})
+        memo[symbol] = _node_byte_length(
+            grammar, grammar.rules[symbol], memo, stack | {symbol}
+        )
     return memo[symbol]
 
 
-def fixed_lengths(grammar: Grammar, singletons: set[NonTerminal]) -> dict[NonTerminal, int]:
+def fixed_lengths(
+    grammar: Grammar, singletons: set[NonTerminal]
+) -> dict[NonTerminal, int]:
     """Singleton fields of a byte grammar whose every derivation has one byte length."""
     memo: dict = {}
-    lengths = {s: _symbol_byte_length(grammar, s, memo, frozenset()) for s in singletons}
+    lengths = {
+        s: _symbol_byte_length(grammar, s, memo, frozenset()) for s in singletons
+    }
     return {s: n for s, n in lengths.items() if n is not None}
 
 
@@ -215,16 +247,28 @@ def _node_literals(
     if isinstance(node, TerminalNode):
         value = node.symbol._value
         if node.symbol.is_regex or value.is_type(TreeValueType.TRAILING_BITS_ONLY):
-            return None  # a regex, or bits that are not a string until joined with others
-        return frozenset({value.to_bytes() if value.is_type(TreeValueType.BYTES)
-                          else value.to_string()})
+            return (
+                None  # a regex, or bits that are not a string until joined with others
+            )
+        return frozenset(
+            {
+                value.to_bytes()
+                if value.is_type(TreeValueType.BYTES)
+                else value.to_string()
+            }
+        )
     if isinstance(node, NonTerminalNode):
         symbol = node.symbol
-        if symbol not in grammar.rules or symbol in stack or symbol in grammar.generators:
+        if (
+            symbol not in grammar.rules
+            or symbol in stack
+            or symbol in grammar.generators
+        ):
             return None
         if symbol not in memo:
-            memo[symbol] = _node_literals(grammar, grammar.rules[symbol], memo,
-                                          stack | {symbol}, most)
+            memo[symbol] = _node_literals(
+                grammar, grammar.rules[symbol], memo, stack | {symbol}, most
+            )
         return memo[symbol]
     if isinstance(node, Alternative):
         values: set = set()
@@ -247,8 +291,11 @@ def _node_literals(
         inner = _node_literals(grammar, part, memo, stack, most)
         if inner is None or len(values) * len(inner) > most:
             return None
-        values = {value if prefix is None else _join(prefix, value)
-                  for prefix in values for value in inner}
+        values = {
+            value if prefix is None else _join(prefix, value)
+            for prefix in values
+            for value in inner
+        }
         if None in values:
             return None
     return frozenset(values)
@@ -271,10 +318,16 @@ def literal_values(
     for symbol in singletons:
         if symbol not in grammar.rules or symbol in grammar.generators:
             continue
-        values = _node_literals(grammar, grammar.rules[symbol], memo, frozenset({symbol}), most)
+        values = _node_literals(
+            grammar, grammar.rules[symbol], memo, frozenset({symbol}), most
+        )
         # A field whose alternatives mix text and byte literals is not folded: its values
         # do not compare (and the field is not one category of like values).
-        if values is not None and len(values) >= 2 and len({type(v) for v in values}) == 1:
+        if (
+            values is not None
+            and len(values) >= 2
+            and len({type(v) for v in values}) == 1
+        ):
             found[symbol] = sorted(values)
     return found
 
@@ -351,14 +404,29 @@ class _Pinned:
 _PIN_WRAPPERS = {"bytes": bytes, "str": str}
 
 
-def _pin(constraint: Constraint, singletons: set[NonTerminal]) -> tuple[NonTerminal, _Pinned] | None:
+def _pin(
+    constraint: Constraint, singletons: set[NonTerminal]
+) -> tuple[NonTerminal, _Pinned] | None:
     """`(field, value)` if `constraint` is `bytes(<x>) == literal` (or `str(...)`) for a
     singleton field `<x>`."""
-    if not isinstance(constraint, ComparisonConstraint) or constraint._operator != Comparison.EQUAL:
+    if (
+        not isinstance(constraint, ComparisonConstraint)
+        or constraint._operator != Comparison.EQUAL
+    ):
         return None
     sides = [
-        (constraint._left, constraint._left_searches, constraint._right, constraint._right_searches),
-        (constraint._right, constraint._right_searches, constraint._left, constraint._left_searches),
+        (
+            constraint._left,
+            constraint._left_searches,
+            constraint._right,
+            constraint._right_searches,
+        ),
+        (
+            constraint._right,
+            constraint._right_searches,
+            constraint._left,
+            constraint._left_searches,
+        ),
     ]
     for source, searches, other, other_searches in sides:
         if len(searches) != 1 or other_searches:
@@ -385,13 +453,28 @@ def _pin(constraint: Constraint, singletons: set[NonTerminal]) -> tuple[NonTermi
     return None
 
 
-def _length_pin(constraint: Constraint, singletons: set[NonTerminal]) -> tuple[NonTerminal, int] | None:
+def _length_pin(
+    constraint: Constraint, singletons: set[NonTerminal]
+) -> tuple[NonTerminal, int] | None:
     """`(field, n)` if `constraint` is `len(bytes(<x>)) == n` for a singleton field `<x>`."""
-    if not isinstance(constraint, ComparisonConstraint) or constraint._operator != Comparison.EQUAL:
+    if (
+        not isinstance(constraint, ComparisonConstraint)
+        or constraint._operator != Comparison.EQUAL
+    ):
         return None
     sides = [
-        (constraint._left, constraint._left_searches, constraint._right, constraint._right_searches),
-        (constraint._right, constraint._right_searches, constraint._left, constraint._left_searches),
+        (
+            constraint._left,
+            constraint._left_searches,
+            constraint._right,
+            constraint._right_searches,
+        ),
+        (
+            constraint._right,
+            constraint._right_searches,
+            constraint._left,
+            constraint._left_searches,
+        ),
     ]
     for source, searches, other, other_searches in sides:
         if len(searches) != 1 or other_searches:
@@ -404,13 +487,23 @@ def _length_pin(constraint: Constraint, singletons: set[NonTerminal]) -> tuple[N
             value = ast.literal_eval(other)
         except (SyntaxError, ValueError):
             continue
-        inner = call.args[0] if isinstance(call, ast.Call) and len(call.args) == 1 else None
+        inner = (
+            call.args[0] if isinstance(call, ast.Call) and len(call.args) == 1 else None
+        )
         if (
-            isinstance(value, int) and not isinstance(value, bool)
-            and isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "len" and not call.keywords
-            and isinstance(inner, ast.Call) and isinstance(inner.func, ast.Name)
-            and inner.func.id == "bytes" and len(inner.args) == 1 and not inner.keywords
-            and isinstance(inner.args[0], ast.Name) and inner.args[0].id == name
+            isinstance(value, int)
+            and not isinstance(value, bool)
+            and isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Name)
+            and call.func.id == "len"
+            and not call.keywords
+            and isinstance(inner, ast.Call)
+            and isinstance(inner.func, ast.Name)
+            and inner.func.id == "bytes"
+            and len(inner.args) == 1
+            and not inner.keywords
+            and isinstance(inner.args[0], ast.Name)
+            and inner.args[0].id == name
         ):
             return search.symbol, value
     return None
@@ -430,17 +523,24 @@ def _byte_length(
             a, b = length(n.left), length(n.right)
             return None if a is None or b is None else a + b
         if (
-            isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "bytes"
-            and len(n.args) == 1 and not n.keywords and isinstance(n.args[0], ast.Name)
+            isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Name)
+            and n.func.id == "bytes"
+            and len(n.args) == 1
+            and not n.keywords
+            and isinstance(n.args[0], ast.Name)
         ):
             search = searches.get(n.args[0].id)
             if type(search) is RuleSearch:
                 return lengths.get(search.symbol)
             return None
         if (
-            isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-            and n.func.attr == "to_bytes" and n.args
-            and isinstance(n.args[0], ast.Constant) and isinstance(n.args[0].value, int)
+            isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Attribute)
+            and n.func.attr == "to_bytes"
+            and n.args
+            and isinstance(n.args[0], ast.Constant)
+            and isinstance(n.args[0].value, int)
         ):
             return n.args[0].value
         return None
@@ -489,11 +589,12 @@ class _Folder(ast.NodeTransformer):
         values = []
         for combination in itertools.product(*(self._cases[name] for name in names)):
             try:
-                value = eval(code, {**self._env, **dict(zip(names, combination))})  # noqa: S307
+                value = eval(code, {**self._env, **dict(zip(names, combination, strict=False))})  # noqa: S307
             except Exception:
                 return _UNFOLDED
-            if not _literal(value) or (values and (type(value) is not type(values[0])
-                                                   or value != values[0])):
+            if not _literal(value) or (
+                values and (type(value) is not type(values[0]) or value != values[0])
+            ):
                 return _UNFOLDED
             values.append(value)
         return values[0] if values else _UNFOLDED
@@ -514,11 +615,17 @@ class _Folder(ast.NodeTransformer):
 
     def _length_of(self, node: ast.AST) -> int | None:
         if (
-            isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-            and node.func.id == "len" and len(node.args) == 1 and not node.keywords
-            and isinstance(node.args[0], ast.Call) and isinstance(node.args[0].func, ast.Name)
-            and node.args[0].func.id == "bytes" and len(node.args[0].args) == 1
-            and not node.args[0].keywords and isinstance(node.args[0].args[0], ast.Name)
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "len"
+            and len(node.args) == 1
+            and not node.keywords
+            and isinstance(node.args[0], ast.Call)
+            and isinstance(node.args[0].func, ast.Name)
+            and node.args[0].func.id == "bytes"
+            and len(node.args[0].args) == 1
+            and not node.args[0].keywords
+            and isinstance(node.args[0].args[0], ast.Name)
         ):
             return self._lengths.get(node.args[0].args[0].id)
         return None
@@ -558,12 +665,16 @@ def _simplify_condition(body: ast.expr) -> ast.expr:
     """Drop constant operands of a top-level `and`/`or` (the constraint's truth value is all
     that is read there, so `x and True` may become `x`)."""
     while isinstance(body, ast.BoolOp):
-        neutral = isinstance(body.op, ast.And)  # True is neutral in `and`, False in `or`
+        neutral = isinstance(
+            body.op, ast.And
+        )  # True is neutral in `and`, False in `or`
         values = []
         for value in body.values:
             if isinstance(value, ast.Constant):
                 if bool(value.value) != neutral:
-                    return ast.Constant(value=not neutral)  # decides the whole operation
+                    return ast.Constant(
+                        value=not neutral
+                    )  # decides the whole operation
                 continue
             values.append(value)
         if not values:
@@ -575,8 +686,11 @@ def _simplify_condition(body: ast.expr) -> ast.expr:
 
 
 _AST_COMPARISON = {
-    ast.Eq: Comparison.EQUAL, ast.NotEq: Comparison.NOT_EQUAL, ast.Lt: Comparison.LESS,
-    ast.Gt: Comparison.GREATER, ast.LtE: Comparison.LESS_EQUAL,
+    ast.Eq: Comparison.EQUAL,
+    ast.NotEq: Comparison.NOT_EQUAL,
+    ast.Lt: Comparison.LESS,
+    ast.Gt: Comparison.GREATER,
+    ast.LtE: Comparison.LESS_EQUAL,
     ast.GtE: Comparison.GREATER_EQUAL,
 }
 
@@ -607,7 +721,9 @@ def _fold_source(
     options = {
         name: [_Pinned(value) for value in cases[search.symbol]]
         for name, search in searches.items()
-        if cases and type(search) is RuleSearch and search.symbol in cases
+        if cases
+        and type(search) is RuleSearch
+        and search.symbol in cases
         and search.symbol not in fixed
     }
     if not searches:
@@ -629,11 +745,15 @@ def _fold_source(
     env = {**constraint.global_variables, **constraint.local_variables, **bindings}
     tree = ast.parse(source, mode="eval")
     body = _Folder(set(searches), set(bindings), env, sized, options).visit(tree.body)
-    if isinstance(body, ast.expr) and not isinstance(body, ast.Constant) and not (
-        _names(body) & set(searches)
+    if (
+        isinstance(body, ast.expr)
+        and not isinstance(body, ast.Constant)
+        and not (_names(body) & set(searches))
     ):
         try:  # every field it read folded away
-            value = eval(compile(ast.Expression(body=body), "<fold>", "eval"), dict(env))  # noqa: S307
+            value = eval(
+                compile(ast.Expression(body=body), "<fold>", "eval"), dict(env)
+            )  # noqa: S307
         except Exception:
             value = _UNFOLDED
         if value is not _UNFOLDED and _literal(value):
@@ -654,7 +774,11 @@ def _node_child_count(node: Node) -> int | None:
         counts = {_node_child_count(alternative) for alternative in node.alternatives}
         return counts.pop() if len(counts) == 1 else None
     if isinstance(node, Repetition):
-        if node.bounds_constraint is not None or node._max is None or node.min != node._max:
+        if (
+            node.bounds_constraint is not None
+            or node._max is None
+            or node.min != node._max
+        ):
             return None
         inner = _node_child_count(node.node)
         return None if inner is None else inner * node.min
@@ -689,15 +813,21 @@ class _ChildCount(ast.NodeTransformer):
         self._count = count
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
-        if (isinstance(node.func, ast.Name) and node.func.id == "len" and len(node.args) == 1
-                and not node.keywords and isinstance(node.args[0], ast.Name)
-                and node.args[0].id in self._names):
+        if (
+            isinstance(node.func, ast.Name)
+            and node.func.id == "len"
+            and len(node.args) == 1
+            and not node.keywords
+            and isinstance(node.args[0], ast.Name)
+            and node.args[0].id in self._names
+        ):
             return ast.copy_location(ast.Constant(value=self._count), node)
         return self.generic_visit(node)
 
 
-def _by_child_count(constraint: ForallConstraint, counts: dict[NonTerminal, int]
-                    ) -> bool | None:
+def _by_child_count(
+    constraint: ForallConstraint, counts: dict[NonTerminal, int]
+) -> bool | None:
     """Whether the statement of `forall <v> in <symbol>: ...` holds on every node of
     `<symbol>`, if it reads `<v>` through `len(<v>)` alone and every such node has the same
     number of children; None otherwise."""
@@ -707,27 +837,45 @@ def _by_child_count(constraint: ForallConstraint, counts: dict[NonTerminal, int]
     if search.symbol not in counts:
         return None
     if isinstance(statement, ComparisonConstraint):
-        sides = [(statement._left, statement._left_searches),
-                 (statement._right, statement._right_searches)]
+        sides = [
+            (statement._left, statement._left_searches),
+            (statement._right, statement._right_searches),
+        ]
     elif isinstance(statement, ExpressionConstraint):
         sides = [(statement.expression, statement.searches)]
     else:
         return None
-    bound = constraint.bound if isinstance(constraint.bound, str) else constraint.bound.name()
+    bound = (
+        constraint.bound
+        if isinstance(constraint.bound, str)
+        else constraint.bound.name()
+    )
     env = {**statement.global_variables, **statement.local_variables}
     values = []
     for source, searches in sides:
-        if any(not isinstance(found, RuleSearch) or type(found) is not RuleSearch
-               or found.symbol.name() != bound for found in searches.values()):
+        if any(
+            not isinstance(found, RuleSearch)
+            or type(found) is not RuleSearch
+            or found.symbol.name() != bound
+            for found in searches.values()
+        ):
             return None
         body = _ChildCount(set(searches), counts[search.symbol]).visit(
-            ast.parse(source, mode="eval").body)
+            ast.parse(source, mode="eval").body
+        )
         if _names(body) & set(searches):
             return None  # the node is read in another way as well
         try:
-            values.append(eval(  # noqa: S307 -- the spec's own constraint expression
-                compile(ast.fix_missing_locations(ast.Expression(body=body)), "<fold>", "eval"),
-                dict(env)))
+            values.append(
+                eval(  # noqa: S307 -- the spec's own constraint expression
+                    compile(
+                        ast.fix_missing_locations(ast.Expression(body=body)),
+                        "<fold>",
+                        "eval",
+                    ),
+                    dict(env),
+                )
+            )
         except Exception:
             return None
     try:
@@ -758,8 +906,12 @@ def fold_constraint(
         if holds:
             return True
         search = constraint.search
-        if (holds is False and present is not None and isinstance(search, RuleSearch)
-                and search.symbol in present):
+        if (
+            holds is False
+            and present is not None
+            and isinstance(search, RuleSearch)
+            and search.symbol in present
+        ):
             return False
         return constraint
     common = dict(
@@ -768,8 +920,13 @@ def fold_constraint(
     )
     if isinstance(constraint, ExpressionConstraint):
         body, searches, value = _fold_source(
-            constraint.expression, constraint.searches, fixed, constraint, condition=True,
-            lengths=lengths, cases=cases,
+            constraint.expression,
+            constraint.searches,
+            fixed,
+            constraint,
+            condition=True,
+            lengths=lengths,
+            cases=cases,
         )
         if value is not _UNFOLDED:
             return bool(value)
@@ -783,12 +940,15 @@ def fold_constraint(
             # A folded conditional often leaves one comparison (`len(<data>) >= 1`): as a
             # comparison constraint the planner can fill it constructively.
             left, right = body.left, body.comparators[0]
-            decided = _decided_by_range(_AST_COMPARISON[type(body.ops[0])], left, right,
-                                        searches, ranges)
+            decided = _decided_by_range(
+                _AST_COMPARISON[type(body.ops[0])], left, right, searches, ranges
+            )
             if decided is not None:
                 return decided
             return ComparisonConstraint(
-                _AST_COMPARISON[type(body.ops[0])], ast.unparse(left), ast.unparse(right),
+                _AST_COMPARISON[type(body.ops[0])],
+                ast.unparse(left),
+                ast.unparse(right),
                 left_searches={n: searches[n] for n in _names(left) & set(searches)},
                 right_searches={n: searches[n] for n in _names(right) & set(searches)},
                 **common,
@@ -796,16 +956,26 @@ def fold_constraint(
         return ExpressionConstraint(ast.unparse(body), searches=searches, **common)
     if isinstance(constraint, ComparisonConstraint):
         left, left_searches, left_value = _fold_source(
-            constraint._left, constraint._left_searches, fixed, constraint, lengths=lengths,
+            constraint._left,
+            constraint._left_searches,
+            fixed,
+            constraint,
+            lengths=lengths,
             cases=cases,
         )
         right, right_searches, right_value = _fold_source(
-            constraint._right, constraint._right_searches, fixed, constraint, lengths=lengths,
+            constraint._right,
+            constraint._right_searches,
+            fixed,
+            constraint,
+            lengths=lengths,
             cases=cases,
         )
         if left_value is not _UNFOLDED and right_value is not _UNFOLDED:
             try:
-                return bool(_COMPARE[constraint._operator.value](left_value, right_value))
+                return bool(
+                    _COMPARE[constraint._operator.value](left_value, right_value)
+                )
             except Exception:
                 pass
         if constraint._operator in (Comparison.EQUAL, Comparison.NOT_EQUAL):
@@ -813,14 +983,20 @@ def fold_constraint(
             # `b'' == b'\x01\x02' + bytes(<crc>) + ...` cannot hold whatever <crc> is.
             sizes = [
                 _byte_length(side, searches, lengths or {})
-                for side, searches in ((left, constraint._left_searches),
-                                       (right, constraint._right_searches))
+                for side, searches in (
+                    (left, constraint._left_searches),
+                    (right, constraint._right_searches),
+                )
             ]
             if None not in sizes and sizes[0] != sizes[1]:
                 return constraint._operator == Comparison.NOT_EQUAL
         decided = _decided_by_range(
-            constraint._operator, left, right,
-            {**constraint._left_searches, **constraint._right_searches}, ranges)
+            constraint._operator,
+            left,
+            right,
+            {**constraint._left_searches, **constraint._right_searches},
+            ranges,
+        )
         if decided is not None:
             return decided
         if isinstance(left, str) and isinstance(right, str):
@@ -828,8 +1004,12 @@ def fold_constraint(
         left = left if isinstance(left, str) else ast.unparse(left)
         right = right if isinstance(right, str) else ast.unparse(right)
         return ComparisonConstraint(
-            constraint._operator, left, right,
-            left_searches=left_searches, right_searches=right_searches, **common,
+            constraint._operator,
+            left,
+            right,
+            left_searches=left_searches,
+            right_searches=right_searches,
+            **common,
         )
     return constraint
 
@@ -838,11 +1018,17 @@ def _length_field(side: str | ast.expr, searches: dict) -> NonTerminal | None:
     """The field `<x>` if `side` is `len(bytes(<x>))` over a plain search."""
     node = ast.parse(side, mode="eval").body if isinstance(side, str) else side
     if (
-        isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "len"
-        and len(node.args) == 1 and not node.keywords
-        and isinstance(node.args[0], ast.Call) and isinstance(node.args[0].func, ast.Name)
-        and node.args[0].func.id == "bytes" and len(node.args[0].args) == 1
-        and not node.args[0].keywords and isinstance(node.args[0].args[0], ast.Name)
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "len"
+        and len(node.args) == 1
+        and not node.keywords
+        and isinstance(node.args[0], ast.Call)
+        and isinstance(node.args[0].func, ast.Name)
+        and node.args[0].func.id == "bytes"
+        and len(node.args[0].args) == 1
+        and not node.args[0].keywords
+        and isinstance(node.args[0].args[0], ast.Name)
     ):
         search = searches.get(node.args[0].args[0].id)
         if type(search) is RuleSearch:
@@ -851,7 +1037,10 @@ def _length_field(side: str | ast.expr, searches: dict) -> NonTerminal | None:
 
 
 def _decided_by_range(
-    operator_: Comparison, left: str | ast.expr, right: str | ast.expr, searches: dict,
+    operator_: Comparison,
+    left: str | ast.expr,
+    right: str | ast.expr,
+    searches: dict,
     ranges: dict[NonTerminal, tuple[int, int | float]] | None,
 ) -> bool | None:
     """The truth value of `len(bytes(<x>)) op c` (either side) if it is the same for every
@@ -864,7 +1053,9 @@ def _decided_by_range(
         if symbol is None or symbol not in ranges:
             continue
         try:
-            node = ast.parse(other, mode="eval").body if isinstance(other, str) else other
+            node = (
+                ast.parse(other, mode="eval").body if isinstance(other, str) else other
+            )
             bound = ast.literal_eval(node)
         except (SyntaxError, ValueError):
             continue
@@ -876,7 +1067,9 @@ def _decided_by_range(
             if bound < low or bound > high:
                 return operator_ == Comparison.NOT_EQUAL
             continue
-        results = {compare(bound, n) if flipped else compare(n, bound) for n in (low, high)}
+        results = {
+            compare(bound, n) if flipped else compare(n, bound) for n in (low, high)
+        }
         if len(results) == 1:
             return results.pop()
     return None
@@ -905,8 +1098,9 @@ def _node_byte_range(
             return 0, math.inf  # recursion: no bound from this path
         if symbol not in memo:
             # A `:=` generator's value is still derived by the symbol's rule.
-            memo[symbol] = _node_byte_range(grammar, grammar.rules[symbol], memo,
-                                            stack | {symbol})
+            memo[symbol] = _node_byte_range(
+                grammar, grammar.rules[symbol], memo, stack | {symbol}
+            )
         return memo[symbol]
     if isinstance(node, Alternative):
         found = [_node_byte_range(grammar, a, memo, stack) for a in node.alternatives]
@@ -931,13 +1125,17 @@ def _node_byte_range(
     return low, high
 
 
-def byte_ranges(grammar: Grammar, singletons: set[NonTerminal]) -> dict[NonTerminal, tuple]:
+def byte_ranges(
+    grammar: Grammar, singletons: set[NonTerminal]
+) -> dict[NonTerminal, tuple]:
     """The least and most bytes of each singleton field of a byte grammar."""
     memo: dict = {}
     found = {}
     for symbol in singletons:
         if symbol in grammar.rules:
-            bounds = _node_byte_range(grammar, grammar.rules[symbol], memo, frozenset({symbol}))
+            bounds = _node_byte_range(
+                grammar, grammar.rules[symbol], memo, frozenset({symbol})
+            )
             if bounds is not None:
                 found[symbol] = bounds
     return found
@@ -950,7 +1148,11 @@ def _nullable(grammar: Grammar) -> set[NonTerminal]:
         if isinstance(node, TerminalNode):
             try:
                 value = node.symbol._value
-                text = value.to_bytes() if value.is_type(TreeValueType.BYTES) else value.to_string()
+                text = (
+                    value.to_bytes()
+                    if value.is_type(TreeValueType.BYTES)
+                    else value.to_string()
+                )
                 if not node.symbol.is_regex:
                     return len(text) == 0
                 return regex_width(text)[0] == 0
@@ -979,7 +1181,9 @@ def _nullable(grammar: Grammar) -> set[NonTerminal]:
     return known
 
 
-def _reachable(grammar: Grammar, start: NonTerminal, blocked: NonTerminal) -> set[NonTerminal]:
+def _reachable(
+    grammar: Grammar, start: NonTerminal, blocked: NonTerminal
+) -> set[NonTerminal]:
     """Nonterminals reachable from `start` without expanding `blocked` (generator sources
     included)."""
     from fandango.evolution.algorithm.tablao.inference import _generator_sources
@@ -1076,16 +1280,25 @@ def fold_mode(
     them (`literal_values`)."""
     singletons = _singletons(grammar, start)
     fixed = fixed_fields(grammar, start, singletons)
-    lengths = {s: n for s, n in fixed_lengths(grammar, singletons).items() if s not in fixed}
-    literals = literal_values(grammar, singletons - set(fixed), _MAX_CASES) if cases else {}
+    lengths = {
+        s: n for s, n in fixed_lengths(grammar, singletons).items() if s not in fixed
+    }
+    literals = (
+        literal_values(grammar, singletons - set(fixed), _MAX_CASES) if cases else {}
+    )
     ranges = byte_ranges(grammar, singletons - set(fixed)) if cases else {}
-    present = {start} | {s for s, n in _min_occurrences(grammar, start).items() if n >= 1}
+    present = {start} | {
+        s for s, n in _min_occurrences(grammar, start).items() if n >= 1
+    }
     children = child_counts(grammar)
     constraints: list[Constraint] = []
     for constraint in mode.constraints:
         folded = (
-            fold_constraint(constraint, fixed, lengths, literals, ranges, children, present)
-            if isinstance(constraint, Constraint) else constraint
+            fold_constraint(
+                constraint, fixed, lengths, literals, ranges, children, present
+            )
+            if isinstance(constraint, Constraint)
+            else constraint
         )
         if folded is False:
             if _rules_out(constraint, present):
@@ -1128,7 +1341,10 @@ def fold_mode(
         applied |= set(length_pins)
         propagated = []
         for constraint in constraints:
-            known = {**lengths, **{s: n for s, (c, n) in length_pins.items() if c is not constraint}}
+            known = {
+                **lengths,
+                **{s: n for s, (c, n) in length_pins.items() if c is not constraint},
+            }
             folded = fold_constraint(constraint, fixed, known, literals, ranges)
             if folded is False:
                 if _rules_out(constraint, present):
@@ -1139,12 +1355,14 @@ def fold_mode(
         constraints = propagated
     constraints = _without_absent(grammar, start, singletons, constraints)
     if len(constraints) == len(mode.constraints) and all(
-        a is b for a, b in zip(constraints, mode.constraints)
+        a is b for a, b in zip(constraints, mode.constraints, strict=False)
     ):
         return mode
     return Mode(
         constraints=tuple(constraints),
         soft=mode.soft,
-        nonterminals=frozenset(nt.name() for c in constraints for nt in c.get_access_points()),
+        nonterminals=frozenset(
+            nt.name() for c in constraints for nt in c.get_access_points()
+        ),
         signature=mode.signature,
     )

@@ -47,7 +47,9 @@ MAX_COUNT = 16
 _ELEMENT_NODES = 64
 
 
-def _character_like(grammar: Grammar, node: Node, stack: frozenset = frozenset()) -> bool:
+def _character_like(
+    grammar: Grammar, node: Node, stack: frozenset = frozenset()
+) -> bool:
     """Whether every derivation of `node` is a single character or byte."""
     if isinstance(node, TerminalNode):
         value = node.symbol._value._value
@@ -57,7 +59,9 @@ def _character_like(grammar: Grammar, node: Node, stack: frozenset = frozenset()
     if isinstance(node, NonTerminalNode):
         if node.symbol in stack or node.symbol not in grammar.rules:
             return False
-        return _character_like(grammar, grammar.rules[node.symbol], stack | {node.symbol})
+        return _character_like(
+            grammar, grammar.rules[node.symbol], stack | {node.symbol}
+        )
     if isinstance(node, Alternative):
         return all(_character_like(grammar, a, stack) for a in node.alternatives)
     return False
@@ -76,20 +80,43 @@ class CountedRepetition(Repetition):
     """
 
     def __init__(self, original: Repetition, largest: int | None = None) -> None:
-        super().__init__(original.node, original._grammar_settings, original.id, original.min,
-                         original._max, original.distance_to_completion)
+        super().__init__(
+            original.node,
+            original._grammar_settings,
+            original.id,
+            original.min,
+            original._max,
+            original.distance_to_completion,
+        )
         self.bounds_constraint = original.bounds_constraint
         self.iteration = original.iteration
         self.largest = original._max if largest is None else largest
 
-    def fuzz(self, parent, grammar, max_nodes=100, in_message=False,
-             override_current_iteration=None, override_starting_repetition=0,
-             override_iterations_to_perform=None):
-        if (override_current_iteration is not None or override_starting_repetition
-                or override_iterations_to_perform is not None):
-            return Repetition.fuzz(self, parent, grammar, max_nodes, in_message,
-                                   override_current_iteration, override_starting_repetition,
-                                   override_iterations_to_perform)
+    def fuzz(
+        self,
+        parent,
+        grammar,
+        max_nodes=100,
+        in_message=False,
+        override_current_iteration=None,
+        override_starting_repetition=0,
+        override_iterations_to_perform=None,
+    ):
+        if (
+            override_current_iteration is not None
+            or override_starting_repetition
+            or override_iterations_to_perform is not None
+        ):
+            return Repetition.fuzz(
+                self,
+                parent,
+                grammar,
+                max_nodes,
+                in_message,
+                override_current_iteration,
+                override_starting_repetition,
+                override_iterations_to_perform,
+            )
         count = random.randint(self.min, self.largest)
         self.iteration += 1
         budget = max(max_nodes, _ELEMENT_NODES)
@@ -101,7 +128,9 @@ class CountedRepetition(Repetition):
         return None
 
 
-def _coupled_inside(grammar: Grammar, element: NonTerminalNode, coupled: list[set[str]]) -> bool:
+def _coupled_inside(
+    grammar: Grammar, element: NonTerminalNode, coupled: list[set[str]]
+) -> bool:
     """Whether a constraint that is not quantified reads two fields of the element's subtree.
 
     Fandango checks such a constraint on every combination of the fields' occurrences, so with
@@ -136,33 +165,47 @@ def residual_scope(grammar: Grammar, plan) -> frozenset[str]:
     return _nested_names(grammar, frozenset(read)) if read else frozenset()
 
 
-def _stratified(node: Node, grammar: Grammar, coupled: list[set[str]],
-                kept: frozenset[str], owner: str) -> Node:
+def _stratified(
+    node: Node,
+    grammar: Grammar,
+    coupled: list[set[str]],
+    kept: frozenset[str],
+    owner: str,
+) -> Node:
     """`node`, a part of the rule of `owner`, with its bounded repetitions of structured
     elements counted first (in place below)."""
     if isinstance(node, Repetition):
         node.node = _stratified(node.node, grammar, coupled, kept, owner)
         upper = node._max
-        if (upper is not None and node.min < upper <= MAX_COUNT
-                and isinstance(node.node, NonTerminalNode)
-                and not _character_like(grammar, node.node)
-                and owner not in kept and node.node.symbol.name() not in kept
-                and type(node) is not CountedRepetition):
+        if (
+            upper is not None
+            and node.min < upper <= MAX_COUNT
+            and isinstance(node.node, NonTerminalNode)
+            and not _character_like(grammar, node.node)
+            and owner not in kept
+            and node.node.symbol.name() not in kept
+            and type(node) is not CountedRepetition
+        ):
             if upper >= 2 and _coupled_inside(grammar, node.node, coupled):
                 # Two elements would rarely both be valid: at most one is drawn.
                 return CountedRepetition(node, largest=1) if node.min == 0 else node
             return CountedRepetition(node)
         return node
     if isinstance(node, Concatenation):
-        node.nodes = [_stratified(part, grammar, coupled, kept, owner) for part in node.nodes]
+        node.nodes = [
+            _stratified(part, grammar, coupled, kept, owner) for part in node.nodes
+        ]
     elif isinstance(node, Alternative):
-        node.alternatives = [_stratified(part, grammar, coupled, kept, owner)
-                             for part in node.alternatives]
+        node.alternatives = [
+            _stratified(part, grammar, coupled, kept, owner)
+            for part in node.alternatives
+        ]
     return node
 
 
-def stratify_counts(grammar: Grammar, constraints=(), residual: frozenset[str] = frozenset()
-                    ) -> Grammar:
+def stratify_counts(
+    grammar: Grammar, constraints=(), residual: frozenset[str] = frozenset()
+) -> Grammar:
     """A copy of `grammar` whose bounded repetitions of structured elements draw their counts
     before their elements are built (`CountedRepetition`).
 
@@ -182,7 +225,9 @@ def stratify_counts(grammar: Grammar, constraints=(), residual: frozenset[str] =
     ]
     rules = copied_rules(grammar.rules)
     for symbol in list(rules):
-        rules[symbol] = _stratified(rules[symbol], grammar, coupled, residual, symbol.name())
+        rules[symbol] = _stratified(
+            rules[symbol], grammar, coupled, residual, symbol.name()
+        )
     stratified = Grammar(
         grammar.grammar_settings,
         rules,
@@ -211,13 +256,17 @@ def count_slots(grammar: Grammar) -> dict[str, list[tuple[Repetition, list[Node]
                 continue
             before = items[:at]
             # One child each, or the children that carry a repetition's id.
-            if all(isinstance(b, (NonTerminalNode, TerminalNode, Repetition)) for b in before):
+            if all(
+                isinstance(b, (NonTerminalNode, TerminalNode, Repetition))
+                for b in before
+            ):
                 slots.setdefault(symbol.name(), []).append((item, before))
     return slots
 
 
-def empty_slots(tree: DerivationTree, slots: dict[str, list[tuple[Repetition, list[Node]]]]
-                ) -> Iterator[tuple[DerivationTree, int, Repetition]]:
+def empty_slots(
+    tree: DerivationTree, slots: dict[str, list[tuple[Repetition, list[Node]]]]
+) -> Iterator[tuple[DerivationTree, int, Repetition]]:
     """The places in `tree` where a repetition with a computed count has no element: the
     node, the index among its children where the elements would stand, and the repetition.
     The index is past the node's children if the node lacks an item of its rule."""
@@ -229,13 +278,18 @@ def empty_slots(tree: DerivationTree, slots: dict[str, list[tuple[Repetition, li
         if not isinstance(node.symbol, NonTerminal):
             continue
         for item, before in slots.get(node.symbol.name(), ()):
-            if any(i == item.id for child in children for i, _, _ in child.origin_repetitions):
+            if any(
+                i == item.id
+                for child in children
+                for i, _, _ in child.origin_repetitions
+            ):
                 continue  # it has elements: Fandango's check covers it
             at = 0
             for earlier in before:
                 if isinstance(earlier, Repetition):
                     while at < len(children) and any(
-                            i == earlier.id for i, _, _ in children[at].origin_repetitions):
+                        i == earlier.id for i, _, _ in children[at].origin_repetitions
+                    ):
                         at += 1
                 else:
                     at += 1

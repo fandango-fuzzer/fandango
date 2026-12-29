@@ -150,8 +150,11 @@ class GenerationContext:
         # never share structure.
         targets = [n for n in self.tree.find_all_nodes(symbol) if current(n) != value]
         if targets:
-            parsed = tree_value if tree_value is not None else self.grammar.parse(
-                value, start=symbol)
+            parsed = (
+                tree_value
+                if tree_value is not None
+                else self.grammar.parse(value, start=symbol)
+            )
             if parsed is None:
                 raise ValueError(f"cannot parse {value!r} into {field}")
             replacements = [
@@ -185,7 +188,7 @@ class GenerationContext:
                 f"{field}: got {len(values)} values for {len(nodes)} occurrences"
             )
         replacements: list[tuple[DerivationTree, DerivationTree]] = []
-        for node, value in zip(nodes, values):
+        for node, value in zip(nodes, values, strict=False):
             parsed = self.grammar.parse(value, start=symbol)
             if parsed is None:
                 raise ValueError(f"cannot parse {value!r} into {field}")

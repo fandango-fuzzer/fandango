@@ -70,7 +70,8 @@ _open = 0
 _deriver: Callable[..., list[DerivationTree]] | None = None
 _SOURCE_NODES = 100_000
 _sources: LRUCache = LRUCache(
-    _SOURCE_NODES, getsizeof=lambda kept: 1 + sum(int(tree.size()) for tree in kept[1]))
+    _SOURCE_NODES, getsizeof=lambda kept: 1 + sum(int(tree.size()) for tree in kept[1])
+)
 
 
 @contextlib.contextmanager
@@ -120,8 +121,10 @@ def known(grammar: Grammar, tree: DerivationTree) -> None:
             key = _source_key(grammar, node)
             if key is not None:
                 with contextlib.suppress(ValueError):  # larger than all that is kept
-                    _sources[key] = (grammar.generators[node.symbol],  # type: ignore[index]
-                                     node.sources)
+                    _sources[key] = (
+                        grammar.generators[node.symbol],  # type: ignore[index]
+                        node.sources,
+                    )
         pending.extend(node.children)
 
 
@@ -138,11 +141,19 @@ def _derive_sources(self: Grammar, tree: DerivationTree) -> list[DerivationTree]
     return sources
 
 
-def _parse(self: Grammar, word: Any, start: str | NonTerminal = "<start>",
-           mode: ParsingMode = ParsingMode.COMPLETE,
-           hookin_parent: DerivationTree | None = None,
-           include_controlflow: bool = False) -> DerivationTree | None:
-    if mode is ParsingMode.COMPLETE and not include_controlflow and type(word) in (bytes, str):
+def _parse(
+    self: Grammar,
+    word: Any,
+    start: str | NonTerminal = "<start>",
+    mode: ParsingMode = ParsingMode.COMPLETE,
+    hookin_parent: DerivationTree | None = None,
+    include_controlflow: bool = False,
+) -> DerivationTree | None:
+    if (
+        mode is ParsingMode.COMPLETE
+        and not include_controlflow
+        and type(word) in (bytes, str)
+    ):
         tree = built(self, word, start)
         if tree is not None:
             return tree
@@ -153,8 +164,9 @@ def _parse(self: Grammar, word: Any, start: str | NonTerminal = "<start>",
     return _parser(self, word, start, mode, hookin_parent, include_controlflow)
 
 
-def built(grammar: Grammar, word: bytes | str,
-          start: str | NonTerminal) -> DerivationTree | None:
+def built(
+    grammar: Grammar, word: bytes | str, start: str | NonTerminal
+) -> DerivationTree | None:
     """The tree of `word` as `start`, if the rule of `start` is a ladder or a leaf that
     `word` fits; None otherwise."""
     if not word:
@@ -191,12 +203,16 @@ def _cut(steps: list[_Step], word: bytes | str) -> list[DerivationTree] | None:
             repetition.iteration += 1
             origin = (repetition.id, repetition.iteration)
         while count < high and at + width <= size:
-            chunk = word[at:at + width]
+            chunk = word[at : at + width]
             if not check(chunk):
                 break
-            children.append(DerivationTree(
-                symbol, [DerivationTree(Terminal(chunk))],
-                origin_repetitions=None if origin is None else [(*origin, count)]))
+            children.append(
+                DerivationTree(
+                    symbol,
+                    [DerivationTree(Terminal(chunk))],
+                    origin_repetitions=None if origin is None else [(*origin, count)],
+                )
+            )
             at += width
             count += 1
         if count < low:
@@ -281,7 +297,9 @@ def _looks_around(items: list) -> bool:
         elif op == ops.BRANCH:
             if any(_looks_around(list(branch)) for branch in argument[1]):
                 return True
-        elif op in (ops.MAX_REPEAT, ops.MIN_REPEAT) or op == getattr(ops, "POSSESSIVE_REPEAT", None):
+        elif op in (ops.MAX_REPEAT, ops.MIN_REPEAT) or op == getattr(
+            ops, "POSSESSIVE_REPEAT", None
+        ):
             if _looks_around(list(argument[2])):
                 return True
         elif op == getattr(ops, "ATOMIC_GROUP", None):
@@ -309,5 +327,8 @@ def _check(terminal: Terminal) -> _Check | None:
         pattern = _compile(text)
     except Exception:
         return None
-    return kind, lambda chunk: pattern.fullmatch(chunk) is not None, (
-        low if low == high and low > 0 else None)
+    return (
+        kind,
+        lambda chunk: pattern.fullmatch(chunk) is not None,
+        (low if low == high and low > 0 else None),
+    )

@@ -45,7 +45,9 @@ from fandango.language.tree_value import TreeValueType
 MAX_COUNTED_LENGTH = 256
 
 
-def count_strings(grammar: Grammar, node: Node, length: int, as_bytes: bool) -> int | None:
+def count_strings(
+    grammar: Grammar, node: Node, length: int, as_bytes: bool
+) -> int | None:
     """Derivations of `node` whose string has `length` bytes (or characters), or None."""
     if length < 0 or length > MAX_COUNTED_LENGTH:
         return None
@@ -78,7 +80,9 @@ def _single_character(pattern: str | bytes) -> bool:
     except Exception:
         return False
     return len(parsed) == 1 and parsed[0][0] in (
-        _regex_constants.IN, _regex_constants.LITERAL, _regex_constants.ANY
+        _regex_constants.IN,
+        _regex_constants.LITERAL,
+        _regex_constants.ANY,
     )
 
 
@@ -116,7 +120,12 @@ def _convolve(a: list[int], b: list[int], limit: int) -> list[int]:
 
 
 def _counts(
-    grammar: Grammar, node: Node, limit: int, as_bytes: bool, memo: dict, stack: frozenset
+    grammar: Grammar,
+    node: Node,
+    limit: int,
+    as_bytes: bool,
+    memo: dict,
+    stack: frozenset,
 ) -> list[int] | None:
     """Counts of the derivations of `node` for every length up to `limit`."""
     key = id(node)
@@ -127,16 +136,22 @@ def _counts(
         table = _terminal(node, limit, as_bytes)
     elif isinstance(node, NonTerminalNode):
         symbol = node.symbol
-        if symbol in stack or symbol not in grammar.rules or symbol in grammar.generators:
+        if (
+            symbol in stack
+            or symbol not in grammar.rules
+            or symbol in grammar.generators
+        ):
             return None
-        table = _counts(grammar, grammar.rules[symbol], limit, as_bytes, memo, stack | {symbol})
+        table = _counts(
+            grammar, grammar.rules[symbol], limit, as_bytes, memo, stack | {symbol}
+        )
     elif isinstance(node, Alternative):
         table = [0] * (limit + 1)
         for alternative in node.alternatives:
             part = _counts(grammar, alternative, limit, as_bytes, memo, stack)
             if part is None:
                 return None
-            table = [x + y for x, y in zip(table, part)]
+            table = [x + y for x, y in zip(table, part, strict=False)]
     elif isinstance(node, Repetition):
         element = _counts(grammar, node.node, limit, as_bytes, memo, stack)
         if element is None or element[0]:
@@ -147,7 +162,7 @@ def _counts(
         upper = node._max
         while (upper is None or k <= upper) and any(power):
             if k >= node.min:
-                table = [x + y for x, y in zip(table, power)]
+                table = [x + y for x, y in zip(table, power, strict=False)]
             power = _convolve(power, element, limit)
             k += 1
     elif isinstance(node, Concatenation):

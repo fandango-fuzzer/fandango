@@ -128,7 +128,8 @@ class DerivedResolver(Resolver):
             resolved = ctx.resolved_value(source)
             if resolved is not None:
                 local_vars[placeholder] = _SourceValue(
-                    resolved, lambda source=source: ctx.node_of(source))
+                    resolved, lambda source=source: ctx.node_of(source)
+                )
             else:
                 node = ctx.node_of(source)
                 if node is None:

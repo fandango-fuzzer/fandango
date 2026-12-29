@@ -36,10 +36,14 @@ def test_goals_are_the_options_and_the_iteration_counts_the_bounds_allow():
         "<a>: ('x' | 'y' | <d>) option 'x'",
         "<a>: ('x' | 'y' | <d>) option 'y'",
         "<a>: ('x' | 'y' | <d>) option <d>",
-        "<start>: <b>* none", "<start>: <b>* one", "<start>: <b>* several",
-        "<start>: <c>? none", "<start>: <c>? one",
+        "<start>: <b>* none",
+        "<start>: <b>* one",
+        "<start>: <b>* several",
+        "<start>: <c>? none",
+        "<start>: <c>? one",
         # One iteration at least: there is no "none" to cover.
-        "<d>: 'd'{1,3} one", "<d>: 'd'{1,3} several",
+        "<d>: 'd'{1,3} one",
+        "<d>: 'd'{1,3} several",
     }
 
 
@@ -47,12 +51,21 @@ def test_output_takes_the_options_and_counts_of_its_nodes():
     grammar, _constraints = _spec()
     goals = Goals(grammar)
     assert _taken(grammar, goals, "x") == {
-        "<a>: ('x' | 'y' | <d>) option 'x'", "<start>: <b>* none", "<start>: <c>? none"}
+        "<a>: ('x' | 'y' | <d>) option 'x'",
+        "<start>: <b>* none",
+        "<start>: <c>? none",
+    }
     assert _taken(grammar, goals, "ybc") == {
-        "<a>: ('x' | 'y' | <d>) option 'y'", "<start>: <b>* one", "<start>: <c>? one"}
+        "<a>: ('x' | 'y' | <d>) option 'y'",
+        "<start>: <b>* one",
+        "<start>: <c>? one",
+    }
     assert _taken(grammar, goals, "dddbbb") == {
-        "<a>: ('x' | 'y' | <d>) option <d>", "<d>: 'd'{1,3} several",
-        "<start>: <b>* several", "<start>: <c>? none"}
+        "<a>: ('x' | 'y' | <d>) option <d>",
+        "<d>: 'd'{1,3} several",
+        "<start>: <b>* several",
+        "<start>: <c>? none",
+    }
     # Every goal an output takes is one of the grammar's.
     assert goals.of(grammar.parse("dbbc")) <= goals.all
 
@@ -69,8 +82,9 @@ def test_outputs_that_bring_something_new_go_out_first():
     seconds, and the last when the eleventh leaves nothing new to wait for."""
     grammar, constraints = _spec()
     algorithm = TablaoAlgorithm(grammar, constraints)
-    trees, number = _stream(grammar, [
-        "x", "x", "x", "y", "xb", "x", "xbb", "xc", "d", "x", "dd", "x"])
+    trees, number = _stream(
+        grammar, ["x", "x", "x", "y", "xb", "x", "xbb", "xc", "d", "x", "dd", "x"]
+    )
     assert _WAIT_MOST == 20.0
     clock = itertools.count(0, 5).__next__
     out = [number[id(tree)] for tree in algorithm._ordered(iter(trees), 100, clock)]
@@ -78,7 +92,9 @@ def test_outputs_that_bring_something_new_go_out_first():
     assert algorithm.surplus == 0
     # However fast they are made, the copies wait: nothing goes out for being early.
     algorithm = TablaoAlgorithm(grammar, constraints)
-    out = [number[id(tree)] for tree in algorithm._ordered(iter(trees), 100, lambda: 0.0)]
+    out = [
+        number[id(tree)] for tree in algorithm._ordered(iter(trees), 100, lambda: 0.0)
+    ]
     assert out == [1, 4, 5, 7, 8, 9, 11, 2, 3, 6, 10, 12]
 
 
@@ -98,13 +114,17 @@ def test_run_does_not_end_while_a_source_has_put_out_nothing_yet():
     grammar, constraints = _spec()
     algorithm = TablaoAlgorithm(grammar, constraints)
     trees, number = _stream(grammar, ["x", "x", "x", "y"])
-    out = [number[id(tree)] for tree in itertools.islice(
-        algorithm._ordered(iter(trees), 3, lambda: 0.0), 3)]
+    out = [
+        number[id(tree)]
+        for tree in itertools.islice(algorithm._ordered(iter(trees), 3, lambda: 0.0), 3)
+    ]
     assert out == [1, 2, 3]
     algorithm = TablaoAlgorithm(grammar, constraints)
     algorithm._warming = True
-    out = [number[id(tree)] for tree in itertools.islice(
-        algorithm._ordered(iter(trees), 3, lambda: 0.0), 3)]
+    out = [
+        number[id(tree)]
+        for tree in itertools.islice(algorithm._ordered(iter(trees), 3, lambda: 0.0), 3)
+    ]
     assert out == [1, 4, 2]
 
 
@@ -115,8 +135,10 @@ def test_output_that_brings_something_new_takes_the_place_of_one_that_does_not()
     grammar, constraints = _spec()
     algorithm = TablaoAlgorithm(grammar, constraints)
     trees, number = _stream(grammar, ["x", "y", "x", "x", "x", "xb", None, "xc"])
-    out = [number[id(tree)] for tree in itertools.islice(
-        algorithm._ordered(iter(trees), 4, lambda: 0.0), 4)]
+    out = [
+        number[id(tree)]
+        for tree in itertools.islice(algorithm._ordered(iter(trees), 4, lambda: 0.0), 4)
+    ]
     assert out == [1, 2, 6, 8]
     assert algorithm.surplus == 1
 
@@ -130,22 +152,30 @@ def test_run_goes_on_for_a_number_of_outputs_not_of_seconds():
     for clock in (lambda: 0.0, itertools.count(0, 0.001).__next__):
         algorithm = TablaoAlgorithm(grammar, constraints)
         trees, number = _stream(grammar, words)
-        out = [number[id(tree)] for tree in itertools.islice(
-            algorithm._ordered(iter(trees), 3, clock), 3)]
+        out = [
+            number[id(tree)]
+            for tree in itertools.islice(algorithm._ordered(iter(trees), 3, clock), 3)
+        ]
         # The fourteenth is made in time and takes the place of the third.
         assert out == [1, 2, 14]
         assert algorithm.surplus == 10
     algorithm = TablaoAlgorithm(grammar, constraints)
     trees, number = _stream(grammar, ["x", "y", "x", *["x"] * 12, "xb"])
-    out = [number[id(tree)] for tree in itertools.islice(
-        algorithm._ordered(iter(trees), 3, lambda: 0.0), 3)]
+    out = [
+        number[id(tree)]
+        for tree in itertools.islice(algorithm._ordered(iter(trees), 3, lambda: 0.0), 3)
+    ]
     # The sixteenth comes after fifteen were made: the third had gone out by then.
     assert out == [1, 2, 3]
     # Nor does it go on for more than twenty seconds after the outputs asked for were made.
     algorithm = TablaoAlgorithm(grammar, constraints)
     trees, number = _stream(grammar, ["x", "y", "x", "x", "x", "x", "xb"])
-    out = [number[id(tree)] for tree in itertools.islice(
-        algorithm._ordered(iter(trees), 3, itertools.count(0, 7).__next__), 3)]
+    out = [
+        number[id(tree)]
+        for tree in itertools.islice(
+            algorithm._ordered(iter(trees), 3, itertools.count(0, 7).__next__), 3
+        )
+    ]
     assert out == [1, 2, 3]
 
 
@@ -168,6 +198,7 @@ def test_goals_are_read_off_outputs_of_a_class_whose_rule_tablao_has_changed():
     goals = Goals(fandango.grammar)
     solutions = fandango.fuzz(desired_solutions=12, algorithm="tablao", random_seed=1)
     assert len(solutions) == 12 and len({str(solution) for solution in solutions}) == 12
+
     # A class counts its repetitions first, in a grammar of its own: the one given stays.
     def counted(grammar):
         rule = grammar.rules[NonTerminal("<start>")]
@@ -180,9 +211,13 @@ def test_goals_are_read_off_outputs_of_a_class_whose_rule_tablao_has_changed():
     taken = set().union(*(goals.of(solution) for solution in solutions))
     assert taken <= goals.all
     assert {goals.describe(goal) for goal in taken} >= {
-        "<head>: ('h' | 'H') option 'h'", "<head>: ('h' | 'H') option 'H'",
-        "<start>: <item>{0,3} none", "<start>: <item>{0,3} several",
-        "<start>: <tail>? none", "<start>: <tail>? one"}
+        "<head>: ('h' | 'H') option 'h'",
+        "<head>: ('h' | 'H') option 'H'",
+        "<start>: <item>{0,3} none",
+        "<start>: <item>{0,3} several",
+        "<start>: <tail>? none",
+        "<start>: <tail>? one",
+    }
 
 
 # A length that the body must match, so that a changed segment needs a repair.
@@ -209,7 +244,9 @@ def test_aim_takes_an_option_or_a_count_no_output_took():
 
     random.seed(3)
     grammar, constraints = parse(AIMED, use_cache=False, use_stdlib=False)
-    hard = [constraint for constraint in constraints if isinstance(constraint, Constraint)]
+    hard = [
+        constraint for constraint in constraints if isinstance(constraint, Constraint)
+    ]
     algorithm = TablaoAlgorithm(grammar, constraints)
     goals, mender = algorithm._goals, algorithm.sampler.mender
     assert mender is not None
@@ -235,9 +272,13 @@ def test_aim_takes_an_option_or_a_count_no_output_took():
     # once leaves fewer for later aims. What they reach is the measure.
     assert algorithm.aims[1] >= 1
     taken = {goals.describe(goal) for goal in algorithm._reached}
-    assert {"<plain>: ('p' | 'q') option 'q'", "<seg>: <tail>? one",
-            "<start>: <seg>{1,4} several", "<body>: (<plain> | <rich>) option <rich>",
-            "<rich>: <digit>{2,5} several"} <= taken
+    assert {
+        "<plain>: ('p' | 'q') option 'q'",
+        "<seg>: <tail>? one",
+        "<start>: <seg>{1,4} several",
+        "<body>: (<plain> | <rich>) option <rich>",
+        "<rich>: <digit>{2,5} several",
+    } <= taken
 
 
 def test_aim_that_fails_waits_longer_each_time_and_is_given_up():
@@ -255,13 +296,18 @@ def test_aim_that_fails_waits_longer_each_time_and_is_given_up():
     # No body is that long: the long body is out of reach, and so is its option.
     grammar, constraints = parse(
         AIMED + "where forall <r> in <rich>: len(str(<r>)) > 9\n",
-        use_cache=False, use_stdlib=False)
+        use_cache=False,
+        use_stdlib=False,
+    )
     algorithm = TablaoAlgorithm(grammar, constraints)
     goals, mender = algorithm._goals, algorithm.sampler.mender
     seed = next(iter(grammar.parse_forest("1p")))
     algorithm._keep_seed(seed, _profile(seed)[0])
-    goal = next(goal for goal in goals.all
-                if goals.describe(goal) == "<body>: (<plain> | <rich>) option <rich>")
+    goal = next(
+        goal
+        for goal in goals.all
+        if goals.describe(goal) == "<body>: (<plain> | <rich>) option <rich>"
+    )
     # Every other goal counts as taken: the aim has this one left.
     algorithm._reached |= goals.all - {goal}
     algorithm._made_count = 1000
@@ -277,7 +323,8 @@ def test_aim_that_fails_waits_longer_each_time_and_is_given_up():
         if fails >= _AIM_FAILS:
             break
         assert algorithm._aim_due[goal] == (
-            algorithm._seeded + _AIM_WAIT * _GRAFT_WAIT ** (fails - 1))
+            algorithm._seeded + _AIM_WAIT * _GRAFT_WAIT ** (fails - 1)
+        )
         algorithm._aim_key = None
         assert algorithm._aim_target() is None  # not due
         algorithm._aim_due[goal] = algorithm._seeded
@@ -310,7 +357,9 @@ def test_link_puts_a_part_where_no_output_has_it():
 
     random.seed(5)
     grammar, constraints = parse(NESTED, use_cache=False, use_stdlib=False)
-    hard = [constraint for constraint in constraints if isinstance(constraint, Constraint)]
+    hard = [
+        constraint for constraint in constraints if isinstance(constraint, Constraint)
+    ]
     algorithm = TablaoAlgorithm(grammar, constraints)
     assert ("<left>", "<pair>", "<y>") in algorithm._chains_left
     seed = next(iter(grammar.parse_forest("2LxRyy")))
@@ -347,12 +396,16 @@ def test_what_few_outputs_hold_gets_further_variants():
 
     random.seed(2)
     grammar, constraints = parse(AIMED, use_cache=False, use_stdlib=False)
-    hard = [constraint for constraint in constraints if isinstance(constraint, Constraint)]
+    hard = [
+        constraint for constraint in constraints if isinstance(constraint, Constraint)
+    ]
     algorithm = TablaoAlgorithm(grammar, constraints)
     goals = algorithm._goals
     common = next(iter(grammar.parse_forest("1p1q")))
     rare = next(iter(grammar.parse_forest("1p3r12;")))
-    tail = next(goal for goal in goals.all if goals.describe(goal) == "<seg>: <tail>? one")
+    tail = next(
+        goal for goal in goals.all if goals.describe(goal) == "<seg>: <tail>? one"
+    )
     assert tail in goals.of(rare) and tail not in goals.of(common)
     # As a run counts them: many outputs like the first, one like the second.
     for goal in goals.of(common):
@@ -402,7 +455,9 @@ def test_aim_at_a_computed_count_sets_the_field_it_is_read_from():
 
     random.seed(7)
     grammar, constraints = parse(COUNTED_ITEMS, use_cache=False, use_stdlib=False)
-    hard = [constraint for constraint in constraints if isinstance(constraint, Constraint)]
+    hard = [
+        constraint for constraint in constraints if isinstance(constraint, Constraint)
+    ]
     algorithm = TablaoAlgorithm(grammar, constraints)
     goals, mender = algorithm._goals, algorithm.sampler.mender
     assert mender is not None
@@ -410,8 +465,10 @@ def test_aim_at_a_computed_count_sets_the_field_it_is_read_from():
     assert all(constraint.check(seed) for constraint in hard)
     algorithm._keep_seed(seed, _profile(seed)[0])
     counts = {goals.describe(goal): goal for goal in goals.all if goal[0] == "r"}
-    assert set(counts) == {"<start>: <item>{int(str(<n>))} " + count
-                           for count in ("none", "one", "several")}
+    assert set(counts) == {
+        "<start>: <item>{int(str(<n>))} " + count
+        for count in ("none", "one", "several")
+    }
     # Every other goal counts as taken: the aims have none and one item left.
     wanted = {goal for name, goal in counts.items() if not name.endswith("several")}
     algorithm._reached |= goals.all - wanted
@@ -443,11 +500,14 @@ def test_options_that_are_single_bits_are_told_apart():
     goals = Goals(grammar)
     zeros, ones = grammar.parse(b"\x00"), grammar.parse(b"\xff")
     assert zeros is not None and ones is not None
-    taken = [{goals.describe(goal) for goal in goals.of(tree) if goal[0] == "a"}
-             for tree in (zeros, ones)]
+    taken = [
+        {goals.describe(goal) for goal in goals.of(tree) if goal[0] == "a"}
+        for tree in (zeros, ones)
+    ]
     # Read one after the other, as in a run: what the first took is kept for the next
     # node with the same children, and a bit that is 1 is no child like a bit that is 0.
     assert len(taken[0]) == 1 and len(taken[1]) == 1 and taken[0] != taken[1]
     mixed = grammar.parse(b"\x0f")
     assert {goals.describe(goal) for goal in goals.of(mixed) if goal[0] == "a"} == (
-        taken[0] | taken[1])
+        taken[0] | taken[1]
+    )

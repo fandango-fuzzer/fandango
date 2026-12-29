@@ -23,7 +23,9 @@ from fandango.language.parse.parse import parse
 from fandango.language.symbols.non_terminal import NonTerminal
 
 # Eight kinds of item, one to an input.
-KINDS = "<start> ::= <kind>\n<kind> ::= " + " | ".join(f"'{letter}'" for letter in "abcdefgh")
+KINDS = "<start> ::= <kind>\n<kind> ::= " + " | ".join(
+    f"'{letter}'" for letter in "abcdefgh"
+)
 
 # The rare option lies two rules below the start, behind the last of three options.
 DEEP = """
@@ -87,8 +89,12 @@ def test_option_is_left_to_chance_after_its_calls():
 def test_derivation_is_led_to_the_rule_with_something_left():
     random.seed(3)
     grammar, goals, guide, reached = _guide(DEEP)
-    missing = {goal for goal in goals.all if goals.describe(goal) in (
-        "<deep>: ('p' | 'q') option 'q'", "<inner>: <deep>? one")}
+    missing = {
+        goal
+        for goal in goals.all
+        if goals.describe(goal)
+        in ("<deep>: ('p' | 'q') option 'q'", "<inner>: <deep>? one")
+    }
     assert len(missing) == 2
     reached |= goals.all - missing
     guide.turn()
@@ -129,12 +135,18 @@ def test_repetition_takes_the_numbers_no_output_has_taken():
 
 def test_derivation_is_steered_a_few_times():
     random.seed(5)
-    many = "<start> ::= " + " ".join(f"<f{i}>" for i in range(10)) + "\n" + "\n".join(
-        f"<f{i}> ::= 'a' | 'b'" for i in range(10))
+    many = (
+        "<start> ::= "
+        + " ".join(f"<f{i}>" for i in range(10))
+        + "\n"
+        + "\n".join(f"<f{i}> ::= 'a' | 'b'" for i in range(10))
+    )
     grammar, _goals, guide, _reached = _guide(many)
     with guided(guide):
         grammar.fuzz()
-        assert guide.steered == _STEERS  # ten fields with an option left, and a few taken
+        assert (
+            guide.steered == _STEERS
+        )  # ten fields with an option left, and a few taken
         with guide.paused():
             grammar.fuzz()
         assert guide.steered == _STEERS
@@ -165,13 +177,15 @@ def test_copy_of_a_rule_keeps_its_places():
     grammar, goals, guide, reached = _guide(DEEP)
     own = guide.places(grammar)
     assert sorted(own.values()) == sorted(
-        (goal[1], goal[2]) for goal in goals.all if goal[3] == 0)
+        (goal[1], goal[2]) for goal in goals.all if goal[3] == 0
+    )
     assert guide.places(grammar) is own  # worked out once per grammar
     # A class's grammar: <start> always takes <z>. Its other rules read as they did.
     special = specialize(grammar, NonTerminal("<start>"), 2)
     places = guide.places(special)
-    assert sorted(places.values()) == [place for place in sorted(own.values())
-                                       if place[0] != "<start>"]
+    assert sorted(places.values()) == [
+        place for place in sorted(own.values()) if place[0] != "<start>"
+    ]
     random.seed(6)
     reached |= {goal for goal in goals.all if goals.describe(goal).endswith("? none")}
     guide.turn()
@@ -182,10 +196,13 @@ def test_copy_of_a_rule_keeps_its_places():
 
 def test_algorithm_steers_the_derivations_of_its_sources():
     grammar, constraints = parse(
-        "<start> ::= <item>{2,3}\n<item> ::= " + " | ".join(
-            f"<k{i}>" for i in range(40)) + "\n" + "\n".join(
-            f"<k{i}> ::= '{chr(65 + i % 26)}{i:02d}'" for i in range(40)),
-        use_cache=False, use_stdlib=False)
+        "<start> ::= <item>{2,3}\n<item> ::= "
+        + " | ".join(f"<k{i}>" for i in range(40))
+        + "\n"
+        + "\n".join(f"<k{i}> ::= '{chr(65 + i % 26)}{i:02d}'" for i in range(40)),
+        use_cache=False,
+        use_stdlib=False,
+    )
     random.seed(7)
     algorithm = TablaoAlgorithm(grammar, constraints)
     guide = algorithm._guide
@@ -213,8 +230,12 @@ def test_algorithm_steers_the_derivations_of_its_sources():
     next(outputs)
     assert Alternative.fuzz is not steering._steered
     outputs.close()
-    assert TablaoAlgorithm(
-        grammar, constraints, tablao_options={"portfolio": False})._guide is None
+    assert (
+        TablaoAlgorithm(
+            grammar, constraints, tablao_options={"portfolio": False}
+        )._guide
+        is None
+    )
 
 
 def test_turn_derives_in_the_way_it_was_given():

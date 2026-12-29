@@ -114,10 +114,15 @@ def split_disjuncts(
         return None
     if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
         return [_build(operand, constraint) for operand in node.values]
-    if constants and isinstance(node, ast.Compare) and len(node.ops) == 1 and isinstance(
-            node.comparators[0], (ast.List, ast.Tuple, ast.Set)):
+    if (
+        constants
+        and isinstance(node, ast.Compare)
+        and len(node.ops) == 1
+        and isinstance(node.comparators[0], (ast.List, ast.Tuple, ast.Set))
+    ):
         node.comparators[0].elts = [
-            _constant(element, constraint) for element in node.comparators[0].elts]
+            _constant(element, constraint) for element in node.comparators[0].elts
+        ]
     if (
         isinstance(node, ast.Compare)
         and len(node.ops) == 1
@@ -131,7 +136,10 @@ def split_disjuncts(
                 values.append(element)
         if 2 <= len(values) <= max_members:
             return [
-                _build(ast.Compare(left=node.left, ops=[ast.Eq()], comparators=[v]), constraint)
+                _build(
+                    ast.Compare(left=node.left, ops=[ast.Eq()], comparators=[v]),
+                    constraint,
+                )
                 for v in values
             ]
     return None
@@ -146,10 +154,15 @@ def _constant(element: ast.expr, constraint: ExpressionConstraint) -> ast.expr:
     try:
         value = eval(  # noqa: S307 -- the spec's own constraint expression
             compile(ast.Expression(body=element), "<member>", "eval"),
-            {**constraint.global_variables, **constraint.local_variables})
+            {**constraint.global_variables, **constraint.local_variables},
+        )
     except Exception:
         return element
-    return ast.Constant(value=value) if isinstance(value, (bytes, str, int, float)) else element
+    return (
+        ast.Constant(value=value)
+        if isinstance(value, (bytes, str, int, float))
+        else element
+    )
 
 
 def _build(node: ast.expr, parent: ExpressionConstraint) -> Constraint:

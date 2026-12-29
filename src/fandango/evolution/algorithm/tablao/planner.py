@@ -24,8 +24,8 @@ from fandango.evolution.algorithm.tablao.classifier import (
     FieldClassifier,
     FieldKind,
 )
-from fandango.evolution.algorithm.tablao.plan import GenerationPlan
 from fandango.evolution.algorithm.tablao.dependencies import DependencyGraph
+from fandango.evolution.algorithm.tablao.plan import GenerationPlan
 from fandango.language.grammar.grammar import Grammar
 from fandango.language.grammar.nodes.non_terminal import NonTerminalNode
 
@@ -128,7 +128,8 @@ class Planner:
             added: set[str] = set()
             for source in fc.sources:
                 leaves = {
-                    leaf for leaf in self._reachable_fields(source, universe)
+                    leaf
+                    for leaf in self._reachable_fields(source, universe)
                     if leaf != name
                 }
                 if leaves:
@@ -180,7 +181,9 @@ class Planner:
                 result[name] = dataclasses.replace(fc, nested_bounds=nested)
         return result
 
-    def _length_sources(self, classes: dict[str, FieldClass]) -> dict[str, frozenset[str]]:
+    def _length_sources(
+        self, classes: dict[str, FieldClass]
+    ) -> dict[str, frozenset[str]]:
         """Ordering edges: a CARDINALITY field follows the fields read by its nested bounds,
         which give the lengths of its elements (except fields nested inside it)."""
         universe = frozenset(classes)
@@ -218,9 +221,7 @@ class Planner:
                     nesting.setdefault(inner, set()).add(name)
         return {name: frozenset(outer) for name, outer in nesting.items()}
 
-    def _reachable_fields(
-        self, root: str, universe: frozenset[str]
-    ) -> frozenset[str]:
+    def _reachable_fields(self, root: str, universe: frozenset[str]) -> frozenset[str]:
         """Names in `universe` reachable beneath `root`'s grammar subtree (excludes `root`).
 
         Walks the grammar node graph from `root`'s rule, expanding each nonterminal once
@@ -298,7 +299,11 @@ def _dependency_order(
         if inner not in fields:
             continue
         for outer in sorted(nesting[inner]):
-            if outer in fields and outer not in edges[inner] and not reaches(outer, inner):
+            if (
+                outer in fields
+                and outer not in edges[inner]
+                and not reaches(outer, inner)
+            ):
                 edges[inner].add(outer)
 
     def sources_of(name: str) -> set[str]:
@@ -309,9 +314,7 @@ def _dependency_order(
     remaining = set(fields)
 
     while remaining:
-        ready = sorted(
-            name for name in remaining if sources_of(name) <= placed_set
-        )
+        ready = sorted(name for name in remaining if sources_of(name) <= placed_set)
         if not ready:
             # The rest form a dependency cycle (all residual); append deterministically.
             placed.extend(sorted(remaining))

@@ -64,7 +64,7 @@ def test_counts_read_from_random_bytes_are_met():
             data = tree.to_bytes()
             at = 0
             while at < len(data):  # each block is its length and that many bytes
-                at += 2 + int.from_bytes(data[at:at + 2], "little")
+                at += 2 + int.from_bytes(data[at : at + 2], "little")
             assert at == len(data)
     # Fandango's repair alone refuses nearly every draw (a count under 5,000 has a chance
     # of one in thirteen per block).
@@ -163,7 +163,7 @@ def test_field_computed_with_a_count_is_set_again_after_the_count_is_repaired():
     for tree in sampler.generate(40):
         assert all(_meets(c, tree) for c in gate), str(tree)
         text = str(tree)
-        values, body = text[2:2 + int(text[0])], text[2 + int(text[0]):]
+        values, body = text[2 : 2 + int(text[0])], text[2 + int(text[0]) :]
         assert body and set(body) == {"x"} and int(text[0]) == (len(body) + 2) // 3
         assert int(text[1]) == (sum(map(int, values)) + len(values)) % 10
         texts.add(text)
@@ -174,15 +174,21 @@ def test_child_count_constraint_decides_a_class():
     grammar, constraints = _spec(HEADERS)
     start, header = NonTerminal("<start>"), NonTerminal("<header>")
     hard = tuple(c for c in constraints if isinstance(c, Constraint))
-    mode = Mode(constraints=hard, soft=(), nonterminals=frozenset({"<header>"}), signature=())
+    mode = Mode(
+        constraints=hard, soft=(), nonterminals=frozenset({"<header>"}), signature=()
+    )
     two, three = specialize(grammar, header, 0), specialize(grammar, header, 1)
     assert child_counts(two)[header] == 2
     assert child_counts(three)[header] == 3
     assert header not in child_counts(grammar)
-    assert fold_mode(mode, three, start) is None  # no input of this class has two children
+    assert (
+        fold_mode(mode, three, start) is None
+    )  # no input of this class has two children
     folded = fold_mode(mode, two, start)
     assert folded is not None and not folded.constraints  # it holds on every input
-    assert fold_mode(mode, grammar, start) is mode  # undecided while both alternatives remain
+    assert (
+        fold_mode(mode, grammar, start) is mode
+    )  # undecided while both alternatives remain
 
 
 def test_infeasible_alternative_gets_no_class():
@@ -228,21 +234,39 @@ def test_a_copy_of_the_rules_shares_no_node():
     assert len(written) == len(one) == len(two)
     assert not written.keys() & one.keys() and not one.keys() & two.keys()
     assert {s: r.format_as_spec() for s, r in first.items()} == {
-        s: r.format_as_spec() for s, r in rules.items()}
-    counted = [n for n in one.values() if isinstance(n, Repetition) and n.bounds_constraint]
+        s: r.format_as_spec() for s, r in rules.items()
+    }
+    counted = [
+        n for n in one.values() if isinstance(n, Repetition) and n.bounds_constraint
+    ]
     # A computed count is repaired with the copy it belongs to.
-    assert len(counted) == 1 and counted[0].bounds_constraint.repetition_node is counted[0]
+    assert (
+        len(counted) == 1 and counted[0].bounds_constraint.repetition_node is counted[0]
+    )
     # Two copies number their derivations apart: a tree may hold parts drawn from both.
-    assert len({n.iteration for n in [*one.values(), *two.values()]
-                if isinstance(n, Repetition)}) == 2
+    assert (
+        len(
+            {
+                n.iteration
+                for n in [*one.values(), *two.values()]
+                if isinstance(n, Repetition)
+            }
+        )
+        == 2
+    )
 
 
 def test_counting_a_class_first_leaves_every_other_grammar_as_it_was():
     from fandango import Fandango
-    from fandango.evolution.algorithm.tablao.repetition import CountedRepetition, stratify_counts
+    from fandango.evolution.algorithm.tablao.repetition import (
+        CountedRepetition,
+        stratify_counts,
+    )
 
     def counted(grammar):
-        return sum(isinstance(n, CountedRepetition) for n in _nodes_of(grammar.rules).values())
+        return sum(
+            isinstance(n, CountedRepetition) for n in _nodes_of(grammar.rules).values()
+        )
 
     grammar = Fandango(SHARED, use_cache=False, use_stdlib=False).grammar
     assert counted(stratify_counts(grammar)) == 1
@@ -254,9 +278,16 @@ def test_counting_a_class_first_leaves_every_other_grammar_as_it_was():
 def test_parsers_keep_equal_sets_of_first_characters_once():
     from fandango import Fandango
 
-    grammar = Fandango("<start> ::= <a> | <b> <c>\n<a> ::= <d> 'x'\n<b> ::= <d> 'y'\n"
-                       "<c> ::= <d>\n<d> ::= r'[a-z]'\n",
-                       use_cache=False, use_stdlib=False).grammar
+    grammar = Fandango(
+        "<start> ::= <a> | <b> <c>\n<a> ::= <d> 'x'\n<b> ::= <d> 'y'\n"
+        "<c> ::= <d>\n<d> ::= r'[a-z]'\n",
+        use_cache=False,
+        use_stdlib=False,
+    ).grammar
     assert grammar.parse("qx") is not None and grammar.parse("5x") is None
-    sets = [c for c, _ in grammar._parser._iter_parser._compiler._first_characters.values() if c]
+    sets = [
+        c
+        for c, _ in grammar._parser._iter_parser._compiler._first_characters.values()
+        if c
+    ]
     assert len(sets) > 4 and len({id(s) for s in sets}) == len(set(sets))

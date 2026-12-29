@@ -37,19 +37,24 @@ def _form(tree):
     """A tree without the numbers of its repetition instances, which differ by design."""
     if not tree.symbol.is_non_terminal:
         return bytes(tree)
-    return (tree.symbol.name(), tuple((name, index) for name, _instance, index in
-                                      tree.origin_repetitions),
-            tuple(_form(child) for child in tree.children))
+    return (
+        tree.symbol.name(),
+        tuple((name, index) for name, _instance, index in tree.origin_repetitions),
+        tuple(_form(child) for child in tree.children),
+    )
 
 
-@pytest.mark.parametrize("symbol, value", [
-    ("<head>", b"\x00\xff"),  # a leaf
-    ("<fixed>", b"abcdefgh9"),  # two chunks, one byte
-    ("<fixed>", b"abcdefgh901"),
-    ("<digits>", b"0123"),
-    ("<word>", b"MKabcd"),  # nonterminals that stand alone
-    ("<mark>", b"MK"),
-])
+@pytest.mark.parametrize(
+    "symbol, value",
+    [
+        ("<head>", b"\x00\xff"),  # a leaf
+        ("<fixed>", b"abcdefgh9"),  # two chunks, one byte
+        ("<fixed>", b"abcdefgh901"),
+        ("<digits>", b"0123"),
+        ("<word>", b"MKabcd"),  # nonterminals that stand alone
+        ("<mark>", b"MK"),
+    ],
+)
 def test_tree_is_the_parsers(symbol, value):
     grammar = _grammar()
     mine = built(grammar, value, symbol)
@@ -58,23 +63,32 @@ def test_tree_is_the_parsers(symbol, value):
     assert _form(mine) == _form(theirs)
     assert bytes(mine) == value
     # Each derivation of a repetition has a number of its own, as the parser gives it.
-    numbers = {(name, instance) for child in mine.children
-               for name, instance, _index in child.origin_repetitions}
+    numbers = {
+        (name, instance)
+        for child in mine.children
+        for name, instance, _index in child.origin_repetitions
+    }
     again = built(grammar, value, symbol)
-    assert not numbers & {(name, instance) for child in again.children
-                          for name, instance, _index in child.origin_repetitions}
+    assert not numbers & {
+        (name, instance)
+        for child in again.children
+        for name, instance, _index in child.origin_repetitions
+    }
 
 
-@pytest.mark.parametrize("symbol, value", [
-    ("<head>", b"\x00"),  # too short for the leaf
-    ("<fixed>", b"abcdefg"),  # not two chunks of four
-    ("<fixed>", b"abcdefgh"),  # no single byte, where one at least is asked for
-    ("<fixed>", b"abcdefgh9012"),  # four single bytes, where three at most go
-    ("<digits>", b"01a3"),  # a chunk that is not two digits
-    ("<digits>", b"012"),  # a byte left over
-    ("<word>", b"XXabcd"),
-    ("<start>", b"anything"),  # a rule that is neither a ladder nor a leaf
-])
+@pytest.mark.parametrize(
+    "symbol, value",
+    [
+        ("<head>", b"\x00"),  # too short for the leaf
+        ("<fixed>", b"abcdefg"),  # not two chunks of four
+        ("<fixed>", b"abcdefgh"),  # no single byte, where one at least is asked for
+        ("<fixed>", b"abcdefgh9012"),  # four single bytes, where three at most go
+        ("<digits>", b"01a3"),  # a chunk that is not two digits
+        ("<digits>", b"012"),  # a byte left over
+        ("<word>", b"XXabcd"),
+        ("<start>", b"anything"),  # a rule that is neither a ladder nor a leaf
+    ],
+)
 def test_value_that_does_not_fit_is_left_to_the_parser(symbol, value):
     grammar = _grammar()
     assert built(grammar, value, symbol) is None
@@ -87,10 +101,18 @@ def test_each_repetition_takes_as_many_chunks_as_fit():
     one the usual counts ask for: n // 4 chunks of four, then n % 4 single bytes."""
     grammar = _grammar()
     tree = built(grammar, b"0123456789", "<open>")
-    assert [child.symbol.name() for child in tree.children] == ["<c4>", "<c4>", "<c1>", "<c1>"]
+    assert [child.symbol.name() for child in tree.children] == [
+        "<c4>",
+        "<c4>",
+        "<c1>",
+        "<c1>",
+    ]
     assert [bytes(child) for child in tree.children] == [b"0123", b"4567", b"8", b"9"]
-    assert [index for child in tree.children
-            for _name, _instance, index in child.origin_repetitions] == [0, 1, 0, 1]
+    assert [
+        index
+        for child in tree.children
+        for _name, _instance, index in child.origin_repetitions
+    ] == [0, 1, 0, 1]
 
 
 def test_direct_way_is_open_inside_its_blocks_only():
@@ -104,7 +126,11 @@ def test_direct_way_is_open_inside_its_blocks_only():
         assert Grammar.parse is inside  # the outer block is still open
         tree = grammar.parse(b"0123456789", "<open>")
         assert [child.symbol.name() for child in tree.children] == [
-            "<c4>", "<c4>", "<c1>", "<c1>"]
+            "<c4>",
+            "<c4>",
+            "<c1>",
+            "<c1>",
+        ]
         # A whole input still goes through the parser.
         whole = grammar.parse(b"hhabcdefgh9wxyz0101MKabcd", "<start>")
         assert whole is not None and bytes(whole) == b"hhabcdefgh9wxyz0101MKabcd"
@@ -188,7 +214,9 @@ def test_a_copy_keeps_the_sources_of_a_generated_value():
             source = tree.find_all_nodes(packed)[0].sources[0]
             drawn = [str(part) for part in source.children]
             known(grammar, tree)
-            whole = tree.deepcopy(copy_children=True, copy_parent=False, copy_params=False)
+            whole = tree.deepcopy(
+                copy_children=True, copy_parent=False, copy_params=False
+            )
             copy_ = tree.replace_multiple(grammar, [(tree, whole)])
             again = copy_.find_all_nodes(packed)[0]
             assert str(copy_) == str(tree) and again.sources[0] is not source

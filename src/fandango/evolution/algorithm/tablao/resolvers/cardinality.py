@@ -49,7 +49,8 @@ _SHAPE_DRAWS = 8
 def _shape(tree: DerivationTree) -> tuple[str, ...]:
     """Which alternative a fuzzed field took: its children's symbols (terminals as `T`)."""
     return tuple(
-        child.symbol.name() if child.symbol.is_non_terminal else "T" for child in tree.children
+        child.symbol.name() if child.symbol.is_non_terminal else "T"
+        for child in tree.children
     )
 
 
@@ -187,14 +188,18 @@ def _evaluate(ctx: GenerationContext, bound: LengthBound) -> int | None:
         choices.append((placeholder, nodes))
     values: set[int] = set()
     for combination in itertools.islice(
-        itertools.product(*(nodes for _placeholder, nodes in choices)), _MAX_COMBINATIONS
+        itertools.product(*(nodes for _placeholder, nodes in choices)),
+        _MAX_COMBINATIONS,
     ):
         local_vars = dict(constraint.local_variables)
         local_vars.update(
-            (placeholder, node) for (placeholder, _nodes), node in zip(choices, combination)
+            (placeholder, node)
+            for (placeholder, _nodes), node in zip(choices, combination, strict=False)
         )
         try:
-            value = constraint.eval(bound.expression, constraint.global_variables, local_vars)
+            value = constraint.eval(
+                bound.expression, constraint.global_variables, local_vars
+            )
         except Exception:
             return None
         if isinstance(value, bool) or not isinstance(value, int):
@@ -203,7 +208,9 @@ def _evaluate(ctx: GenerationContext, bound: LengthBound) -> int | None:
     return values.pop() if len(values) == 1 else None
 
 
-def _known_lengths(ctx: GenerationContext, bounds: tuple[LengthBound, ...]) -> dict[str, int]:
+def _known_lengths(
+    ctx: GenerationContext, bounds: tuple[LengthBound, ...]
+) -> dict[str, int]:
     """Byte lengths that the `==` bounds of nested fields give them on the current tree."""
     known: dict[str, int] = {}
     conflicting: set[str] = set()
@@ -234,7 +241,11 @@ def _terminal_length(node: TerminalNode, as_bytes: bool) -> int | None:
 
 
 def _fixed_length(
-    grammar, node: Node, known: dict[str, int], as_bytes: bool, stack: frozenset = frozenset()
+    grammar,
+    node: Node,
+    known: dict[str, int],
+    as_bytes: bool,
+    stack: frozenset = frozenset(),
 ) -> int | None:
     """The length every derivation of `node` has once the `known` fields have their lengths,
     or None if it varies or is unknown."""
@@ -275,24 +286,26 @@ def _fixed_length(
     return None
 
 
-def _weighted_order(grammar, alternatives: list[Node], target: int, as_bytes: bool
-                    ) -> list[Node] | None:
+def _weighted_order(
+    grammar, alternatives: list[Node], target: int, as_bytes: bool
+) -> list[Node] | None:
     """The alternatives in random order, each next one drawn in proportion to the strings of
     length `target` it derives (`counting.py`); those that derive none come last. None
     if a count is unknown."""
     weights = [count_strings(grammar, a, target, as_bytes) for a in alternatives]
     if any(w is None for w in weights):
         return None
-    remaining = [(a, w) for a, w in zip(alternatives, weights) if w]
+    remaining = [(a, w) for a, w in zip(alternatives, weights, strict=False) if w]
     order: list[Node] = []
     while remaining:
         index = weighted_index([w for _a, w in remaining])
         order.append(remaining.pop(index)[0])
-    return order + [a for a, w in zip(alternatives, weights) if not w]
+    return order + [a for a, w in zip(alternatives, weights, strict=False) if not w]
 
 
-def _weighted_value(grammar, symbol: NonTerminal, target: int, as_bytes: bool
-                    ) -> str | bytes | None:
+def _weighted_value(
+    grammar, symbol: NonTerminal, target: int, as_bytes: bool
+) -> str | bytes | None:
     """A value of exactly `target` length built from an alternative of `symbol`'s rule chosen
     in proportion to its strings of that length, or None."""
     rule = grammar.rules.get(symbol)
@@ -338,14 +351,25 @@ def _fill(
         if node.symbol not in grammar.rules or node.symbol in grammar.generators:
             return False
         child = DerivationTree(node.symbol, [])
-        if not _fill(grammar, grammar.rules[node.symbol], child, target, known, as_bytes,
-                     weighted):
+        if not _fill(
+            grammar,
+            grammar.rules[node.symbol],
+            child,
+            target,
+            known,
+            as_bytes,
+            weighted,
+        ):
             return False
         parent.add_child(child)
         return True
     if isinstance(node, Alternative):
         alternatives = list(node.alternatives)
-        order = _weighted_order(grammar, alternatives, target, as_bytes) if weighted else None
+        order = (
+            _weighted_order(grammar, alternatives, target, as_bytes)
+            if weighted
+            else None
+        )
         if order is None:
             random.shuffle(alternatives)
         else:
@@ -374,7 +398,9 @@ def _fill(
         )
         return True
     if isinstance(node, Concatenation):
-        lengths = [_fixed_length(grammar, child, known, as_bytes) for child in node.nodes]
+        lengths = [
+            _fixed_length(grammar, child, known, as_bytes) for child in node.nodes
+        ]
         open_parts = [i for i, length in enumerate(lengths) if length is None]
         if len(open_parts) != 1:
             return False
@@ -432,7 +458,9 @@ def _target(bounds: list[tuple[LengthBound, int]], wrapper: str) -> int | None:
         return None
     if exact:
         (n,) = exact
-        return n if n >= low and (high is None or n <= high) and n not in avoid else None
+        return (
+            n if n >= low and (high is None or n <= high) and n not in avoid else None
+        )
     while low in avoid:
         low += 1
     return low if high is None or low <= high else None
@@ -482,7 +510,8 @@ class LengthResolver(CollectionResolver):
         known = _known_lengths(ctx, self._fc.nested_bounds)
         known.pop(field, None)
         wrapper = next(
-            (bound.wrapper for bound, _n in bounds if bound.op == "=="), bounds[0][0].wrapper
+            (bound.wrapper for bound, _n in bounds if bound.op == "=="),
+            bounds[0][0].wrapper,
         )
         target = _target(bounds, wrapper)
         symbol = NonTerminal(field)
@@ -498,15 +527,21 @@ class LengthResolver(CollectionResolver):
         # inequalities allow: rebuilding every occurrence to it would give a choice under
         # `len(<x>) >= n` its shortest alternative only (a part never with its optional
         # signature). Under inequalities a fitting fuzzed subtree is kept.
-        rebuild = (self._weighted and isinstance(rule, Alternative) and target is not None
-                   and any(bound.op == "==" for bound, _n in bounds))
+        rebuild = (
+            self._weighted
+            and isinstance(rule, Alternative)
+            and target is not None
+            and any(bound.op == "==" for bound, _n in bounds)
+        )
         replacements: list[tuple[DerivationTree, DerivationTree]] = []
         for node in nodes:
             if ctx.grammar.is_use_generator(node) or (fits(node) and not rebuild):
                 continue
             built = None
             if target is not None and rule is not None:
-                built = self._build(ctx, symbol, rule, target, wrapper, known, self._weighted)
+                built = self._build(
+                    ctx, symbol, rule, target, wrapper, known, self._weighted
+                )
                 if built is not None and not fits(built):
                     built = None
             if built is None and fits(node):
@@ -539,16 +574,28 @@ class LengthResolver(CollectionResolver):
         candidate = DerivationTree(symbol, [])
         if wrapper == "len(X)":
             # The children of a repetition rule are its elements.
-            if not isinstance(rule, Repetition) or target < rule.min or (
-                rule._max is not None and target > rule._max
+            if (
+                not isinstance(rule, Repetition)
+                or target < rule.min
+                or (rule._max is not None and target > rule._max)
             ):
                 return None
             Repetition.fuzz(
-                rule, candidate, ctx.grammar, _BUILD_NODES,
+                rule,
+                candidate,
+                ctx.grammar,
+                _BUILD_NODES,
                 override_iterations_to_perform=target,
             )
             return candidate
-        if _fill(ctx.grammar, rule, candidate, target, known, wrapper == "len(bytes(X))",
-                 weighted):
+        if _fill(
+            ctx.grammar,
+            rule,
+            candidate,
+            target,
+            known,
+            wrapper == "len(bytes(X))",
+            weighted,
+        ):
             return candidate
         return None

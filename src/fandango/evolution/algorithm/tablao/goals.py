@@ -57,9 +57,14 @@ class Goals:
 
     def __init__(self, grammar: Grammar, start: str = "<start>") -> None:
         rules = {symbol.name(): rule for symbol, rule in grammar.rules.items()}
-        below = {name: {node.symbol.name() for node in rule_nodes(rule)
-                        if isinstance(node, NonTerminalNode)}
-                 for name, rule in rules.items()}
+        below = {
+            name: {
+                node.symbol.name()
+                for node in rule_nodes(rule)
+                if isinstance(node, NonTerminalNode)
+            }
+            for name, rule in rules.items()
+        }
         reachable: set[str] = set()
         pending = [start]
         while pending:
@@ -84,15 +89,21 @@ class Goals:
                     places[id(node)] = place
                     self._node[name, place] = node
                 if isinstance(node, Alternative):
-                    self.all.update(("a", name, place, option)
-                                    for option in range(len(node.alternatives)))
+                    self.all.update(
+                        ("a", name, place, option)
+                        for option in range(len(node.alternatives))
+                    )
                 elif isinstance(node, Repetition):
                     low, high = _bounds(node)
-                    self.all.update(("r", name, place, count)
-                                    for count in (0, 1, 2) if low <= count <= high)
+                    self.all.update(
+                        ("r", name, place, count)
+                        for count in (0, 1, 2)
+                        if low <= count <= high
+                    )
             if places:
                 terminals: list[Node] = [
-                    node for node in nodes if isinstance(node, (TerminalNode, CharSet))]
+                    node for node in nodes if isinstance(node, (TerminalNode, CharSet))
+                ]
                 numbers = {id(node): number for number, node in enumerate(terminals)}
                 self._busy[name] = (_shape(rules[name], places, numbers), terminals)
         self._kept: dict[tuple, frozenset[Goal]] = {}
@@ -135,8 +146,10 @@ class Goals:
         _kind, name, place, value = goal
         node = self._node[name, place]
         if isinstance(node, Alternative):
-            return (f"{name}: {node.format_as_spec()} option "
-                    f"{node.alternatives[value].format_as_spec()}")
+            return (
+                f"{name}: {node.format_as_spec()} option "
+                f"{node.alternatives[value].format_as_spec()}"
+            )
         return f"{name}: {node.format_as_spec()} {('none', 'one', 'several')[value]}"
 
     def _taken(self, name: str, children: list[DerivationTree]) -> frozenset[Goal]:
@@ -180,9 +193,15 @@ class Goals:
             self._kept[tuple(key)] = found
         return found
 
-    def _derive(self, shape: _Shape, name: str, terminals: list[Node],
-                names: list[str | None], leaves: list[Any],
-                at: int) -> Iterator[tuple[int, frozenset[Goal]]]:
+    def _derive(
+        self,
+        shape: _Shape,
+        name: str,
+        terminals: list[Node],
+        names: list[str | None],
+        leaves: list[Any],
+        at: int,
+    ) -> Iterator[tuple[int, frozenset[Goal]]]:
         """Each way `shape` derives the children from `at` on: where it ends, and the
         options and iteration counts it takes."""
         self._steps += 1
@@ -193,32 +212,53 @@ class Goals:
             if at < len(names) and names[at] == shape[1]:
                 yield at + 1, _NONE
         elif kind == "t":
-            if at < len(names) and leaves[at] is not None and _fits(
-                    terminals[shape[1]], leaves[at]):
+            if (
+                at < len(names)
+                and leaves[at] is not None
+                and _fits(terminals[shape[1]], leaves[at])
+            ):
                 yield at + 1, _NONE
         elif kind == "a":
             for option, inner in enumerate(shape[2]):
-                for end, events in self._derive(inner, name, terminals, names, leaves, at):
+                for end, events in self._derive(
+                    inner, name, terminals, names, leaves, at
+                ):
                     yield end, events | {("a", name, shape[1], option)}
         elif kind == "c":
             yield from self._sequence(shape[1], 0, name, terminals, names, leaves, at)
         else:
             yield from self._repeated(shape, name, terminals, names, leaves, at)
 
-    def _sequence(self, shapes: tuple, index: int, name: str, terminals: list[Node],
-                  names: list[str | None], leaves: list[Any],
-                  at: int) -> Iterator[tuple[int, frozenset[Goal]]]:
+    def _sequence(
+        self,
+        shapes: tuple,
+        index: int,
+        name: str,
+        terminals: list[Node],
+        names: list[str | None],
+        leaves: list[Any],
+        at: int,
+    ) -> Iterator[tuple[int, frozenset[Goal]]]:
         if index == len(shapes):
             yield at, _NONE
             return
-        for middle, first in self._derive(shapes[index], name, terminals, names, leaves, at):
-            for end, rest in self._sequence(shapes, index + 1, name, terminals, names,
-                                            leaves, middle):
+        for middle, first in self._derive(
+            shapes[index], name, terminals, names, leaves, at
+        ):
+            for end, rest in self._sequence(
+                shapes, index + 1, name, terminals, names, leaves, middle
+            ):
                 yield end, first | rest
 
-    def _repeated(self, shape: _Shape, name: str, terminals: list[Node],
-                  names: list[str | None], leaves: list[Any],
-                  at: int) -> Iterator[tuple[int, frozenset[Goal]]]:
+    def _repeated(
+        self,
+        shape: _Shape,
+        name: str,
+        terminals: list[Node],
+        names: list[str | None],
+        leaves: list[Any],
+        at: int,
+    ) -> Iterator[tuple[int, frozenset[Goal]]]:
         _kind, place, low, high, inner = shape
         if inner[0] in "nt":
             # A run of one symbol is counted, not derived element by element: the payload
@@ -231,7 +271,11 @@ class Goals:
                     end += 1
             else:
                 terminal = terminals[inner[1]]
-                while end < most and leaves[end] is not None and _fits(terminal, leaves[end]):
+                while (
+                    end < most
+                    and leaves[end] is not None
+                    and _fits(terminal, leaves[end])
+                ):
                     end += 1
             self._steps += end - at
             for stop in range(end, at + low - 1, -1):
@@ -253,8 +297,10 @@ class Goals:
                 events.append(step[1])
             while True:
                 if len(ways) >= low:
-                    yield ends[-1], _NONE.union(*events) | {
-                        ("r", name, place, min(len(ways), 2))}
+                    yield (
+                        ends[-1],
+                        _NONE.union(*events) | {("r", name, place, min(len(ways), 2))},
+                    )
                 if not ways:
                     return
                 way = ways.pop()
@@ -276,16 +322,20 @@ def _shape(node: Node, places: dict[int, int], numbers: dict[int, int]) -> _Shap
     if isinstance(node, (TerminalNode, CharSet)):
         return ("t", numbers[id(node)])
     if isinstance(node, Alternative):
-        return ("a", places[id(node)],
-                tuple(_shape(option, places, numbers) for option in node.alternatives))
+        return (
+            "a",
+            places[id(node)],
+            tuple(_shape(option, places, numbers) for option in node.alternatives),
+        )
     if isinstance(node, Repetition):
         low, high = _bounds(node)
         return ("r", places[id(node)], low, high, _shape(node.node, places, numbers))
     return ("c", tuple(_shape(item, places, numbers) for item in node.children()))
 
 
-def _forward(way: Iterator[tuple[int, frozenset[Goal]]],
-             at: int) -> tuple[int, frozenset[Goal]] | None:
+def _forward(
+    way: Iterator[tuple[int, frozenset[Goal]]], at: int
+) -> tuple[int, frozenset[Goal]] | None:
     """The next derivation of `way` that ends after `at` (an iteration takes a child)."""
     for step in way:
         if step[0] > at:
@@ -322,8 +372,14 @@ def _fits(node: Node, leaf: Terminal) -> bool:
         terminal = node.symbol
         mine = terminal._value
         if mine.is_type(_BITS) or value.is_type(_BITS):
-            return mine.is_type(_BITS) and value.is_type(_BITS) and int(mine) == int(value)
-        word = value.to_bytes() if value.is_type(TreeValueType.BYTES) else value.to_string()
+            return (
+                mine.is_type(_BITS) and value.is_type(_BITS) and int(mine) == int(value)
+            )
+        word = (
+            value.to_bytes()
+            if value.is_type(TreeValueType.BYTES)
+            else value.to_string()
+        )
         text, word = terminal._align_type(word)
         if terminal.is_regex:
             return _compile(text).fullmatch(word) is not None

@@ -101,19 +101,19 @@ def value_distance(a: Any, b: Any) -> float:
     if isinstance(a, (bytes, bytearray)) and isinstance(b, (bytes, bytearray)):
         shared = min(len(a), len(b))
         return float(
-            sum(squash(abs(x - y)) for x, y in zip(a[:shared], b[:shared]))
+            sum(squash(abs(x - y)) for x, y in zip(a[:shared], b[:shared], strict=False))
             + abs(len(a) - len(b))
         )
     if isinstance(a, str) and isinstance(b, str):
         shared = min(len(a), len(b))
         return float(
-            sum(squash(abs(ord(x) - ord(y))) for x, y in zip(a[:shared], b[:shared]))
+            sum(squash(abs(ord(x) - ord(y))) for x, y in zip(a[:shared], b[:shared], strict=False))
             + abs(len(a) - len(b))
         )
     if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
         shared = min(len(a), len(b))
         return float(
-            sum(squash(value_distance(x, y)) for x, y in zip(a[:shared], b[:shared]))
+            sum(squash(value_distance(x, y)) for x, y in zip(a[:shared], b[:shared], strict=False))
             + abs(len(a) - len(b))
         )
     return _UNRELATED
@@ -123,7 +123,9 @@ def _ordering(shortfall: Any, strict: bool) -> float:
     """Distance of an ordering `a < b` (strict) or `a <= b` from `a - b`."""
     try:
         if strict:
-            return max(_MISS, float(shortfall) + (1.0 if isinstance(shortfall, int) else _MISS))
+            return max(
+                _MISS, float(shortfall) + (1.0 if isinstance(shortfall, int) else _MISS)
+            )
         return max(_MISS, float(shortfall))
     except (OverflowError, TypeError, ValueError):
         return _UNRELATED
@@ -163,18 +165,32 @@ def comparison_distance(operator: str, a: Any, b: Any) -> float:
             return _UNRELATED
         if isinstance(b, (bytes, str)):
             return _UNRELATED
-        return max(_MISS, min((value_distance(a, option) for option in options),
-                              default=_UNRELATED))
+        return max(
+            _MISS,
+            min((value_distance(a, option) for option in options), default=_UNRELATED),
+        )
     return _UNRELATED
 
 
 _OPERATORS = {
-    ast.Eq: "==", ast.NotEq: "!=", ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">=",
-    ast.In: "in", ast.NotIn: "not in", ast.Is: "is", ast.IsNot: "is not",
+    ast.Eq: "==",
+    ast.NotEq: "!=",
+    ast.Lt: "<",
+    ast.LtE: "<=",
+    ast.Gt: ">",
+    ast.GtE: ">=",
+    ast.In: "in",
+    ast.NotIn: "not in",
+    ast.Is: "is",
+    ast.IsNot: "is not",
 }
 _COMPARISONS = {
-    Comparison.EQUAL: "==", Comparison.NOT_EQUAL: "!=", Comparison.LESS: "<",
-    Comparison.LESS_EQUAL: "<=", Comparison.GREATER: ">", Comparison.GREATER_EQUAL: ">=",
+    Comparison.EQUAL: "==",
+    Comparison.NOT_EQUAL: "!=",
+    Comparison.LESS: "<",
+    Comparison.LESS_EQUAL: "<=",
+    Comparison.GREATER: ">",
+    Comparison.GREATER_EQUAL: ">=",
 }
 
 
@@ -194,13 +210,16 @@ def _evaluate(node: ast.expr, global_variables: dict, local_variables: dict) -> 
     return eval(code, global_variables, local_variables)
 
 
-def _expression_distance(node: ast.expr, global_variables: dict, local_variables: dict
-                         ) -> float:
+def _expression_distance(
+    node: ast.expr, global_variables: dict, local_variables: dict
+) -> float:
     """Branch distance of one Python expression under one assignment of its fields."""
     try:
         if isinstance(node, ast.BoolOp):
-            parts = [_expression_distance(value, global_variables, local_variables)
-                     for value in node.values]
+            parts = [
+                _expression_distance(value, global_variables, local_variables)
+                for value in node.values
+            ]
             return sum(parts) if isinstance(node.op, ast.And) else min(parts)
         if isinstance(node, ast.IfExp):
             test = _evaluate(node.test, global_variables, local_variables)
@@ -209,7 +228,7 @@ def _expression_distance(node: ast.expr, global_variables: dict, local_variables
         if isinstance(node, ast.Compare):
             total = 0.0
             left = _evaluate(node.left, global_variables, local_variables)
-            for operator, comparator in zip(node.ops, node.comparators):
+            for operator, comparator in zip(node.ops, node.comparators, strict=False):
                 right = _evaluate(comparator, global_variables, local_variables)
                 total += comparison_distance(_OPERATORS[type(operator)], left, right)
                 left = right
@@ -226,7 +245,9 @@ def _bindings(constraint: Constraint, tree: DerivationTree, scope: dict | None =
         return
     for combination in combinations:
         local_variables = constraint.local_variables.copy()
-        local_variables.update({name: container.evaluate() for name, container in combination})
+        local_variables.update(
+            {name: container.evaluate() for name, container in combination}
+        )
         yield local_variables
 
 
@@ -257,10 +278,12 @@ def _structured_distance(
         total = 0.0
         for local_variables in _bindings(constraint, tree, scope):
             try:
-                left = constraint.eval(constraint._left, constraint.global_variables,
-                                       local_variables)
-                right = constraint.eval(constraint._right, constraint.global_variables,
-                                        local_variables)
+                left = constraint.eval(
+                    constraint._left, constraint.global_variables, local_variables
+                )
+                right = constraint.eval(
+                    constraint._right, constraint.global_variables, local_variables
+                )
             except Exception:
                 # Fandango's fitness skips a combination it cannot evaluate.
                 continue
@@ -275,10 +298,14 @@ def _structured_distance(
             for local_variables in _bindings(constraint, tree, scope)
         )
     if isinstance(constraint, ConjunctionConstraint):
-        return math.fsum(constraint_distance(inner, tree) for inner in constraint.constraints)
+        return math.fsum(
+            constraint_distance(inner, tree) for inner in constraint.constraints
+        )
     if isinstance(constraint, DisjunctionConstraint):
-        return min((constraint_distance(inner, tree) for inner in constraint.constraints),
-                   default=1.0)
+        return min(
+            (constraint_distance(inner, tree) for inner in constraint.constraints),
+            default=1.0,
+        )
     if isinstance(constraint, ImplicationConstraint):
         try:
             if not constraint.antecedent.check(tree):

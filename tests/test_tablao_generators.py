@@ -1,6 +1,9 @@
 """Refreshing a generator's output keeps the source it was computed from."""
 
-from fandango.evolution.algorithm.tablao.generators import generator_symbols, refresh_generators
+from fandango.evolution.algorithm.tablao.generators import (
+    generator_symbols,
+    refresh_generators,
+)
 from fandango.evolution.algorithm.tablao.resolvers.base import GenerationContext
 from fandango.language.parse.parse import parse
 from fandango.language.symbols import NonTerminal
@@ -19,7 +22,10 @@ SPEC = r"""
 
 
 def _sizes(tree):
-    return [len(bytes(tree.find_all_nodes(NonTerminal(name))[0])) for name in ("<rows>", "<passes>")]
+    return [
+        len(bytes(tree.find_all_nodes(NonTerminal(name))[0]))
+        for name in ("<rows>", "<passes>")
+    ]
 
 
 def test_refresh_keeps_the_split_of_an_ambiguous_source():

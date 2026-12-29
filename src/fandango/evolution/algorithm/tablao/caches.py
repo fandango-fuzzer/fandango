@@ -41,7 +41,9 @@ def kept_nodes(value: Any) -> int:
     """
     if isinstance(value, DerivationTree):
         return int(value.size())
-    trees = value[1] if isinstance(value, tuple) else getattr(value, "failing_trees", None)
+    trees = (
+        value[1] if isinstance(value, tuple) else getattr(value, "failing_trees", None)
+    )
     if not trees:
         return 1
     node = trees[0].tree

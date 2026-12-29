@@ -39,7 +39,10 @@ def generator_symbols(grammar: Grammar) -> tuple[NonTerminal, ...]:
 
 
 def _replace_output(
-    grammar: Grammar, tree: DerivationTree, node: DerivationTree, replacement: DerivationTree
+    grammar: Grammar,
+    tree: DerivationTree,
+    node: DerivationTree,
+    replacement: DerivationTree,
 ) -> DerivationTree:
     """`tree` with the generator-use node `node` replaced, the sources of `node` kept.
 

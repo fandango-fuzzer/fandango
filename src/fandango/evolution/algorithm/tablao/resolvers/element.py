@@ -79,7 +79,11 @@ class ElementDeriveResolver(CollectionResolver):
         body = getattr(self._forall, "statement", None)
         search = getattr(self._forall, "search", None)
         bound = getattr(self._forall, "bound", None)
-        if not isinstance(body, ComparisonConstraint) or search is None or bound is None:
+        if (
+            not isinstance(body, ComparisonConstraint)
+            or search is None
+            or bound is None
+        ):
             return
 
         target_searches, other_expr, other_searches = self._split_body(body, field)

@@ -242,7 +242,11 @@ class FieldClassifier:
         ]
         if cardinality_deps and len(constraining) == len(cardinality_deps):
             constant = next(
-                (dep.cardinality for dep in cardinality_deps if dep.cardinality is not None),
+                (
+                    dep.cardinality
+                    for dep in cardinality_deps
+                    if dep.cardinality is not None
+                ),
                 None,
             )
             bounds = tuple(
@@ -309,16 +313,11 @@ class FieldClassifier:
         return self._residual(field, roles)
 
     @staticmethod
-    def _residual(
-        field: str, roles: list[tuple[_Role, ConstraintDeps]]
-    ) -> FieldClass:
+    def _residual(field: str, roles: list[tuple[_Role, ConstraintDeps]]) -> FieldClass:
         """Build a RESIDUAL classification carrying every constraint touching the field."""
         constraints = tuple(dep.constraint for _role, dep in roles)
         sources = frozenset(
-            src
-            for _role, dep in roles
-            for src in dep.referenced
-            if src != field
+            src for _role, dep in roles for src in dep.referenced if src != field
         )
         return FieldClass(
             field=field,

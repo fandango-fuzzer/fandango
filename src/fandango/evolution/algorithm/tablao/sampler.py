@@ -176,7 +176,11 @@ def tree_features(tree: DerivationTree, k: int = _KPATH) -> set[str]:
             features.update(trail_paths)
             features.add(
                 f"{symbol.name()} -> "
-                + (" ".join([label(c) for c in node.children]) if node.children else "ε")
+                + (
+                    " ".join([label(c) for c in node.children])
+                    if node.children
+                    else "ε"
+                )
             )
         stack.extend((child, trail) for child in node.children)
     return features
@@ -189,8 +193,9 @@ def _in_mode(tree: DerivationTree, mode: Mode) -> bool:
         return False
 
 
-def natural_weights(grammar: Grammar, classes,
-                    grouped: dict[str, tuple[int, int, int]] | None = None) -> list[float]:
+def natural_weights(
+    grammar: Grammar, classes, grouped: dict[str, tuple[int, int, int]] | None = None
+) -> list[float]:
     """The probability of each class under Fandango's grammar fuzzer, renormalized over the
     classes that exist.
 
@@ -235,14 +240,19 @@ def breadth_first(keys: list[tuple]) -> list[int]:
     that share a choice keep their order. In inference order, consecutive classes differ in
     their innermost choice, so a round would vary one alternative's details before reaching
     the next alternative."""
+
     def order(indices: list[int], depth: int) -> list[int]:
         groups: dict = {}
         for i in indices:
-            groups.setdefault(keys[i][depth] if depth < len(keys[i]) else None, []).append(i)
+            groups.setdefault(
+                keys[i][depth] if depth < len(keys[i]) else None, []
+            ).append(i)
         if list(groups) == [None]:
             return indices
-        lists = [members if key is None else order(members, depth + 1)
-                 for key, members in groups.items()]
+        lists = [
+            members if key is None else order(members, depth + 1)
+            for key, members in groups.items()
+        ]
         merged: list[int] = []
         for turn in range(max(len(members) for members in lists)):
             merged.extend(members[turn] for members in lists if turn < len(members))
@@ -282,9 +292,14 @@ class _Class:
         # `inference.py`), not to this one.
         self.excluded = excluded
         self.earlier = earlier
-        self.producer = Producer(grammar, plan, start_symbol=start_symbol,
-                                 local_search=local_search, count_weights=count_weights,
-                                 requirement=requirement)
+        self.producer = Producer(
+            grammar,
+            plan,
+            start_symbol=start_symbol,
+            local_search=local_search,
+            count_weights=count_weights,
+            requirement=requirement,
+        )
         if mode is not None and hasattr(self.producer._residual_solver, "mode"):
             self.producer._residual_solver.mode = mode
         self.visits = 0
@@ -315,7 +330,7 @@ class _Class:
 
     def owner(self, tree: DerivationTree) -> int | None:
         """The position of the earlier class `tree` belongs to, or None if it belongs here."""
-        for position, mode in zip(self.earlier, self.excluded):
+        for position, mode in zip(self.earlier, self.excluded, strict=False):
             if _in_mode(tree, mode):
                 return position
         return None
@@ -330,7 +345,9 @@ class _Class:
         return self.gain_rate < _SATURATED
 
     def observe_candidate(self, gained: bool, unseen: bool) -> None:
-        self.gain_rate = (1 - _ALPHA) * self.gain_rate + _ALPHA * (1.0 if gained else 0.0)
+        self.gain_rate = (1 - _ALPHA) * self.gain_rate + _ALPHA * (
+            1.0 if gained else 0.0
+        )
         self.duplicate_candidates = 0 if unseen else self.duplicate_candidates + 1
 
     def exhausted(self, patience: int) -> bool:
@@ -343,18 +360,26 @@ class _Class:
         number, which one turn can make, eight of TGA's 28 classes were retired after a turn
         of a second, and with other seeds the same classes held at their second or third."""
         if self.unproven is not None and (
-                self.misses >= _UNPROVEN_PATIENCE
-                or self.producer.fruitless >= (_UNPROVEN_REDRAWS if self.grown
-                                               else _INFERRED_REDRAWS)):
+            self.misses >= _UNPROVEN_PATIENCE
+            or self.producer.fruitless
+            >= (_UNPROVEN_REDRAWS if self.grown else _INFERRED_REDRAWS)
+        ):
             return True
-        return self.duplicate_streak >= patience and self.duplicate_candidates >= _RETIRE_WINDOW
+        return (
+            self.duplicate_streak >= patience
+            and self.duplicate_candidates >= _RETIRE_WINDOW
+        )
 
     def member(self, tree: DerivationTree) -> bool:
         """Whether `tree` is not known to miss a constraint: it is not marked `unsolved`, and
         for an unproven class it satisfies the class's mode and requirement."""
-        return not getattr(tree, "unsolved", False) and (self.unproven is None or (
-            _in_mode(tree, self.unproven)
-            and (self.requirement is None or self.requirement(tree))))
+        return not getattr(tree, "unsolved", False) and (
+            self.unproven is None
+            or (
+                _in_mode(tree, self.unproven)
+                and (self.requirement is None or self.requirement(tree))
+            )
+        )
 
     def holds(self, tree: DerivationTree) -> bool:
         """Whether `tree` is not known to miss a constraint (`member`); the first output of
@@ -514,14 +539,27 @@ class PartitionSampler:
             grammar, grouped = count_groups(grammar)
         hard = [c for c in constraints if isinstance(c, Constraint)]
         classes, self.inference = infer_partition(
-            grammar, constraints, start_symbol=start_symbol, max_classes=max_classes,
-            max_modes=max_modes, use_fold=use_fold, pairwise=use_pairwise,
+            grammar,
+            constraints,
+            start_symbol=start_symbol,
+            max_classes=max_classes,
+            max_modes=max_modes,
+            use_fold=use_fold,
+            pairwise=use_pairwise,
             local_search=use_local_search,
-            count_weights=use_count_weights, use_presence=use_presence,
-            use_optional=use_optional, use_slots=use_slots, use_forms=use_forms,
-            homogeneous=use_homogeneous, tokens=use_tokens, cases=use_cases,
-            members=use_members, use_lift=False, use_families=use_families,
-            values=use_values, trials=use_trials,
+            count_weights=use_count_weights,
+            use_presence=use_presence,
+            use_optional=use_optional,
+            use_slots=use_slots,
+            use_forms=use_forms,
+            homogeneous=use_homogeneous,
+            tokens=use_tokens,
+            cases=use_cases,
+            members=use_members,
+            use_lift=False,
+            use_families=use_families,
+            values=use_values,
+            trials=use_trials,
         )
         self._use_trials = use_trials
         self._plain = plain
@@ -530,59 +568,90 @@ class PartitionSampler:
         # What `grow` needs to add classes during the run. Inference read a choice between
         # helpers of one literal each as a choice between the literals; a class is grown, as
         # every producer draws, with the helpers in their place (`with_helpers`).
-        self._grow_base = (with_helpers(grammar), start_symbol, use_local_search,
-                           use_count_weights, classes[0].plan if classes else None)
+        self._grow_base = (
+            with_helpers(grammar),
+            start_symbol,
+            use_local_search,
+            use_count_weights,
+            classes[0].plan if classes else None,
+        )
         self._grown: set[frozenset] = set()
         # A grown class is checked against every hard constraint: one that folding shows
         # infeasible is not added (`_grown_class`), and one whose outputs all miss retires
         # like an inferred class that no trial showed feasible.
         self._grow_mode = Mode(
-            constraints=tuple(hard), soft=(),
+            constraints=tuple(hard),
+            soft=(),
             nonterminals=frozenset(
-                nt.name() for c in hard for nt in c.get_access_points()),
-            signature=())
+                nt.name() for c in hard for nt in c.get_access_points()
+            ),
+            signature=(),
+        )
         self._grow_cases = use_cases and use_fold
         self._barred: set[frozenset] = set()
         # With `use_repetitions` each class draws from a copy of its grammar whose repetition
         # counts are drawn first, outside what its residual constraints read; classes with the
         # same grammar and scope share the copy.
         grammars: dict[tuple, Grammar] = {}
-        keys = [(id(i.grammar), residual_scope(i.grammar, i.plan)) if use_repetitions
-                else None for i in classes]
-        for i, key in zip(classes, keys):
+        keys = [
+            (id(i.grammar), residual_scope(i.grammar, i.plan))
+            if use_repetitions
+            else None
+            for i in classes
+        ]
+        for i, key in zip(classes, keys, strict=False):
             if key is not None and key not in grammars:
                 grammars[key] = stratify_counts(i.grammar, hard, key[1])
         # One way of searching for all the classes (`SearchMode`).
         self._search_mode = SearchMode(switches=not plain)
         self._classes = [
-            _Class(grammars.get(key, i.grammar), i.plan, start_symbol, i.excluded, i.earlier,
-                    local_search=use_local_search, count_weights=use_count_weights,
-                    requirement=i.requirement, unproven=None if i.proven else i.mode,
-                    mode=self._search_mode)
-            for i, key in zip(classes, keys)
+            _Class(
+                grammars.get(key, i.grammar),
+                i.plan,
+                start_symbol,
+                i.excluded,
+                i.earlier,
+                local_search=use_local_search,
+                count_weights=use_count_weights,
+                requirement=i.requirement,
+                unproven=None if i.proven else i.mode,
+                mode=self._search_mode,
+            )
+            for i, key in zip(classes, keys, strict=False)
         ]
         if use_turns and use_value_turns:
             start = NonTerminal(start_symbol)
-            for input_class, class_ in zip(classes, self._classes):
+            for input_class, class_ in zip(classes, self._classes, strict=False):
                 class_.producer.value_turns = tuple(
-                    value_turns(class_.producer._grammar, start, input_class.plan))
+                    value_turns(class_.producer._grammar, start, input_class.plan)
+                )
             if use_blocked_turns:
-                family_members = {NonTerminal(f"<family{index}>"): members for index, members
-                                  in enumerate(families(grammar, start))}
-                for input_class, class_ in zip(classes, self._classes):
-                    class_.producer.base_turns = tuple(base_turns(
-                        class_.producer._grammar, start, input_class.plan,
-                        list(self.inference.blocked_symbols), family_members,
-                        set(class_.producer.value_turns)))
+                family_members = {
+                    NonTerminal(f"<family{index}>"): members
+                    for index, members in enumerate(families(grammar, start))
+                }
+                for input_class, class_ in zip(classes, self._classes, strict=False):
+                    class_.producer.base_turns = tuple(
+                        base_turns(
+                            class_.producer._grammar,
+                            start,
+                            input_class.plan,
+                            list(self.inference.blocked_symbols),
+                            family_members,
+                            set(class_.producer.value_turns),
+                        )
+                    )
         self.labels = [i.label for i in classes]
         # A round's order: breadth-first over the classes' choices (`breadth_first`).
         turns = breadth_first([(*i.choices, ("mode", i.mode_index)) for i in classes])
-        self._turn = {id(self._classes[position]): rank for rank, position in enumerate(turns)}
+        self._turn = {
+            id(self._classes[position]): rank for rank, position in enumerate(turns)
+        }
         self._steps = 0
         # The inferred classes by the choices they make (`_missed`).
         self._choices: dict[int, tuple] = {}
         self._sharing: dict[tuple, list[_Class]] = {}
-        for input_class, class_ in zip(classes, self._classes):
+        for input_class, class_ in zip(classes, self._classes, strict=False):
             self._choices[id(class_)] = tuple(input_class.choices)
             for choice in input_class.choices:
                 self._sharing.setdefault(choice, []).append(class_)
@@ -592,7 +661,9 @@ class PartitionSampler:
             for class_ in self._classes:
                 class_.producer.turn_offset = self._turn[id(class_)]
         # Without turns: the probability of drawing each class.
-        self._weights = None if use_turns else natural_weights(grammar, classes, grouped)
+        self._weights = (
+            None if use_turns else natural_weights(grammar, classes, grouped)
+        )
         # Index of the class that produced the latest output (for the evaluation's
         # inferred-against-declared tables); it plays no part in generation.
         self.last_class: int | None = None
@@ -636,8 +707,11 @@ class PartitionSampler:
             alternatives = getattr(rule, "alternatives", None)
             if not alternatives or len(alternatives) < 2:
                 continue
-            holding = [index for index, alternative in enumerate(alternatives)
-                       if child in _direct_nonterminals(alternative)]
+            holding = [
+                index
+                for index, alternative in enumerate(alternatives)
+                if child in _direct_nonterminals(alternative)
+            ]
             if len(holding) == 1:
                 choices.append((symbol, holding[0]))
         key = frozenset((symbol.name(), index) for symbol, index in choices)
@@ -674,9 +748,11 @@ class PartitionSampler:
                     # alone it has no derivation that ends, and Fandango would derive it
                     # until the interpreter's stack is full. The symbol keeps beside it
                     # the shortest alternative with which it ends.
-                    alternatives = getattr(grown.rules[symbol], "alternatives")
-                    for base in sorted(range(len(alternatives)),
-                                       key=lambda i: alternatives[i].distance_to_completion):
+                    alternatives = grown.rules[symbol].alternatives
+                    for base in sorted(
+                        range(len(alternatives)),
+                        key=lambda i: alternatives[i].distance_to_completion,
+                    ):
                         narrowed = restrict(grown, symbol, sorted({index, base}))
                         if symbol in ending(narrowed):
                             break
@@ -684,13 +760,23 @@ class PartitionSampler:
             if NonTerminal(start_symbol) not in ending(grown):
                 self._barred.add(key)
                 return None
-            if fold_mode(self._grow_mode, grown, NonTerminal(start_symbol),
-                         self._grow_cases) is None:
+            if (
+                fold_mode(
+                    self._grow_mode, grown, NonTerminal(start_symbol), self._grow_cases
+                )
+                is None
+            ):
                 self._barred.add(key)
                 return None
-            class_ = _Class(grown, plan, start_symbol, local_search=local_search,
-                            count_weights=count_weights, unproven=self._grow_mode,
-                            mode=self._search_mode)
+            class_ = _Class(
+                grown,
+                plan,
+                start_symbol,
+                local_search=local_search,
+                count_weights=count_weights,
+                unproven=self._grow_mode,
+                mode=self._search_mode,
+            )
         except Exception:
             self._barred.add(key)
             return None
@@ -726,9 +812,16 @@ class PartitionSampler:
         added = 0
         # The helpers of `count_groups` are in no output (`_ungroup`): an edge into one is
         # never used, and one out of it is used as an edge of the rule it stands in.
-        owner = {f"<{name[1:-1]}_counted>": name for name in self.inference.count_groups}
-        candidates = [(a, i, b) for a in graph for i, targets in graph[a] for b in targets
-                      if b not in owner and (owner.get(a, a), b) not in seen and a in paths]
+        owner = {
+            f"<{name[1:-1]}_counted>": name for name in self.inference.count_groups
+        }
+        candidates = [
+            (a, i, b)
+            for a in graph
+            for i, targets in graph[a]
+            for b in targets
+            if b not in owner and (owner.get(a, a), b) not in seen and a in paths
+        ]
         random.shuffle(candidates)
         for a, index, b in candidates:
             if added >= count or len(self._grown) >= _MAX_GROWN:
@@ -745,7 +838,9 @@ class PartitionSampler:
             key = frozenset(fixed)
             if not fixed or key in self._grown or key in self._barred:
                 continue
-            class_ = self._grown_class(key, [(NonTerminal(name), i) for name, i in fixed])
+            class_ = self._grown_class(
+                key, [(NonTerminal(name), i) for name, i in fixed]
+            )
             if class_ is None:
                 continue
             self._classes.append(class_)
@@ -761,9 +856,18 @@ class PartitionSampler:
         short: most of the tree already holds."""
         if not hasattr(self, "_mender"):
             grammar, start_symbol, local_search, count_weights, plan = self._grow_base
-            self._mender = None if plan is None else Producer(
-                grammar, plan, start_symbol=start_symbol, local_search=local_search,
-                count_weights=count_weights, search_steps=_GRAFT_SEARCH_STEPS)
+            self._mender = (
+                None
+                if plan is None
+                else Producer(
+                    grammar,
+                    plan,
+                    start_symbol=start_symbol,
+                    local_search=local_search,
+                    count_weights=count_weights,
+                    search_steps=_GRAFT_SEARCH_STEPS,
+                )
+            )
         return self._mender
 
     @property
@@ -838,19 +942,27 @@ class PartitionSampler:
             if unseen and holds:
                 # What a class that yields takes, without the classes tried before it.
                 took = time.monotonic() - began
-                self.typical_step = (0.8 * self.typical_step + 0.2 * took
-                                     if self.typical_step else took)
+                self.typical_step = (
+                    0.8 * self.typical_step + 0.2 * took if self.typical_step else took
+                )
                 self._remember(class_, self._last_profile)
                 return self._emit(tree, key, features, position)
             if fallback is None or (holds and not fallback_holds):
                 fallback = (tree, key, features, position)
                 fallback_profile = (class_, self._last_profile)
                 fallback_holds = holds
-        if fallback is not None and not fallback_holds and deadline is None and not self._plain:
+        if (
+            fallback is not None
+            and not fallback_holds
+            and deadline is None
+            and not self._plain
+        ):
             # The classes known to have members may all have retired for their repeats, and
             # the others only miss: a repeat is a valid output. In a portfolio the turn goes
             # to another source instead.
-            proven = [c for c in self._classes if c.unproven is None and id(c) not in tried]
+            proven = [
+                c for c in self._classes if c.unproven is None and id(c) not in tried
+            ]
             if proven:
                 class_ = min(proven, key=lambda c: (c.visits, self._turn[id(c)]))
                 class_.producer.turn = class_.visits
@@ -905,12 +1017,15 @@ class PartitionSampler:
         """
         if self._plain:
             return
-        class_.due = self._steps + _UNPROVEN_WAIT ** class_.misses
+        class_.due = self._steps + _UNPROVEN_WAIT**class_.misses
         for choice in self._choices.get(id(class_), ()):
             sharing = self._sharing[choice]
-            if (all(c.unproven is not None and c.misses for c in sharing)
-                    and sum(c.misses for c in sharing) >= _SHARED_CLASSES * _UNPROVEN_PATIENCE
-                    and any(c.unproven is None for c in self._classes)):
+            if (
+                all(c.unproven is not None and c.misses for c in sharing)
+                and sum(c.misses for c in sharing)
+                >= _SHARED_CLASSES * _UNPROVEN_PATIENCE
+                and any(c.unproven is None for c in self._classes)
+            ):
                 for other in sharing:
                     other.misses = max(other.misses, _UNPROVEN_PATIENCE)
 
@@ -923,9 +1038,15 @@ class PartitionSampler:
         if class_.grown or class_.exhausted(self._patience):
             return False
         rules = class_.producer._grammar.rules
-        owed = max(1, self.rounds, *(len(rules[symbol].alternatives)
-                                     for symbol in class_.producer.value_turns
-                                     if self.rounds))
+        owed = max(
+            1,
+            self.rounds,
+            *(
+                len(rules[symbol].alternatives)
+                for symbol in class_.producer.value_turns
+                if self.rounds
+            ),
+        )
         return class_.outputs < owed and class_.visits < owed + _ROUND_MISSES
 
     @property
@@ -941,8 +1062,9 @@ class PartitionSampler:
             if len(self._recent) > _ART_MEMORY:
                 del self._recent[0]
 
-    def _emit(self, tree: DerivationTree, key: str, features: set[str], position: int
-              ) -> DerivationTree:
+    def _emit(
+        self, tree: DerivationTree, key: str, features: set[str], position: int
+    ) -> DerivationTree:
         self._emitted.add(key)
         self._seen |= features
         self.last_class = position
@@ -957,27 +1079,49 @@ class PartitionSampler:
         turns, a class is drawn at random with its natural weight instead.
         """
         if self._weights is not None:
-            choices = [(c, w) for c, w in zip(self._classes, self._weights) if id(c) not in skip]
+            choices = [
+                (c, w)
+                for c, w in zip(self._classes, self._weights, strict=False)
+                if id(c) not in skip
+            ]
             if not choices:
                 return None
             return random.choices([c for c, _w in choices], [w for _c, w in choices])[0]
         if self._plain:
-            waiting = [class_ for class_ in self._classes if self.waits(class_)
-                       ] if self.rounding else []
-            active = waiting or [
-                class_ for class_ in self._classes if not class_.exhausted(self._patience)
-            ] or self._classes
-            return min((class_ for class_ in active if id(class_) not in skip),
-                       key=lambda class_: (class_.visits, self._turn[id(class_)]), default=None)
+            waiting = (
+                [class_ for class_ in self._classes if self.waits(class_)]
+                if self.rounding
+                else []
+            )
+            active = (
+                waiting
+                or [
+                    class_
+                    for class_ in self._classes
+                    if not class_.exhausted(self._patience)
+                ]
+                or self._classes
+            )
+            return min(
+                (class_ for class_ in active if id(class_) not in skip),
+                key=lambda class_: (class_.visits, self._turn[id(class_)]),
+                default=None,
+            )
         if self.rounding:
             # A class that missed its turn is not stood in for by one that had its own: on
             # TGA the first class came out again as the sixth input. It has another turn
             # once the others had theirs.
             waiting = [class_ for class_ in self._classes if self.waits(class_)]
             if waiting:
-                return min((class_ for class_ in waiting if id(class_) not in skip),
-                           key=lambda class_: (class_.visits, class_.unproven is not None,
-                                               self._turn[id(class_)]), default=None)
+                return min(
+                    (class_ for class_ in waiting if id(class_) not in skip),
+                    key=lambda class_: (
+                        class_.visits,
+                        class_.unproven is not None,
+                        self._turn[id(class_)],
+                    ),
+                    default=None,
+                )
         active = [
             class_ for class_ in self._classes if not class_.exhausted(self._patience)
         ] or self._classes
@@ -992,11 +1136,23 @@ class PartitionSampler:
             # After a class without an output in this step, one known to have members:
             # the tries of the classes that may have none then come one to a step, each
             # followed by an output, instead of four to a step without any.
-            return min(active, key=lambda class_: (
-                class_.unproven is not None, class_.visits, self._turn[id(class_)]))
+            return min(
+                active,
+                key=lambda class_: (
+                    class_.unproven is not None,
+                    class_.visits,
+                    self._turn[id(class_)],
+                ),
+            )
         # Of the least served, a class known to have members comes first.
-        return min(active, key=lambda class_: (
-            class_.visits, class_.unproven is not None, self._turn[id(class_)]))
+        return min(
+            active,
+            key=lambda class_: (
+                class_.visits,
+                class_.unproven is not None,
+                self._turn[id(class_)],
+            ),
+        )
 
     def _best_candidate(
         self, class_: _Class
@@ -1027,8 +1183,13 @@ class PartitionSampler:
         # members as a proven class does: with the first one, XML's first 10 inputs came
         # from 8 of its classes, and from 10 with a choice. Its later tries, and the tries of
         # a class that trials left unproven, draw as a proven class does.
-        few = (_FIRST_DRAWS[class_.misses] if not self._use_trials
-               and class_.unproven is not None and class_.misses < len(_FIRST_DRAWS) else None)
+        few = (
+            _FIRST_DRAWS[class_.misses]
+            if not self._use_trials
+            and class_.unproven is not None
+            and class_.misses < len(_FIRST_DRAWS)
+            else None
+        )
         first_member: tuple | None = None
         members: list[tuple] = []  # the candidates of `pool` that are members
 
@@ -1041,13 +1202,21 @@ class PartitionSampler:
         from fandango.evolution.algorithm.tablao.resolvers import local as _local
 
         def more() -> bool:
-            if few is not None and (first_member is None or not self._art
-                                    or step_work >= _ART_CHEAP_NODES * draws):
+            if few is not None and (
+                first_member is None
+                or not self._art
+                or step_work >= _ART_CHEAP_NODES * draws
+            ):
                 return draws < few and first_member is None
-            return (draws < limit() or (
-                best is None and draws < self._max_candidates + _EXCLUDED_RETRIES
-            ) or (best is not None and not solved_drawn
-                  and draws < limit() + _UNSOLVED_RETRIES))
+            return (
+                draws < limit()
+                or (best is None and draws < self._max_candidates + _EXCLUDED_RETRIES)
+                or (
+                    best is not None
+                    and not solved_drawn
+                    and draws < limit() + _UNSOLVED_RETRIES
+                )
+            )
 
         while (draws == 0 or not _local._expired()) and more():
             draws += 1
@@ -1073,16 +1242,30 @@ class PartitionSampler:
                 first_member = (tree, unseen, key, features)
             if self._art:
                 profile = value_profile(tree)
-                pool.append((unseen, gain, class_.spread(profile, self._recent), tree, key,
-                             features, profile))
+                pool.append(
+                    (
+                        unseen,
+                        gain,
+                        class_.spread(profile, self._recent),
+                        tree,
+                        key,
+                        features,
+                        profile,
+                    )
+                )
                 if member:
                     members.append(pool[-1])
                 best = best or (unseen, 0, tree, key, features)
                 # An expensive draw that is new is taken at once; the value distance decides
                 # among cheap candidates, and among those that add nothing.
                 # In a class's first tries it has to be a member too.
-                if (solved and unseen and gain > 0 and step_work >= _ART_CHEAP_NODES * draws
-                        and (few is None or member)):
+                if (
+                    solved
+                    and unseen
+                    and gain > 0
+                    and step_work >= _ART_CHEAP_NODES * draws
+                    and (few is None or member)
+                ):
                     break
                 continue
             if best is None or (solved, unseen, gain) > (best_solved, best[0], best[1]):
@@ -1106,7 +1289,9 @@ class PartitionSampler:
             # still decides the early stop above. A
             # candidate marked `unsolved` comes after every other, and an unseen one before a
             # duplicate.
-            chosen = max(pool, key=lambda c: (not getattr(c[3], "unsolved", False), c[0], c[2]))
+            chosen = max(
+                pool, key=lambda c: (not getattr(c[3], "unsolved", False), c[0], c[2])
+            )
             unseen, _gain, _spread, tree, key, features, self._last_profile = chosen
             return tree, unseen, key, features, None
         unseen, _gain, tree, key, features = best
@@ -1116,8 +1301,23 @@ class PartitionSampler:
 # The sources beyond the paper's algorithm: with one of these options, or TABLAO_EXTRAS=1,
 # Fandango's genetic algorithm takes turns with the partition sampler, and copies and grafts of
 # earlier outputs come between.
-_EXTRAS = frozenset({"portfolio", "genetic", "variants", "grow", "graft", "guide", "partition",
-                     "order", "rounds", "relay", "recount", "counts", "renew"})
+_EXTRAS = frozenset(
+    {
+        "portfolio",
+        "genetic",
+        "variants",
+        "grow",
+        "graft",
+        "guide",
+        "partition",
+        "order",
+        "rounds",
+        "relay",
+        "recount",
+        "counts",
+        "renew",
+    }
+)
 
 
 class TablaoAlgorithm(GeneticAlgorithm):
@@ -1145,15 +1345,25 @@ class TablaoAlgorithm(GeneticAlgorithm):
             random.seed(random_seed)
         self._population_size = max(1, population_size)
         # `tablao_options`: `PartitionSampler` keyword overrides (the evaluation's ablations).
-        self._sampler_args = (grammar, constraints, start_symbol, dict(tablao_options or {}))
+        self._sampler_args = (
+            grammar,
+            constraints,
+            start_symbol,
+            dict(tablao_options or {}),
+        )
         self._hard = [c for c in constraints if isinstance(c, Constraint)]
         options = dict(tablao_options or {})
         # `plain`, the default: the partition sampler alone, as the paper describes it
         # (`_plain_outputs`). `_EXTRAS` turn on the sources below, each off with its own option.
-        self._plain = bool(options.setdefault(
-            "plain", not (_EXTRAS & options.keys() or os.environ.get("TABLAO_EXTRAS"))))
+        self._plain = bool(
+            options.setdefault(
+                "plain",
+                not (_EXTRAS & options.keys() or os.environ.get("TABLAO_EXTRAS")),
+            )
+        )
         self._variants_per_output = options.pop(
-            "variants", int(os.environ.get("TABLAO_VARIANTS", _VARIANTS)))
+            "variants", int(os.environ.get("TABLAO_VARIANTS", _VARIANTS))
+        )
         # With `portfolio` Fandango's own algorithm takes turns with the partition sampler.
         self._portfolio = options.pop("portfolio", not os.environ.get("TABLAO_ALONE"))
         # Add classes for the regions Fandango's algorithm reaches first (`PartitionSampler.grow`).
@@ -1164,18 +1374,24 @@ class TablaoAlgorithm(GeneticAlgorithm):
         guide = options.pop("guide", not os.environ.get("TABLAO_NO_GUIDE"))
         # Ablations: a run without one of its sources, or with its outputs put out in the
         # order they are made.
-        self._partition = options.pop("partition", not os.environ.get("TABLAO_NO_PARTITION"))
+        self._partition = options.pop(
+            "partition", not os.environ.get("TABLAO_NO_PARTITION")
+        )
         self._genetic = options.pop("genetic", not os.environ.get("TABLAO_NO_GENETIC"))
         self._order = options.pop("order", not os.environ.get("TABLAO_NO_ORDER"))
         # Every class of the partition has its first turn before copies and other sources
         # (`_first_round`).
-        self._rounds = int(options.pop("rounds", os.environ.get("TABLAO_ROUNDS", _ROUNDS)))
+        self._rounds = int(
+            options.pop("rounds", os.environ.get("TABLAO_ROUNDS", _ROUNDS))
+        )
         # Copies are judged by the options and iteration counts they find, against what a
         # new output of a source finds, until the sources stop finding them (`_variants`).
         self._relay = options.pop("relay", bool(os.environ.get("TABLAO_RELAY")))
         # Copies in which a field that a constraint or a computed count names takes a new
         # value, the tree then repaired (`_recount`); per field, its tries and finds.
-        self._recounting = options.pop("recount", bool(os.environ.get("TABLAO_RECOUNT")))
+        self._recounting = options.pop(
+            "recount", bool(os.environ.get("TABLAO_RECOUNT"))
+        )
         self._recounted: dict[str, list[float]] = {}
         self._recount_last = ""
         # Copies aimed at a computed count no output has taken (`_counted_copy`); with
@@ -1190,7 +1406,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
         # with outputs of the run that hold what the fewest outputs hold. Off with "".
         self._renew = options.pop("renew", os.environ.get("TABLAO_RENEW", ""))
         if self._renew not in ("", "fresh", "seeded"):
-            raise ValueError(f"renew must be '', 'fresh' or 'seeded', not {self._renew!r}")
+            raise ValueError(
+                f"renew must be '', 'fresh' or 'seeded', not {self._renew!r}"
+            )
         if self._plain:
             self._portfolio = self._grow = self._graft = False
             self._variants_per_output = 0
@@ -1198,19 +1416,26 @@ class TablaoAlgorithm(GeneticAlgorithm):
             # The other sources put out while the classes prove themselves, so inference
             # draws no trials (`PartitionSampler`'s `use_trials`).
             options.setdefault("use_trials", bool(os.environ.get("TABLAO_TRIALS")))
-        self._ga_args = dict(population_size=population_size, start_symbol=start_symbol,
-                             **{k: v for k, v in _ignored.items() if k in _GA_KEYS})
+        self._ga_args = dict(
+            population_size=population_size,
+            start_symbol=start_symbol,
+            **{k: v for k, v in _ignored.items() if k in _GA_KEYS},
+        )
         self._sampler_args = (grammar, constraints, start_symbol, options)
         from fandango.evolution.algorithm.tablao.producer import repetition_bounds
 
         counts = repetition_bounds(grammar)
         self._gate: list[Constraint | _EmptyCounts] = [
-            *self._hard, *(c for c in counts if c not in self._hard)]
+            *self._hard,
+            *(c for c in counts if c not in self._hard),
+        ]
         # The repetition each computed count of the gate counts (`_passes`).
         self._counted = {id(c): c.repetition_id for c in counts}
         # Symbols a constraint or a computed count names; a free field contains none.
         self._named = {
-            match for c in self._gate for match in re.findall(r"<[^<>\s]+>", c.format_as_spec())
+            match
+            for c in self._gate
+            for match in re.findall(r"<[^<>\s]+>", c.format_as_spec())
         }
         empty = _EmptyCounts(grammar)
         if empty.slots:
@@ -1227,10 +1452,20 @@ class TablaoAlgorithm(GeneticAlgorithm):
         # options and iteration counts no output had taken among what they found.
         self._repetitions = _resizable(grammar)
         self._donors: collections.deque[_Parts] = collections.deque(maxlen=_DONORS)
-        self._moves = {name: [0.0, 0.0, 0.0, 0.0]
-                       for name in ("redraw", "splice", "resize", "redraw mended",
-                                    "splice mended", "resize mended", "recount mended",
-                                    "count", "values")}
+        self._moves = {
+            name: [0.0, 0.0, 0.0, 0.0]
+            for name in (
+                "redraw",
+                "splice",
+                "resize",
+                "redraw mended",
+                "splice mended",
+                "resize mended",
+                "recount mended",
+                "count",
+                "values",
+            )
+        }
         # Seconds a new shape costs now over all outputs, seconds a find costs through a
         # new output of a source, what a new shape is worth beside a new option or
         # iteration count (`_find`), and the time the current turn spent on copies with
@@ -1285,9 +1520,11 @@ class TablaoAlgorithm(GeneticAlgorithm):
         by_parent: dict[str, list[str]] = {}
         for parent, child in self._all_edges:
             by_parent.setdefault(parent, []).append(child)
-        self._all_chains = frozenset((first, second, third)
-                                     for first, second in self._all_edges
-                                     for third in by_parent.get(second, ()))
+        self._all_chains = frozenset(
+            (first, second, third)
+            for first, second in self._all_edges
+            for third in by_parent.get(second, ())
+        )
         self._chains_left = set(self._all_chains)
         self._chain_count = len(self._all_chains)
         self._edge_tree: dict[tuple[str, str], DerivationTree] = {}
@@ -1331,7 +1568,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
         # the edges its failed draws held and the aims its draws have taken (`_aims`).
         self._graft_took: dict[str, float] = {}
         self._graft_tried: dict[str, int] = {}
-        self._taken_out = False  # whether the repair of the last graft dropped its new part
+        self._taken_out = (
+            False  # whether the repair of the last graft dropped its new part
+        )
         self._graft_came: dict[tuple[str, str], set[tuple[str, str]]] = {}
         self._graft_aimed: dict[tuple[str, str], dict[frozenset, int]] = {}
         self._aim_grammars: dict[frozenset, Grammar | None] = {}
@@ -1410,8 +1649,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
         finally:
             made.close()
 
-    def _ordered(self, made: Iterator[DerivationTree | None], wanted: int,
-                 clock=time.monotonic) -> Iterator[DerivationTree]:
+    def _ordered(
+        self, made: Iterator[DerivationTree | None], wanted: int, clock=time.monotonic
+    ) -> Iterator[DerivationTree]:
         """The outputs `made`, those that bring something new first.
 
         An output that takes an option of an alternative or a number of iterations of a
@@ -1471,10 +1711,18 @@ class TablaoAlgorithm(GeneticAlgorithm):
             # that asked for 200 outputs ended before it in every second run, with 84
             # nonterminals where the others had 155.
             coming = self._warming or (
-                len(gains) == _GAIN_NEED and count - gains[0] < _GAIN_WINDOW)
-            if (taken >= everything or given >= wanted
-                    or filled and not (coming and count < _MADE_TIMES * filled
-                                       and now - filled_at < _WAIT_MOST)):
+                len(gains) == _GAIN_NEED and count - gains[0] < _GAIN_WINDOW
+            )
+            if (
+                taken >= everything
+                or given >= wanted
+                or filled
+                and not (
+                    coming
+                    and count < _MADE_TIMES * filled
+                    and now - filled_at < _WAIT_MOST
+                )
+            ):
                 # Nothing new can come, nothing is coming, or the run has gone on for
                 # its share: no more waiting.
                 ordering = False
@@ -1486,9 +1734,15 @@ class TablaoAlgorithm(GeneticAlgorithm):
 
     def _made(self, max_generations) -> Generator[DerivationTree | None, None, None]:
         """The outputs of `generate` as they are made, and None as each turn begins."""
-        draws = None if max_generations is None else max_generations * self._population_size
+        draws = (
+            None if max_generations is None else max_generations * self._population_size
+        )
         self._put, self._ran, self._fresh_at = 0, 0.0, 0.0
-        sources = [self._partition_outputs()] if self._partition or not self._portfolio else []
+        sources = (
+            [self._partition_outputs()]
+            if self._partition or not self._portfolio
+            else []
+        )
         kinds = ["partition"] if sources else []
         if self._portfolio:
             if self._genetic:
@@ -1562,30 +1816,47 @@ class TablaoAlgorithm(GeneticAlgorithm):
             # its time. Once every grammar edge is used, new shapes share the time, and a
             # find counts as so many of them.
             worth = self._worth = min(_EDGE_WORTH, max(1.0, float(len(shapes))))
-            finds = [min(g, _BARREN_EDGES * (t + 5.0) / (b + 5.0))
-                     for g, t, b in zip(recent_gain, recent_spent, barren, strict=True)]
+            finds = [
+                min(g, _BARREN_EDGES * (t + 5.0) / (b + 5.0))
+                for g, t, b in zip(recent_gain, recent_spent, barren, strict=True)
+            ]
             pairs = list(zip(finds, recent_fresh, strict=True))
-            gains = ([f + worth * g for g, f in pairs] if complete
-                     else [g + f / worth for g, f in pairs])
-            rates = [((g + 0.1) / (t + 5.0)) ** _SHARPNESS
-                     for g, t in zip(gains, recent_spent)]
+            gains = (
+                [f + worth * g for g, f in pairs]
+                if complete
+                else [g + f / worth for g, f in pairs]
+            )
+            rates = [
+                ((g + 0.1) / (t + 5.0)) ** _SHARPNESS
+                for g, t in zip(gains, recent_spent, strict=False)
+            ]
             # Grafting takes turns only while it has an unused edge to aim at. The time is
             # shared among the sources that take turns: counted in while it waits, grafting
             # (with the best rate, from its last finds) would leave each of the others the
             # least share, the slow one as much as the fast one.
             # Nor does the sampler while every one of its classes has retired.
-            self._warming = any(not begun[i] and spent[i] < _WARM_SECONDS
-                                for i in range(len(sources))
-                                if kinds[i] in ("partition", "genetic"))
-            ready = [i for i in range(len(sources)) if (
-                kinds[i] == "genetic"
-                or kinds[i] == "graft" and (
-                    not complete and self._graft_target() is not None
-                    or self._aim_target() is not None
-                    or self._chain_target() is not None
-                    or self._thin_target() is not None)
-                or kinds[i] == "partition" and not self._sampler.spent)] or list(
-                    range(len(sources)))
+            self._warming = any(
+                not begun[i] and spent[i] < _WARM_SECONDS
+                for i in range(len(sources))
+                if kinds[i] in ("partition", "genetic")
+            )
+            ready = [
+                i
+                for i in range(len(sources))
+                if (
+                    kinds[i] == "genetic"
+                    or kinds[i] == "graft"
+                    and (
+                        not complete
+                        and self._graft_target() is not None
+                        or self._aim_target() is not None
+                        or self._chain_target() is not None
+                        or self._thin_target() is not None
+                    )
+                    or kinds[i] == "partition"
+                    and not self._sampler.spent
+                )
+            ] or list(range(len(sources)))
             # The classes take their first turns ahead of the other sources and of copies: a
             # run then has an input of every class before a second of any. A class can take
             # long to yield nothing: once such turns took `_ROUND_LOST` seconds, the sources
@@ -1608,7 +1879,12 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 tree = next(sources[pick])
             except StopIteration:
                 del sources[pick], spent[pick], gain[pick], limits[pick], directed[pick]
-                del recent_gain[pick], recent_spent[pick], recent_fresh[pick], credit[pick]
+                del (
+                    recent_gain[pick],
+                    recent_spent[pick],
+                    recent_fresh[pick],
+                    credit[pick],
+                )
                 del barren[pick], kinds[pick], begun[pick]
                 continue
             finally:
@@ -1675,17 +1951,21 @@ class TablaoAlgorithm(GeneticAlgorithm):
             self._fill_spent = 0.0
             source_seconds += budget
             source_found += self._find(len(brought - reached), fresh)
-            self._original_cost = (source_seconds / source_found if source_found > 0
-                                   else math.inf)
+            self._original_cost = (
+                source_seconds / source_found if source_found > 0 else math.inf
+            )
             taken_new = len(brought - reached)
             source_goals += taken_new
             sources_dry = 0.0 if taken_new else sources_dry + budget
             # Sources that have run `b` seconds without one find one per `b` seconds at
             # most now, whatever they found before.
             self._goal_cost = max(
-                source_seconds / source_goals if source_goals > 0 else math.inf, sources_dry)
+                source_seconds / source_goals if source_goals > 0 else math.inf,
+                sources_dry,
+            )
             for variant, edges, shape, fresh in (
-                    () if rounding else self._variants(tree, copying + credit[pick])):
+                () if rounding else self._variants(tree, copying + credit[pick])
+            ):
                 if draws is not None:
                     if draws <= 0:
                         return
@@ -1703,14 +1983,21 @@ class TablaoAlgorithm(GeneticAlgorithm):
             self.yields[pick] = self.yields.get(pick, 0) + len(outputs)
             if _TRACE:
                 import sys
-                print(f"tablao-portfolio yields={self.yields} spent={[round(t) for t in spent]}"
-                      f" gain={gain} complete={complete} rejected={self.rejected} restarts={self.genetic_restarts} renewals={self.renewals} errors={self.genetic_errors} held={self.held} grafts={self.grafts} aims={self.aims} links={self.links} thickened={self.thickened} thin={len(self._keepers)} chains_left={len(self._chains_left)}/{self._chain_count} reached={len(self._reached)}/{len(self._goals.all)} steered={(self._guide.steered, self._guide.led, self._guide.turns) if self._guide else None} kinds={kinds} barren={[round(b) for b in barren]} mb={_footprint_mb()} grown={len(self._sampler._grown)}", file=sys.stderr)
+
+                print(
+                    f"tablao-portfolio yields={self.yields} spent={[round(t) for t in spent]}"
+                    f" gain={gain} complete={complete} rejected={self.rejected} restarts={self.genetic_restarts} renewals={self.renewals} errors={self.genetic_errors} held={self.held} grafts={self.grafts} aims={self.aims} links={self.links} thickened={self.thickened} thin={len(self._keepers)} chains_left={len(self._chains_left)}/{self._chain_count} reached={len(self._reached)}/{len(self._goals.all)} steered={(self._guide.steered, self._guide.led, self._guide.turns) if self._guide else None} kinds={kinds} barren={[round(b) for b in barren]} mb={_footprint_mb()} grown={len(self._sampler._grown)}",
+                    file=sys.stderr,
+                )
             # Directed growth: every `_GROW_EVERY` seconds, classes aimed at unused edges.
             if self._grow and "partition" in kinds and time.monotonic() >= next_growth:
                 growing = time.monotonic()
                 # The classes it adds are judged by what the grammar derives by itself.
-                with (self._guide.paused() if self._guide is not None
-                      else contextlib.nullcontext()):
+                with (
+                    self._guide.paused()
+                    if self._guide is not None
+                    else contextlib.nullcontext()
+                ):
                     self._sampler.grow_toward(seen)
                 # Building classes is the sampler's work: it counts toward its share.
                 at = kinds.index("partition")
@@ -1718,7 +2005,11 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 recent_spent[at] += time.monotonic() - growing
                 if _TRACE:
                     import sys
-                    print(f"tablao-grow {time.monotonic() - growing:.1f}s", file=sys.stderr)
+
+                    print(
+                        f"tablao-grow {time.monotonic() - growing:.1f}s",
+                        file=sys.stderr,
+                    )
                 next_growth = time.monotonic() + _GROW_EVERY
             # What a turn found: the options and iteration counts no output had taken. A
             # new grammar edge is one of them or comes with one (a child that an output is
@@ -1746,11 +2037,14 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 tally[1] += fresh
             if _TRACE:
                 import sys
-                print(f"tablao-shapes {self.shape_tally} distinct={len(shapes)} moves={self._moves}"
-                      f" fresh_cost={self._fresh_cost:.4f} original_cost={self._original_cost:.4f} goal_cost={self._goal_cost:.4f}"
-                      f" value_cost={self._move_cost('values'):.4f} taking_cost={self._taking_cost:.4f}"
-                      f" recounted={sorted(self._recounted.items(), key=lambda kv: -kv[1][1])[:6]}",
-                      file=sys.stderr)
+
+                print(
+                    f"tablao-shapes {self.shape_tally} distinct={len(shapes)} moves={self._moves}"
+                    f" fresh_cost={self._fresh_cost:.4f} original_cost={self._original_cost:.4f} goal_cost={self._goal_cost:.4f}"
+                    f" value_cost={self._move_cost('values'):.4f} taking_cost={self._taking_cost:.4f}"
+                    f" recounted={sorted(self._recounted.items(), key=lambda kv: -kv[1][1])[:6]}",
+                    file=sys.stderr,
+                )
 
             gain[pick] += found
             # Recent progress counts most: both tallies decay with the time that passed.
@@ -1773,7 +2067,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
             source_goals *= decay
             fresh_seconds = fresh_seconds * decay + taken - self._fill_spent
             fresh_made = fresh_made * decay + sum(output[1] for output in outputs)
-            self._fresh_cost = fresh_seconds / fresh_made if fresh_made > 0 else math.inf
+            self._fresh_cost = (
+                fresh_seconds / fresh_made if fresh_made > 0 else math.inf
+            )
             # Fandango's algorithm can grow without bound on a large specification (computed
             # counts it draws at random); past the memory budget the sampler goes on alone.
             # Asking the system for the footprint at every round took 1% of a ZLIB run.
@@ -1808,20 +2104,26 @@ class TablaoAlgorithm(GeneticAlgorithm):
         # The rounds after the first have `_ROUNDS_SECONDS`: where an output takes seconds,
         # copies cannot wait for them.
         self._sampler.rounds = self._rounds if self._ran < _ROUNDS_SECONDS else 0
-        return [class_ for class_ in self._sampler._classes if self._sampler.waits(class_)]
+        return [
+            class_ for class_ in self._sampler._classes if self._sampler.waits(class_)
+        ]
 
     def _plain_outputs(self, max_generations) -> Iterator[DerivationTree]:
         """The outputs of the partition sampler alone, in the order it makes them (`plain`):
         no other source, no copies, no classes added during the run and no output kept back as
         a repeat. A class whose first turns gave nothing has further ones, up to
         `_ROUND_MISSES`, before any class has a second output."""
-        draws = None if max_generations is None else max_generations * self._population_size
+        draws = (
+            None if max_generations is None else max_generations * self._population_size
+        )
         sampler = self._sampler
         sampler.rounds = 0  # one output of each class
         sampler.rounding = sampler._weights is None
         outputs = self._partition_outputs()
         while draws is None or draws > 0:
-            sampler.rounding = sampler.rounding and any(map(sampler.waits, sampler._classes))
+            sampler.rounding = sampler.rounding and any(
+                map(sampler.waits, sampler._classes)
+            )
             tree = next(outputs)
             if draws is not None:
                 draws -= 1
@@ -1838,7 +2140,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
             started = time.monotonic()
             if self._portfolio:
                 least = _ROUND_LEAST if self._rounding else _STEP_LEAST
-                local.DEADLINE[0] = started + min(cap, max(least, _STEP_SHARE * self._ran))
+                local.DEADLINE[0] = started + min(
+                    cap, max(least, _STEP_SHARE * self._ran)
+                )
             try:
                 tree = self._sampler.step()
             except (FandangoGeneratorError, RecursionError):
@@ -1852,7 +2156,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 local.DEADLINE[0] = None
             if self._sampler.inference.count_groups:
                 _ungroup(tree, self._sampler_args[0])
-            if not (all(_meets(c, tree) for c in self._hard) and self._leaves_match(tree)):
+            if not (
+                all(_meets(c, tree) for c in self._hard) and self._leaves_match(tree)
+            ):
                 self.rejected += 1
                 yield None
                 continue
@@ -1873,7 +2179,6 @@ class TablaoAlgorithm(GeneticAlgorithm):
         population took to its first output, and `_RENEW_LEAST` at least
         (`_renew_due`). A new population then costs about as much again as was lost.
         """
-        import copy
         import gc
 
         from fandango.evolution.algorithm.simple import SimpleGeneticAlgorithm
@@ -1886,9 +2191,11 @@ class TablaoAlgorithm(GeneticAlgorithm):
         except Exception:
             pass
         shrink_caches(constraints)
+
         def population(seeds: list[DerivationTree] | None):
             genetic = SimpleGeneticAlgorithm(
-                grammar, constraints, initial_population=seeds or None, **self._ga_args)
+                grammar, constraints, initial_population=seeds or None, **self._ga_args
+            )
             # Over nine specifications and three seeds, Tablao with Fandango 1.3.2's rule
             # (grow the repetitions and nodes only when no new solution came) covered about
             # 2 points less at 80 s than with the earlier rule, and the same at 300 s.
@@ -1897,7 +2204,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
             # whole candidates alive (several GB on PDF); a few populations' worth suffices,
             # and no more nodes than a million (`caches.py`).
             genetic.evaluator._fitness_cache = FitnessCache(
-                entries=4 * self._ga_args["population_size"], nodes=_EVALUATOR_NODES)
+                entries=4 * self._ga_args["population_size"], nodes=_EVALUATOR_NODES
+            )
             # The constraints it made for itself (the repetition bounds) as well.
             shrink_caches(vars(genetic.evaluator))
             self._genetic_built, self._genetic_dry = None, 0.0
@@ -1954,9 +2262,14 @@ class TablaoAlgorithm(GeneticAlgorithm):
                     place = error.__traceback__
                     while place is not None and place.tb_next is not None:
                         place = place.tb_next
-                    where = "" if place is None else (
-                        f" at {os.path.basename(place.tb_frame.f_code.co_filename)}"
-                        f":{place.tb_lineno}")
+                    where = (
+                        ""
+                        if place is None
+                        else (
+                            f" at {os.path.basename(place.tb_frame.f_code.co_filename)}"
+                            f":{place.tb_lineno}"
+                        )
+                    )
                     key = type(error).__name__ + where
                     self.genetic_errors[key] = self.genetic_errors.get(key, 0) + 1
                     barren += 1
@@ -1969,12 +2282,16 @@ class TablaoAlgorithm(GeneticAlgorithm):
             from fandango.logger import LOGGER
 
             LOGGER.warning(
-                f"Tablao: genetic source stopped: {error!r} (errors: {self.genetic_errors})")
+                f"Tablao: genetic source stopped: {error!r} (errors: {self.genetic_errors})"
+            )
 
     def _renew_due(self) -> bool:
         """Whether Fandango's algorithm is due for a new population (`_genetic_outputs`)."""
-        return bool(self._renew) and self._genetic_built is not None and (
-            self._genetic_dry >= max(_RENEW_LEAST, self._genetic_built))
+        return (
+            bool(self._renew)
+            and self._genetic_built is not None
+            and (self._genetic_dry >= max(_RENEW_LEAST, self._genetic_built))
+        )
 
     def _renewal_seeds(self) -> list[DerivationTree]:
         """Copies of outputs of the run for half of a new population: those that hold an
@@ -1982,8 +2299,11 @@ class TablaoAlgorithm(GeneticAlgorithm):
         brought a new grammar edge, then the latest outputs."""
         room = max(1, self._population_size // 2)
         picked: dict[int, DerivationTree] = {}
-        for tree in [*self._keepers.values(), *(seed.tree for seed in reversed(self._rare)),
-                     *(seed.tree for seed in reversed(self._seeds))]:
+        for tree in [
+            *self._keepers.values(),
+            *(seed.tree for seed in reversed(self._rare)),
+            *(seed.tree for seed in reversed(self._seeds)),
+        ]:
             if len(picked) >= room:
                 break
             picked.setdefault(id(tree), tree)
@@ -2031,7 +2351,11 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 continue
             check = self._lookarounds.get(symbol)
             children = node.children
-            if check is not None and len(children) == 1 and children[0].symbol.is_terminal:
+            if (
+                check is not None
+                and len(children) == 1
+                and children[0].symbol.is_terminal
+            ):
                 value = children[0].symbol._value
                 word = value.to_bytes() if check[0] is bytes else value.to_string()
                 if not check[1](word):
@@ -2064,8 +2388,13 @@ class TablaoAlgorithm(GeneticAlgorithm):
             # What they leave of the source's time goes to the goals few outputs hold.
             way = min(ways)[1] if ways else 3
             if way:
-                yield (self._aim(mender) if way == 1 else self._link() if way == 2
-                       else self._thicken())
+                yield (
+                    self._aim(mender)
+                    if way == 1
+                    else self._link()
+                    if way == 2
+                    else self._thicken()
+                )
                 continue
             edge, seed = target
             self.grafts[0] += 1
@@ -2079,12 +2408,14 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 fails = self._graft_fails[edge] = self._graft_fails.get(edge, 0) + 1
                 part = edge[1]
                 took = self._graft_took[part] = (
-                    self._graft_took.get(part, 0.0) + time.monotonic() - began)
+                    self._graft_took.get(part, 0.0) + time.monotonic() - began
+                )
                 # A repair that made the tree valid by taking the new part out again says
                 # more against the part than a constraint missed: it counts for several.
                 tried = self._graft_tried[part] = self._graft_tried.get(part, 0) + (
-                    _GRAFT_OUT_TRIES if self._taken_out else 1)
-                wait = _GRAFT_WAIT ** fails
+                    _GRAFT_OUT_TRIES if self._taken_out else 1
+                )
+                wait = _GRAFT_WAIT**fails
                 if took < _GRAFT_SECONDS and tried < _GRAFT_TRIES:
                     wait = min(wait, _GRAFT_WAIT)
                 self._graft_due[edge] = self._seeded + wait
@@ -2128,26 +2459,33 @@ class TablaoAlgorithm(GeneticAlgorithm):
         """
         key = (self.grafts[0], len(self._seen_edges))
         if self._graft_key == key and (
-                self._graft_choice is not None or time.monotonic() < self._graft_idle):
+            self._graft_choice is not None or time.monotonic() < self._graft_idle
+        ):
             return self._graft_choice
         choice = None
         unused = self._all_edges - self._seen_edges
         # Only the parents of unused edges and the rules of goals not taken need an output
         # kept for them.
         self._open = {parent for parent, _ in unused} | {
-            goal[1] for goal in self._goals.all - self._reached
-            if self._aim_due.get(goal, 0) != math.inf}
+            goal[1]
+            for goal in self._goals.all - self._reached
+            if self._aim_due.get(goal, 0) != math.inf
+        }
         for name in [name for name in self._holder if name not in self._open]:
             del self._holder[name]
         seeds = [*self._rare, *self._seeds]
         if seeds or self._holder:
             names = set(self._holder).union(*(seed.names for seed in seeds))
-            due = [edge for edge in unused
-                   if edge[0] in names and self._graft_due.get(edge, 0) <= self._seeded]
+            due = [
+                edge
+                for edge in unused
+                if edge[0] in names and self._graft_due.get(edge, 0) <= self._seeded
+            ]
             if due:
                 least = min(self._graft_fails.get(edge, 0) for edge in due)
-                edge = random.choice(sorted(
-                    e for e in due if self._graft_fails.get(e, 0) == least))
+                edge = random.choice(
+                    sorted(e for e in due if self._graft_fails.get(e, 0) == least)
+                )
                 holders = [seed for seed in seeds if edge[0] in seed.names]
                 kept = self._holder.get(edge[0])
                 if kept is not None and all(kept is not seed for seed in holders):
@@ -2157,8 +2495,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
         self._graft_idle = time.monotonic() + _GRAFT_POLL
         return choice
 
-    def _grafted(self, tree: DerivationTree, edge: tuple[str, str],
-                 mender: Producer) -> DerivationTree | None:
+    def _grafted(
+        self, tree: DerivationTree, edge: tuple[str, str], mender: Producer
+    ) -> DerivationTree | None:
         """A valid copy of `tree` in which one node of the edge's parent holds its child,
         or None."""
         from fandango.evolution.algorithm.tablao.resolvers import local
@@ -2181,8 +2520,11 @@ class TablaoAlgorithm(GeneticAlgorithm):
         node = random.choice(found)
         rule = grammar.rules[symbol]
         alternatives = getattr(rule, "alternatives", None)
-        holding = [a for a in alternatives if child in _direct_nonterminals(a)] if (
-            alternatives and len(alternatives) > 1) else [rule]
+        holding = (
+            [a for a in alternatives if child in _direct_nonterminals(a)]
+            if (alternatives and len(alternatives) > 1)
+            else [rule]
+        )
         # A try in four of an edge takes the smallest of the draws, not the first that
         # keeps the node's parts: a rule that bounds the new part by what the output holds
         # is an opaque call as often as not, and no repair sees it. A PNG transparency
@@ -2198,8 +2540,10 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 taken = random.choice(holding)
                 drawn = DerivationTree(symbol)
                 taken.fuzz(drawn, aimed or grammar, fuzz_budget(minimal_size(taken)))
-                if not any(isinstance(c.symbol, NonTerminal) and c.symbol.name() == child
-                           for c in drawn.children):
+                if not any(
+                    isinstance(c.symbol, NonTerminal) and c.symbol.name() == child
+                    for c in drawn.children
+                ):
                     continue
                 anew = self._keep_parts(node, drawn, child)
                 size = (anew, drawn.size() if smallest else 0)
@@ -2212,11 +2556,14 @@ class TablaoAlgorithm(GeneticAlgorithm):
             if aimed is None:
                 # What a draw takes by itself needs no aim.
                 self._graft_came.setdefault(edge, set()).update(
-                    _profile(occurrence)[0] | _source_edges(occurrence))
+                    _profile(occurrence)[0] | _source_edges(occurrence)
+                )
             steps = []
             at = node
             while at is not tree and at.parent is not None:
-                steps.append(next(i for i, c in enumerate(at.parent.children) if c is at))
+                steps.append(
+                    next(i for i, c in enumerate(at.parent.children) if c is at)
+                )
                 at = at.parent
             variant = tree.replace_multiple(grammar, [(node, occurrence)])
             placed = variant
@@ -2300,7 +2647,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
             key = frozenset(choices.items())
             if key and taken.get(key, 0) < _AIM_TRIES:
                 odds[key] = math.prod(
-                    1 / sum(index >= 0 for index, _ in self._deep[name]) for name in choices)
+                    1 / sum(index >= 0 for index, _ in self._deep[name])
+                    for name in choices
+                )
         aims = []
         for key in sorted(odds, key=lambda key: (odds[key], sorted(key))):
             aimed = self._aimed(key)
@@ -2361,10 +2710,17 @@ class TablaoAlgorithm(GeneticAlgorithm):
             # counts for two: the tries of a goal the constraints rule out are spread over
             # outputs that differ, and then cost nothing.
             fails = self._aim_fails[goal] = self._aim_fails.get(goal, 0) + (
-                _AIM_FAILS if self._aim_miss == "unread" else
-                2 if self._aim_miss == "undone" else 1)
-            self._aim_due[goal] = math.inf if fails >= _AIM_FAILS else (
-                self._seeded + _AIM_WAIT * _GRAFT_WAIT ** (fails - 1))
+                _AIM_FAILS
+                if self._aim_miss == "unread"
+                else 2
+                if self._aim_miss == "undone"
+                else 1
+            )
+            self._aim_due[goal] = (
+                math.inf
+                if fails >= _AIM_FAILS
+                else (self._seeded + _AIM_WAIT * _GRAFT_WAIT ** (fails - 1))
+            )
             return None
         self.aims[1] += 1
         self._sampler._emitted.add(str(tree))
@@ -2376,7 +2732,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
         last `_GAIN_WINDOW` outputs."""
         return self._made_count >= _GAIN_WINDOW and not (
             len(self._natural) == _GAIN_NEED
-            and self._made_count - self._natural[0] < _GAIN_WINDOW)
+            and self._made_count - self._natural[0] < _GAIN_WINDOW
+        )
 
     def _thin_target(self) -> tuple[Goal, DerivationTree] | None:
         """An option or an iteration count that at most `_THIN` outputs hold and that is
@@ -2417,8 +2774,11 @@ class TablaoAlgorithm(GeneticAlgorithm):
         except Exception:
             pass
         fails = self._thin_fails[goal] = self._thin_fails.get(goal, 0) + 1
-        self._thin_due[goal] = math.inf if fails >= _AIM_FAILS else (
-            self._seeded + _AIM_WAIT * _GRAFT_WAIT ** (fails - 1))
+        self._thin_due[goal] = (
+            math.inf
+            if fails >= _AIM_FAILS
+            else (self._seeded + _AIM_WAIT * _GRAFT_WAIT ** (fails - 1))
+        )
         return None
 
     def _note_nesting(self, tree: DerivationTree) -> None:
@@ -2426,7 +2786,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
         the links of the chains that start or end with an edge it has."""
         left, trees, parts = self._chains_left, self._edge_tree, self._edge_part
         pending: list[tuple[DerivationTree, DerivationTree | None, str, str]] = [
-            (tree, None, "", "")]
+            (tree, None, "", "")
+        ]
         while pending:
             node, above, parent, higher = pending.pop()
             symbol = node.symbol
@@ -2464,8 +2825,11 @@ class TablaoAlgorithm(GeneticAlgorithm):
             linked = None
         if linked is None:
             fails = self._chain_fails[chain] = self._chain_fails.get(chain, 0) + 1
-            self._chain_due[chain] = math.inf if fails >= _AIM_FAILS else (
-                self._seeded + _AIM_WAIT * _GRAFT_WAIT ** (fails - 1))
+            self._chain_due[chain] = (
+                math.inf
+                if fails >= _AIM_FAILS
+                else (self._seeded + _AIM_WAIT * _GRAFT_WAIT ** (fails - 1))
+            )
             return None
         self.links[1] += 1
         self._sampler._emitted.add(str(linked))
@@ -2478,24 +2842,31 @@ class TablaoAlgorithm(GeneticAlgorithm):
             return None
         key = (self.links[0], len(self._chains_left), self._seeded)
         if self._chain_key == key and (
-                self._chain_choice is not None or time.monotonic() < self._chain_idle):
+            self._chain_choice is not None or time.monotonic() < self._chain_idle
+        ):
             return self._chain_choice
         choice = None
         trees, parts, wait = self._edge_tree, self._edge_part, self._chain_due
-        due = [chain for chain in self._chains_left
-               if chain[:2] in trees and chain[1:] in parts
-               and wait.get(chain, 0) <= self._seeded]
+        due = [
+            chain
+            for chain in self._chains_left
+            if chain[:2] in trees
+            and chain[1:] in parts
+            and wait.get(chain, 0) <= self._seeded
+        ]
         if due:
             least = min(self._chain_fails.get(chain, 0) for chain in due)
-            chain = random.choice(sorted(
-                c for c in due if self._chain_fails.get(c, 0) == least))
+            chain = random.choice(
+                sorted(c for c in due if self._chain_fails.get(c, 0) == least)
+            )
             choice = (chain, trees[chain[:2]], parts[chain[1:]])
         self._chain_key, self._chain_choice = key, choice
         self._chain_idle = time.monotonic() + _GRAFT_POLL
         return choice
 
-    def _linked(self, tree: DerivationTree, chain: tuple[str, str, str],
-                donor: DerivationTree) -> DerivationTree | None:
+    def _linked(
+        self, tree: DerivationTree, chain: tuple[str, str, str], donor: DerivationTree
+    ) -> DerivationTree | None:
         """A valid copy of `tree` in which a part named `chain[1]` under one named
         `chain[0]` is a copy of `donor`, which has a part named `chain[2]`; or None."""
         first, second = NonTerminal(chain[0]), NonTerminal(chain[1])
@@ -2506,8 +2877,13 @@ class TablaoAlgorithm(GeneticAlgorithm):
             if not node.symbol.is_non_terminal or node.read_only or node.sources:
                 continue
             if node.symbol == first:
-                found.extend(child for child in node.children if child.symbol == second
-                             and not child.read_only and not child.sources)
+                found.extend(
+                    child
+                    for child in node.children
+                    if child.symbol == second
+                    and not child.read_only
+                    and not child.sources
+                )
             pending.extend(node.children)
         if not found:
             return None
@@ -2515,7 +2891,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
         new = _fresh_copies([donor])[0]
         # The new part stands where the old one stood, in the same repetition.
         new.origin_repetitions = list(old.origin_repetitions)
-        variant = self._mended(tree.replace_multiple(self._sampler_args[0], [(old, new)]))
+        variant = self._mended(
+            tree.replace_multiple(self._sampler_args[0], [(old, new)])
+        )
         if variant is None or str(variant) in self._sampler._emitted:
             return None
         # The repair may have changed the part again.
@@ -2541,18 +2919,23 @@ class TablaoAlgorithm(GeneticAlgorithm):
             return None
         key = (self.aims[0], len(self._reached), self._seeded)
         if self._aim_key == key and (
-                self._aim_choice is not None or time.monotonic() < self._aim_idle):
+            self._aim_choice is not None or time.monotonic() < self._aim_idle
+        ):
             return self._aim_choice
         choice = None
         seeds = [*self._rare, *self._seeds]
         if seeds or self._holder:
             names = set(self._holder).union(*(seed.names for seed in seeds))
-            due = [goal for goal in self._goals.all - self._reached
-                   if goal[1] in names and self._aim_due.get(goal, 0) <= self._seeded]
+            due = [
+                goal
+                for goal in self._goals.all - self._reached
+                if goal[1] in names and self._aim_due.get(goal, 0) <= self._seeded
+            ]
             if due:
                 least = min(self._aim_fails.get(goal, 0) for goal in due)
-                goal = random.choice(sorted(
-                    g for g in due if self._aim_fails.get(g, 0) == least))
+                goal = random.choice(
+                    sorted(g for g in due if self._aim_fails.get(g, 0) == least)
+                )
                 holders = [seed for seed in seeds if goal[1] in seed.names]
                 kept = self._holder.get(goal[1])
                 if kept is not None and all(kept is not seed for seed in holders):
@@ -2562,8 +2945,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
         self._aim_idle = time.monotonic() + _GRAFT_POLL
         return choice
 
-    def _aimed_at(self, tree: DerivationTree, goal: Goal,
-                  mender: Producer) -> DerivationTree | None:
+    def _aimed_at(
+        self, tree: DerivationTree, goal: Goal, mender: Producer
+    ) -> DerivationTree | None:
         """A valid copy of `tree` in which one node of the goal's rule takes the goal, or
         None."""
         from fandango.evolution.algorithm.tablao.resolvers import local
@@ -2599,14 +2983,26 @@ class TablaoAlgorithm(GeneticAlgorithm):
         for _ in range(_AIM_DRAWS):
             drawn = DerivationTree(symbol)
             marks: list[DerivationTree] = []
-            _drawn_through(rule, drawn, grammar, fuzz_budget(minimal_size(rule)),
-                           target, value, marks)
+            _drawn_through(
+                rule,
+                drawn,
+                grammar,
+                fuzz_budget(minimal_size(rule)),
+                target,
+                value,
+                marks,
+            )
             # An iteration count keeps the elements the node had, as far as they go; a new
             # option stays as drawn.
             self._keep_parts(
-                node, drawn, None,
+                node,
+                drawn,
+                None,
                 spare=target.id if kind == "r" else None,
-                protect=frozenset(id(part) for part in marks) if kind == "a" else frozenset())
+                protect=frozenset(id(part) for part in marks)
+                if kind == "a"
+                else frozenset(),
+            )
             # Where two options derive the same children, the first is the one read.
             if goal in self._goals.at(drawn):
                 occurrence = drawn
@@ -2638,8 +3034,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
             return None
         return variant
 
-    def _aimed_through_field(self, tree: DerivationTree, goal: Goal, target,
-                             mender: Producer) -> DerivationTree | None:
+    def _aimed_through_field(
+        self, tree: DerivationTree, goal: Goal, target, mender: Producer
+    ) -> DerivationTree | None:
         """A valid copy of `tree` in which a repetition with a computed count takes the
         goal's number of iterations, or None.
 
@@ -2667,8 +3064,11 @@ class TablaoAlgorithm(GeneticAlgorithm):
             groups = {}
         for rounds in groups.values():
             try:
-                fields.append(constraint.min(rounds[min(rounds)][0],
-                                             context_includes_end=False)[1])
+                fields.append(
+                    constraint.min(rounds[min(rounds)][0], context_includes_end=False)[
+                        1
+                    ]
+                )
             except Exception:
                 continue
         for holder, at, item in empty_slots(tree, mender._count_slots):
@@ -2677,10 +3077,15 @@ class TablaoAlgorithm(GeneticAlgorithm):
                     fields.append(slot_bound(holder, at, item)[1])
                 except Exception:
                     continue
-        fields = [field for field in fields
-                  if field is not None and isinstance(field.symbol, NonTerminal)
-                  and not field.read_only and not field.sources
-                  and not grammar.is_use_generator(field)]
+        fields = [
+            field
+            for field in fields
+            if field is not None
+            and isinstance(field.symbol, NonTerminal)
+            and not field.read_only
+            and not field.sources
+            and not grammar.is_use_generator(field)
+        ]
         if not fields:
             return None
         field = random.choice(fields)
@@ -2692,9 +3097,12 @@ class TablaoAlgorithm(GeneticAlgorithm):
         for number in _COUNT_VALUES:
             words: list[bytes | str]
             if as_bytes:
-                if number >= 256 ** width:
+                if number >= 256**width:
                     continue
-                words = [number.to_bytes(width, "big"), number.to_bytes(width, "little")]
+                words = [
+                    number.to_bytes(width, "big"),
+                    number.to_bytes(width, "little"),
+                ]
             else:
                 words = [str(number).zfill(width), str(number)]
             for word in dict.fromkeys(words):
@@ -2706,7 +3114,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
                     most = _count_with(constraint, constraint.expr_data_max, fresh)
                 except Exception:
                     continue
-                if least == most and (least == value if value < 2 else 2 <= least <= _COUNT_MOST):
+                if least == most and (
+                    least == value if value < 2 else 2 <= least <= _COUNT_MOST
+                ):
                     fitting.append((least, fresh))
         if not fitting:
             # No value of the field gives the count: nor will it in another output.
@@ -2727,9 +3137,14 @@ class TablaoAlgorithm(GeneticAlgorithm):
             return None
         return variant
 
-    def _keep_parts(self, old: DerivationTree, drawn: DerivationTree, child: str | None,
-                    spare: str | None = None,
-                    protect: frozenset[int] = frozenset()) -> int:
+    def _keep_parts(
+        self,
+        old: DerivationTree,
+        drawn: DerivationTree,
+        child: str | None,
+        spare: str | None = None,
+        protect: frozenset[int] = frozenset(),
+    ) -> int:
         """Give `drawn`, a new derivation of the node `old`, the parts of `old`.
 
         A graft is after one new part, the first of `drawn` named `child`. Every other part
@@ -2743,7 +3158,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
         available: dict[str, collections.deque[DerivationTree]] = {}
         for part in old.children:
             if isinstance(part.symbol, NonTerminal):
-                available.setdefault(part.symbol.name(), collections.deque()).append(part)
+                available.setdefault(part.symbol.name(), collections.deque()).append(
+                    part
+                )
         parts: list[DerivationTree] = []
         anew: set[int] = set()
         aimed = None
@@ -2766,13 +3183,17 @@ class TablaoAlgorithm(GeneticAlgorithm):
         rounds: dict[tuple[str, int], dict[int, list[DerivationTree]]] = {}
         for part in parts:
             for identifier, iteration, index in part.origin_repetitions:
-                rounds.setdefault((identifier, iteration), {}).setdefault(index, []).append(part)
+                rounds.setdefault((identifier, iteration), {}).setdefault(
+                    index, []
+                ).append(part)
         gone: set[int] = set()
         for (identifier, iteration), by_index in rounds.items():
             repetition = self._repetitions.get(identifier)
             if repetition is None or identifier == spare:
                 continue  # a fixed or a computed number of elements, or the one aimed at
-            count = sum(any(id(p) not in gone for p in group) for group in by_index.values())
+            count = sum(
+                any(id(p) not in gone for p in group) for group in by_index.values()
+            )
             for index in sorted(by_index, reverse=True):
                 group = [p for p in by_index[index] if id(p) not in gone]
                 if not group or count <= repetition.min:
@@ -2784,7 +3205,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 for later in by_index.values():
                     for part in later:
                         part.origin_repetitions = [
-                            (i, it, r - 1) if (i, it) == (identifier, iteration) and r > index
+                            (i, it, r - 1)
+                            if (i, it) == (identifier, iteration) and r > index
                             else (i, it, r)
                             for i, it, r in part.origin_repetitions
                         ]
@@ -2868,33 +3290,50 @@ class TablaoAlgorithm(GeneticAlgorithm):
             if self._recounting:
                 counted = [node for node in _subtrees(tree) if self._settable(node)]
                 if counted:
-                    moves["recount mended"] = lambda: self._mended(self._recount(tree, counted))
+                    moves["recount mended"] = lambda: self._mended(
+                        self._recount(tree, counted)
+                    )
             if self._counting:
                 due = self._counts_due(tree, reached)
                 if due:
                     moves["count"] = lambda: self._counted_copy(
-                        tree, [goal for goal in due if goal not in got])
+                        tree, [goal for goal in due if goal not in got]
+                    )
         spares: list[tuple[DerivationTree, set[tuple[str, str]], int, bool]] = []
         spare_moves: list[str] = []
         made = 0
         misses = 0
-        while made < quota and misses < _VARIANT_MISSES and time.monotonic() - self._waited < deadline:
+        while (
+            made < quota
+            and misses < _VARIANT_MISSES
+            and time.monotonic() - self._waited < deadline
+        ):
             # A move is worth trying while a new shape costs less through it than through a
             # new output; now and then every move gets a try, so a move can come back.
             trying = random.random() < _MOVE_RETRY
-            names = [n for n in moves if trying or (
-                self._move_goal_cost(n) <= self._goal_cost if self._relay
-                else self._move_cost(n) <= self._original_cost)]
+            names = [
+                n
+                for n in moves
+                if trying
+                or (
+                    self._move_goal_cost(n) <= self._goal_cost
+                    if self._relay
+                    else self._move_cost(n) <= self._original_cost
+                )
+            ]
             if not names:
                 break
-            move = random.choices(names, [1.0 / (self._move_cost(n) + 1e-6) for n in names])[0]
+            move = random.choices(
+                names, [1.0 / (self._move_cost(n) + 1e-6) for n in names]
+            )[0]
             tally = self._moves[move]
             began = time.monotonic()
             try:
                 variant = moves[move]()
                 key = None if variant is None else str(variant)
-                kept = (variant is not None and key not in emitted
-                        and self._passes(variant))
+                kept = (
+                    variant is not None and key not in emitted and self._passes(variant)
+                )
             except Exception:
                 kept = False
             if kept:
@@ -2913,7 +3352,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 misses += 1
                 continue
             shapes.add(shape)
-            new = {goal for goal in self._taken_by(variant) if goal not in reached} - got
+            new = {
+                goal for goal in self._taken_by(variant) if goal not in reached
+            } - got
             got |= new
             tally[0] += self._find(len(new), True)
             tally[3] += len(new)
@@ -2934,14 +3375,18 @@ class TablaoAlgorithm(GeneticAlgorithm):
             spares = []
             # Made for its cost alone, it takes no place that a new shape could have.
             keep = self._place_to_spare()
-        for spare, move in zip(spares[: quota - made], spare_moves):
+        for spare, move in zip(spares[: quota - made], spare_moves, strict=False):
             made += 1
             self.made_by = f"{move} repeat"
             yield spare
         misses = 0
         tally = self._moves["values"]
-        while (free and made < quota and misses < _VARIANT_MISSES
-               and time.monotonic() - self._waited < deadline):
+        while (
+            free
+            and made < quota
+            and misses < _VARIANT_MISSES
+            and time.monotonic() - self._waited < deadline
+        ):
             began = time.monotonic()
             try:
                 variant = self._redraw(tree, free)
@@ -2981,8 +3426,10 @@ class TablaoAlgorithm(GeneticAlgorithm):
         """
         taking = self._taking_cost
         cost = 0.0 if made else self._move_cost("values")
-        return (cost + taking <= _REPEAT_WORTH * (self._fresh_cost + taking)
-                and self._place_to_spare())
+        return (
+            cost + taking <= _REPEAT_WORTH * (self._fresh_cost + taking)
+            and self._place_to_spare()
+        )
 
     def _place_to_spare(self) -> bool:
         """Whether a repeat takes no place that a new shape could have.
@@ -2998,8 +3445,10 @@ class TablaoAlgorithm(GeneticAlgorithm):
         if wanted is None:
             return True
         left = max(0, wanted - self._put)
-        return (left * self._fresh_cost * _REPEAT_WORTH > self._ran
-                or self._ran - self._fresh_at > _REPEAT_WORTH * self._ran)
+        return (
+            left * self._fresh_cost * _REPEAT_WORTH > self._ran
+            or self._ran - self._fresh_at > _REPEAT_WORTH * self._ran
+        )
 
     def _mended(self, variant: DerivationTree | None) -> DerivationTree | None:
         """`variant` after a repair of what the move that made it left invalid
@@ -3019,8 +3468,12 @@ class TablaoAlgorithm(GeneticAlgorithm):
         counts half a new shape; one after options and counts (`_counted_copy`,
         `_recount`), half a count."""
         found, _, seconds = self._moves[name][:3]
-        return seconds / max(found, 0.5 if name in ("values", "count", "recount mended")
-                             else self._find(0, True) / 2)
+        return seconds / max(
+            found,
+            0.5
+            if name in ("values", "count", "recount mended")
+            else self._find(0, True) / 2,
+        )
 
     def _move_goal_cost(self, name: str) -> float:
         """Seconds an option or iteration count no output had taken costs through the move
@@ -3034,11 +3487,15 @@ class TablaoAlgorithm(GeneticAlgorithm):
         share the time."""
         return new + fresh / self._worth
 
-    def _redraw(self, tree: DerivationTree, pool: list[DerivationTree]) -> DerivationTree:
+    def _redraw(
+        self, tree: DerivationTree, pool: list[DerivationTree]
+    ) -> DerivationTree:
         """A copy of `tree` with one to three of the fields in `pool` drawn anew."""
         grammar = self._sampler_args[0]
         picks = random.sample(pool, min(len(pool), random.randint(1, 3)))
-        picks = [n for n in picks if not any(o is not n and _below(n, o) for o in picks)]
+        picks = [
+            n for n in picks if not any(o is not n and _below(n, o) for o in picks)
+        ]
         replacements = [
             (node, grammar.fuzz(node.symbol, max_nodes=max(50, 2 * _count(node))))
             for node in picks
@@ -3053,7 +3510,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
         donor = random.choice(random.choice(donors).by_name[name])
         if donor is node:
             return None
-        return tree.replace_multiple(self._sampler_args[0], [(node, _fresh_copies([donor])[0])])
+        return tree.replace_multiple(
+            self._sampler_args[0], [(node, _fresh_copies([donor])[0])]
+        )
 
     def _resize(self, tree: DerivationTree, own: "_Parts") -> DerivationTree | None:
         """A copy of `tree` in which one repetition has one element more or one fewer."""
@@ -3061,32 +3520,45 @@ class TablaoAlgorithm(GeneticAlgorithm):
         repetition = self._repetitions[identifier]
         children = parent.children
         last = max(rounds)
-        changed = parent.deepcopy(copy_children=True, copy_parent=False, copy_params=False)
+        changed = parent.deepcopy(
+            copy_children=True, copy_parent=False, copy_params=False
+        )
         kept = changed.children
         grow = random.random() < 0.5
         if grow and len(rounds) < repetition.max:
             groups = [g for d in self._donors for g in d.groups.get(identifier, ())]
             anchor = rounds[last][-1]
-            at = next(i for i, o in enumerate(anchor.origin_repetitions)
-                      if o[:2] == (identifier, iteration))
-            prefix = anchor.origin_repetitions[:at] + [(identifier, iteration, last + 1)]
+            at = next(
+                i
+                for i, o in enumerate(anchor.origin_repetitions)
+                if o[:2] == (identifier, iteration)
+            )
+            prefix = anchor.origin_repetitions[:at] + [
+                (identifier, iteration, last + 1)
+            ]
             group = random.choice(groups)
             copies = _fresh_copies(group)
-            for copy_, original in zip(copies, group):
-                inner = next(i for i, o in enumerate(original.origin_repetitions)
-                             if o[0] == identifier)
-                copy_.origin_repetitions = prefix + copy_.origin_repetitions[inner + 1:]
+            for copy_, original in zip(copies, group, strict=False):
+                inner = next(
+                    i
+                    for i, o in enumerate(original.origin_repetitions)
+                    if o[0] == identifier
+                )
+                copy_.origin_repetitions = (
+                    prefix + copy_.origin_repetitions[inner + 1 :]
+                )
             position = next(i for i, c in enumerate(children) if c is anchor) + 1
             changed.set_children(kept[:position] + copies + kept[position:])
         elif not grow and len(rounds) > repetition.min:
             gone = random.choice(list(rounds))
             drop = {id(c) for c in rounds[gone]}
             remaining = []
-            for original, copy_ in zip(children, kept):
+            for original, copy_ in zip(children, kept, strict=False):
                 if id(original) in drop:
                     continue
                 copy_.origin_repetitions = [
-                    (i, it, r - 1) if (i, it) == (identifier, iteration) and r > gone
+                    (i, it, r - 1)
+                    if (i, it) == (identifier, iteration) and r > gone
                     else (i, it, r)
                     for i, it, r in copy_.origin_repetitions
                 ]
@@ -3106,17 +3578,30 @@ class TablaoAlgorithm(GeneticAlgorithm):
             from fandango.language.grammar.nodes.repetition import Repetition
 
             grammar = self._sampler_args[0]
-            places = {(symbol.name(), place) for symbol, rule in grammar.rules.items()
-                      for place, node in enumerate(rule_nodes(rule))
-                      if isinstance(node, Repetition) and node.bounds_constraint is not None}
-            self._count_goals = sorted(g for g in self._goals.all
-                                       if g[0] == "r" and (g[1], g[2]) in places)
+            places = {
+                (symbol.name(), place)
+                for symbol, rule in grammar.rules.items()
+                for place, node in enumerate(rule_nodes(rule))
+                if isinstance(node, Repetition) and node.bounds_constraint is not None
+            }
+            self._count_goals = sorted(
+                g for g in self._goals.all if g[0] == "r" and (g[1], g[2]) in places
+            )
         if not self._count_goals:
             return []
-        names = {node.symbol.name() for node in _subtrees(tree) if node.symbol.is_non_terminal}
+        names = {
+            node.symbol.name()
+            for node in _subtrees(tree)
+            if node.symbol.is_non_terminal
+        }
         fails = self._count_fails
-        return [goal for goal in self._count_goals if goal[1] in names
-                and goal not in reached and fails.get(goal, 0) < _AIM_FAILS]
+        return [
+            goal
+            for goal in self._count_goals
+            if goal[1] in names
+            and goal not in reached
+            and fails.get(goal, 0) < _AIM_FAILS
+        ]
 
     def _counted_copy(self, tree: DerivationTree, due: list) -> DerivationTree | None:
         """A copy of `tree` aimed at one of the computed counts `due` (`_aimed_at`), the one
@@ -3141,26 +3626,39 @@ class TablaoAlgorithm(GeneticAlgorithm):
         if variant is None:
             # As after an aim (`_aim`): a count that no value of the field gives is given up.
             fails[goal] = fails.get(goal, 0) + (
-                _AIM_FAILS if self._aim_miss == "unread" else
-                2 if self._aim_miss == "undone" else 1)
+                _AIM_FAILS
+                if self._aim_miss == "unread"
+                else 2
+                if self._aim_miss == "undone"
+                else 1
+            )
         return variant
 
     def _settable(self, node: DerivationTree) -> bool:
         """Whether `node` is a field that a constraint or a computed count names, short
         enough to set (`_recount`), and not a generator's. A field of bits (PCAP, zlib)
         has no bytes of its own: its width is its bits in bytes."""
-        if not (node.parent is not None and node.symbol.is_non_terminal
-                and node.symbol.name() in self._named and not node.read_only
-                and not node.sources):
+        if not (
+            node.parent is not None
+            and node.symbol.is_non_terminal
+            and node.symbol.name() in self._named
+            and not node.read_only
+            and not node.sources
+        ):
             return False
         try:
-            width = -(-len(_field_text(node)) // 8) if node.contains_bits() else len(
-                node.to_bytes())
+            width = (
+                -(-len(_field_text(node)) // 8)
+                if node.contains_bits()
+                else len(node.to_bytes())
+            )
         except Exception:
             return False
         return width <= _RECOUNT_WIDTH
 
-    def _recount(self, tree: DerivationTree, pool: list[DerivationTree]) -> DerivationTree | None:
+    def _recount(
+        self, tree: DerivationTree, pool: list[DerivationTree]
+    ) -> DerivationTree | None:
         """A copy of `tree` in which one field of `pool`, named by a constraint or a
         computed count, takes a new value, or None.
 
@@ -3182,7 +3680,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
         for node in pool:
             names.setdefault(node.symbol.name(), []).append(node)
         tallies = [self._recounted.setdefault(name, [0.0, 0.0]) for name in names]
-        name = random.choices(list(names), [(found + 1) / (tries + 2) for tries, found in tallies])[0]
+        name = random.choices(
+            list(names), [(found + 1) / (tries + 2) for tries, found in tallies]
+        )[0]
         self._recount_last = name
         self._recounted[name][0] += 1
         node = random.choice(names[name])
@@ -3257,8 +3757,11 @@ def _direct_nonterminals(node) -> set[str]:
         if symbol is not None and getattr(symbol, "is_non_terminal", False):
             found.add(symbol.name())
             continue
-        pending.extend(current.children() if callable(getattr(current, "children", None))
-                       else getattr(current, "children", None) or ())
+        pending.extend(
+            current.children()
+            if callable(getattr(current, "children", None))
+            else getattr(current, "children", None) or ()
+        )
         inner = getattr(current, "node", None)
         if inner is not None:
             pending.append(inner)
@@ -3272,8 +3775,9 @@ def _choice_graph(grammar: Grammar) -> dict[str, list[tuple[int, set[str]]]]:
     for symbol, rule in grammar.rules.items():
         alternatives = getattr(rule, "alternatives", None)
         if alternatives and len(alternatives) > 1:
-            graph[symbol.name()] = [(i, _direct_nonterminals(a))
-                                    for i, a in enumerate(alternatives)]
+            graph[symbol.name()] = [
+                (i, _direct_nonterminals(a)) for i, a in enumerate(alternatives)
+            ]
         else:
             graph[symbol.name()] = [(-1, _direct_nonterminals(rule))]
     return graph
@@ -3297,8 +3801,9 @@ def _reachable_edges(grammar: Grammar, start_symbol: str) -> set[tuple[str, str]
     return {(parent, child) for parent, child in edges if child in graph}
 
 
-def _deep_graph(grammar: Grammar, start_symbol: str
-                ) -> tuple[dict[str, list[tuple[int, set[str]]]], set[tuple[str, str]]]:
+def _deep_graph(
+    grammar: Grammar, start_symbol: str
+) -> tuple[dict[str, list[tuple[int, set[str]]]], set[tuple[str, str]]]:
     """`_choice_graph` with the sources of generators as parts, and the edges below them.
 
     A nonterminal whose value a generator computes from other nonterminals (WOFF2's
@@ -3307,13 +3812,20 @@ def _deep_graph(grammar: Grammar, start_symbol: str
     nonterminal an output can hold, the graph has its sources under the index -2; the
     edges returned are those to the sources and all below them.
     """
-    graph = {name: list(alternatives) for name, alternatives in _choice_graph(grammar).items()}
-    held = {start_symbol} | {child for _, child in _reachable_edges(grammar, start_symbol)}
+    graph = {
+        name: list(alternatives)
+        for name, alternatives in _choice_graph(grammar).items()
+    }
+    held = {start_symbol} | {
+        child for _, child in _reachable_edges(grammar, start_symbol)
+    }
     hidden: set[tuple[str, str]] = set()
     pending: list[str] = []
     for symbol, generator in grammar.generators.items():
         name = symbol.name()
-        sources = {node.symbol.name() for node in generator.nonterminals.values()} & set(graph)
+        sources = {
+            node.symbol.name() for node in generator.nonterminals.values()
+        } & set(graph)
         if name in held and name in graph and sources:
             graph[name].append((-2, sources))
             hidden.update((name, source) for source in sources)
@@ -3348,8 +3860,15 @@ def _nesting(tree: DerivationTree) -> set[tuple[str, str, str]]:
     return chains
 
 
-def _drawn_through(node, parent: DerivationTree, grammar: Grammar, budget: int, target,
-                   value: int, marks: list[DerivationTree]) -> None:
+def _drawn_through(
+    node,
+    parent: DerivationTree,
+    grammar: Grammar,
+    budget: int,
+    target,
+    value: int,
+    marks: list[DerivationTree],
+) -> None:
     """Derive the grammar node `node` into `parent` as Fandango's fuzzer does, except that
     `target`, an alternative or a repetition at or below `node`, takes `value`: that
     option, or no, one or several iterations. The parts `target` derives go to `marks`."""
@@ -3375,7 +3894,9 @@ def _drawn_through(node, parent: DerivationTree, grammar: Grammar, budget: int, 
             else:
                 item.fuzz(parent, grammar, budget)
     elif isinstance(node, Alternative):
-        option = random.choice([option for option in node.alternatives if holds(option)])
+        option = random.choice(
+            [option for option in node.alternatives if holds(option)]
+        )
         _drawn_through(option, parent, grammar, budget, target, value, marks)
     elif isinstance(node, Repetition):
         # The target stands in one iteration of a repetition around it.
@@ -3519,8 +4040,36 @@ _AIM_WAIT = 10
 _AIM_FAILS = 5
 # The values tried for the field a computed count is read from, as a number of the field's
 # width in either byte order or in digits, and the most iterations "several" may mean.
-_COUNT_VALUES = (0, 1, 2, 3, 4, 5, 6, 8, 12, 16, 17, 24, 32, 48, 64, 100, 128, 255, 256,
-                 257, 300, 511, 512, 600, 768, 1000, 1024, 4096)
+_COUNT_VALUES = (
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    8,
+    12,
+    16,
+    17,
+    24,
+    32,
+    48,
+    64,
+    100,
+    128,
+    255,
+    256,
+    257,
+    300,
+    511,
+    512,
+    600,
+    768,
+    1000,
+    1024,
+    4096,
+)
 _COUNT_MOST = 8
 # An option or an iteration count that at most this many outputs hold gets further
 # variants of an output that holds it (`_thicken`).
@@ -3559,10 +4108,14 @@ class _Parts:
     repetition.
     """
 
-    def __init__(self, tree: DerivationTree, shapely: set[str], repetitions: dict) -> None:
+    def __init__(
+        self, tree: DerivationTree, shapely: set[str], repetitions: dict
+    ) -> None:
         self.nodes: list[DerivationTree] = []
         self.by_name: dict[str, list[DerivationTree]] = {}
-        self.lists: list[tuple[DerivationTree, str, int, dict[int, list[DerivationTree]]]] = []
+        self.lists: list[
+            tuple[DerivationTree, str, int, dict[int, list[DerivationTree]]]
+        ] = []
         self.groups: dict[str, list[list[DerivationTree]]] = {}
         pending = [tree]
         while pending:
@@ -3578,7 +4131,8 @@ class _Parts:
                 for identifier, iteration, index in child.origin_repetitions:
                     if identifier in repetitions:
                         found.setdefault((identifier, iteration), {}).setdefault(
-                            index, []).append(child)
+                            index, []
+                        ).append(child)
             for (identifier, iteration), rounds in found.items():
                 if any(c.read_only for group in rounds.values() for c in group):
                     continue
@@ -3595,12 +4149,21 @@ def _ungroup(tree: DerivationTree, grammar: Grammar) -> None:
     while pending:
         node = pending.pop()
         children = node.children
-        while any(c.symbol.is_non_terminal and c.symbol not in grammar.rules for c in children):
-            children = [part for c in children for part in (
-                c.children if c.symbol.is_non_terminal and c.symbol not in grammar.rules
-                else [c])]
+        while any(
+            c.symbol.is_non_terminal and c.symbol not in grammar.rules for c in children
+        ):
+            children = [
+                part
+                for c in children
+                for part in (
+                    c.children
+                    if c.symbol.is_non_terminal and c.symbol not in grammar.rules
+                    else [c]
+                )
+            ]
         if len(children) != len(node.children) or any(
-                new is not old for new, old in zip(children, node.children, strict=True)):
+            new is not old for new, old in zip(children, node.children, strict=True)
+        ):
             node.set_children(children)
         pending.extend(node.children)
 
@@ -3660,8 +4223,11 @@ def _resizable(grammar: Grammar) -> dict:
         pending = [rule]
         while pending:
             current = pending.pop()
-            if (isinstance(current, Repetition) and current.bounds_constraint is None
-                    and current.internal_max != current.min):
+            if (
+                isinstance(current, Repetition)
+                and current.bounds_constraint is None
+                and current.internal_max != current.min
+            ):
                 found[current.id] = current
             below = getattr(current, "children", None)
             pending.extend(below() if callable(below) else below or ())
@@ -3769,9 +4335,20 @@ _MIN_SHARE = 0.1
 _SHARPNESS = 3.0
 _HORIZON = 300.0
 # Settings passed on to Fandango's genetic algorithm in a portfolio.
-_GA_KEYS = {"max_nodes", "max_repetitions", "max_repetition_rate", "max_nodes_rate",
-            "elitism_rate", "crossover_rate", "mutation_rate", "tournament_size",
-            "destruction_rate", "diversity_k", "diversity_weight", "best_effort"}
+_GA_KEYS = {
+    "max_nodes",
+    "max_repetitions",
+    "max_repetition_rate",
+    "max_nodes_rate",
+    "elitism_rate",
+    "crossover_rate",
+    "mutation_rate",
+    "tournament_size",
+    "destruction_rate",
+    "diversity_k",
+    "diversity_weight",
+    "best_effort",
+}
 
 # The most time (seconds) a source's copies may have saved up.
 _CREDIT_MAX = 60.0
@@ -3843,17 +4420,25 @@ def _count_value(old: bytes) -> bytes:
         return old
     if pick < 0.4 or width > 8:
         out = bytearray(old)
-        for at in random.sample(range(width), random.randint(1, min(width, _RECOUNT_BYTES))):
+        for at in random.sample(
+            range(width), random.randint(1, min(width, _RECOUNT_BYTES))
+        ):
             out[at] = random.choice(_SMALL_NUMBERS)
         return bytes(out)
-    order = "big" if int.from_bytes(old, "big") <= int.from_bytes(old, "little") else "little"
+    order = (
+        "big"
+        if int.from_bytes(old, "big") <= int.from_bytes(old, "little")
+        else "little"
+    )
     if pick < 0.5:
         number = 0
     elif pick < 0.6:
         number = random.randint(1, 3)
     else:
-        number = sum(random.sample(_PLACE_VALUES, random.randint(1, 3))) // random.choice((1, 1, 2, 3))
-    return min(number, 256 ** width - 1).to_bytes(width, order)
+        number = sum(
+            random.sample(_PLACE_VALUES, random.randint(1, 3))
+        ) // random.choice((1, 1, 2, 3))
+    return min(number, 256**width - 1).to_bytes(width, order)
 
 
 def _quiet_evaluation_errors() -> None:
@@ -3945,11 +4530,45 @@ def _meets(constraint: Constraint | _EmptyCounts, tree: DerivationTree) -> bool:
 
 
 # Functions whose result depends on their arguments' values alone.
-_PURE_CALLS = frozenset({
-    "abs", "all", "any", "bin", "bool", "bytearray", "bytes", "chr", "dict", "divmod",
-    "enumerate", "filter", "float", "frozenset", "hex", "int", "isinstance", "len", "list",
-    "map", "max", "min", "oct", "ord", "pow", "range", "repr", "reversed", "round", "set",
-    "sorted", "str", "sum", "tuple", "zip"})
+_PURE_CALLS = frozenset(
+    {
+        "abs",
+        "all",
+        "any",
+        "bin",
+        "bool",
+        "bytearray",
+        "bytes",
+        "chr",
+        "dict",
+        "divmod",
+        "enumerate",
+        "filter",
+        "float",
+        "frozenset",
+        "hex",
+        "int",
+        "isinstance",
+        "len",
+        "list",
+        "map",
+        "max",
+        "min",
+        "oct",
+        "ord",
+        "pow",
+        "range",
+        "repr",
+        "reversed",
+        "round",
+        "set",
+        "sorted",
+        "str",
+        "sum",
+        "tuple",
+        "zip",
+    }
+)
 # Attributes through which a statement reads where a node stands.
 _PLACE_ATTRIBUTES = frozenset({"parent", "children", "sources", "get_root", "get_path"})
 _READS_PLACE: dict[int, bool] = {}
@@ -3966,17 +4585,23 @@ def _reads_place(constraint: ForallConstraint) -> bool:
         try:
             text = re.sub(r"<[^<>\s]+>", "x", constraint.statement.format_as_spec())
             known = any(
-                (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                 and node.func.id not in _PURE_CALLS)
+                (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id not in _PURE_CALLS
+                )
                 or (isinstance(node, ast.Attribute) and node.attr in _PLACE_ATTRIBUTES)
-                for node in ast.walk(ast.parse(text.strip(), mode="eval")))
+                for node in ast.walk(ast.parse(text.strip(), mode="eval"))
+            )
         except Exception:
             known = True
         _READS_PLACE[id(constraint)] = known
     return known
 
 
-def _holds_in_place(constraint: Constraint | _EmptyCounts, tree: DerivationTree) -> bool:
+def _holds_in_place(
+    constraint: Constraint | _EmptyCounts, tree: DerivationTree
+) -> bool:
     """Whether a quantified constraint that passed Fandango's check holds for every node
     it ranges over, each in its own place.
 

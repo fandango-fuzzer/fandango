@@ -53,9 +53,13 @@ _SUBJECT = "_tablao_field{}"
 
 def _subject(node: ast.expr) -> str | None:
     """The placeholder if `node` is a field itself, `bytes(<x>)` or `str(<x>)`, else None."""
-    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-            and node.func.id in ("bytes", "str") and len(node.args) == 1
-            and not node.keywords):
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id in ("bytes", "str")
+        and len(node.args) == 1
+        and not node.keywords
+    ):
         node = node.args[0]
     if isinstance(node, ast.Name) and node.id.startswith(_SUBJECT[:-2]):
         return node.id
@@ -68,14 +72,20 @@ def _enumerated(node: ast.expr) -> list | None:
     if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
         parts = [_enumerated(value) for value in node.values]
         return None if any(p is None for p in parts) else [v for p in parts for v in p]
-    if not (isinstance(node, ast.Compare) and len(node.ops) == 1
-            and _subject(node.left) is not None):
+    if not (
+        isinstance(node, ast.Compare)
+        and len(node.ops) == 1
+        and _subject(node.left) is not None
+    ):
         return None
     operator, right = node.ops[0], node.comparators[0]
     if isinstance(operator, ast.Eq) and isinstance(right, ast.Constant):
         return [right.value]
-    if (isinstance(operator, ast.In) and isinstance(right, (ast.List, ast.Tuple, ast.Set))
-            and all(isinstance(e, ast.Constant) for e in right.elts)):
+    if (
+        isinstance(operator, ast.In)
+        and isinstance(right, (ast.List, ast.Tuple, ast.Set))
+        and all(isinstance(e, ast.Constant) for e in right.elts)
+    ):
         return [e.value for e in right.elts]
     return None
 
@@ -108,7 +118,9 @@ def _field_values(constraint: Constraint) -> tuple[NonTerminal, list, bool] | No
         return None
     fields = sorted(set(_FIELD.findall(text)))
     if not fields or re.search(r">\s*\.", text):
-        return None  # no field, or a path (`<a>.<x>`) that selects some `<x>` nodes only
+        return (
+            None  # no field, or a path (`<a>.<x>`) that selects some `<x>` nodes only
+        )
     names = {_SUBJECT.format(i): field for i, field in enumerate(fields)}
     for name, field in names.items():
         text = text.replace(field, name)
@@ -119,8 +131,10 @@ def _field_values(constraint: Constraint) -> tuple[NonTerminal, list, bool] | No
     values = _enumerated(node) if len(fields) == 1 else None
     field, whole = fields[0], True
     if values is None:
-        variables = {**(getattr(constraint, "global_variables", None) or {}),
-                     **(getattr(constraint, "local_variables", None) or {})}
+        variables = {
+            **(getattr(constraint, "global_variables", None) or {}),
+            **(getattr(constraint, "local_variables", None) or {}),
+        }
         found = _lookup_keys(node, variables)
         if found is None:
             return None
@@ -160,8 +174,9 @@ def _inline_literal_helpers(grammar: Grammar, rules, constraints, lifted: list[s
     The literals stand in the helpers' place for inference alone: each is given the helper it
     stands for (`helper`, a copy of the rule's alternative that has the literal noted on it as
     `literal`), and the grammars the classes draw from get the helpers back (`with_helpers`)."""
-    named = " ".join(c.format_as_spec() for c in constraints
-                     if hasattr(c, "format_as_spec"))
+    named = " ".join(
+        c.format_as_spec() for c in constraints if hasattr(c, "format_as_spec")
+    )
     source = rules if rules is not None else grammar.rules
 
     def value_of(node: Node):
@@ -175,8 +190,9 @@ def _inline_literal_helpers(grammar: Grammar, rules, constraints, lifted: list[s
         return target if target is not None and _literal(target) is not None else None
 
     for symbol, rule in list(source.items()):
-        if not isinstance(rule, Alternative) or all(_literal(a) is not None
-                                                     for a in rule.alternatives):
+        if not isinstance(rule, Alternative) or all(
+            _literal(a) is not None for a in rule.alternatives
+        ):
             continue
         values = [value_of(a) for a in rule.alternatives]
         texts = [_literal(v) for v in values if v is not None]
@@ -196,15 +212,18 @@ def _inline_literal_helpers(grammar: Grammar, rules, constraints, lifted: list[s
     return rules
 
 
-def lift(grammar: Grammar, constraints: list[Constraint | SoftValue]
-         ) -> tuple[Grammar, list[Constraint | SoftValue], list[str]]:
+def lift(
+    grammar: Grammar, constraints: list[Constraint | SoftValue]
+) -> tuple[Grammar, list[Constraint | SoftValue], list[str]]:
     """The grammar with every enumerating hard constraint lifted into its field's rule, the
     constraints left, and the fields whose rule changed (see the module docstring)."""
     rules = None
     kept: list[Constraint | SoftValue] = []
     lifted: list[str] = []
     for constraint in constraints:
-        found = _field_values(constraint) if isinstance(constraint, Constraint) else None
+        found = (
+            _field_values(constraint) if isinstance(constraint, Constraint) else None
+        )
         if found is None:
             kept.append(constraint)
             continue
@@ -213,17 +232,22 @@ def lift(grammar: Grammar, constraints: list[Constraint | SoftValue]
         if current is None or symbol in grammar.generators:
             kept.append(constraint)
             continue
-        alternatives = current.alternatives if isinstance(current, Alternative) else [current]
+        alternatives = (
+            current.alternatives if isinstance(current, Alternative) else [current]
+        )
         texts = [_literal(a) for a in alternatives]
         settings = current._grammar_settings
         if None not in texts:
             # Already a literal choice: keep its alternatives, in their order, that the
             # constraint allows.
-            allowed = [a for a, t in zip(alternatives, texts) if t in values]
+            allowed = [a for a, t in zip(alternatives, texts, strict=False) if t in values]
             replaced = len(allowed) < len(alternatives)
         else:
-            allowed = [TerminalNode(Terminal(v), settings) for v in values
-                       if _derives(grammar, symbol, v)]
+            allowed = [
+                TerminalNode(Terminal(v), settings)
+                for v in values
+                if _derives(grammar, symbol, v)
+            ]
             replaced = True
         if not allowed:
             # No value the rule derives: the constraint is unsatisfiable here, left to fail.
@@ -234,8 +258,11 @@ def lift(grammar: Grammar, constraints: list[Constraint | SoftValue]
         if not replaced:
             continue
         rules = rules if rules is not None else copied_rules(grammar.rules)
-        rules[symbol] = (allowed[0] if len(allowed) == 1 else
-                         Alternative(allowed, settings, id=getattr(current, "id", None)))
+        rules[symbol] = (
+            allowed[0]
+            if len(allowed) == 1
+            else Alternative(allowed, settings, id=getattr(current, "id", None))
+        )
         lifted.append(symbol.name())
     rules = _inline_literal_helpers(grammar, rules, constraints, lifted)
     if rules is None:
@@ -331,8 +358,11 @@ def with_helpers(grammar: Grammar) -> Grammar:
             continue
         if rules is None:
             rules = dict(grammar.rules)
-        rules[symbol] = (Alternative(named, rule._grammar_settings, id=rule.id)
-                         if isinstance(rule, Alternative) else named[0])
+        rules[symbol] = (
+            Alternative(named, rule._grammar_settings, id=rule.id)
+            if isinstance(rule, Alternative)
+            else named[0]
+        )
     named_grammar = grammar if rules is None else _with_rules(grammar, rules)
     grammar.__dict__["_with_helpers"] = named_grammar
     named_grammar.__dict__["_with_helpers"] = named_grammar
@@ -342,5 +372,7 @@ def with_helpers(grammar: Grammar) -> Grammar:
 def _helper(option: Node, symbol: NonTerminal) -> Node:
     """The helper a literal stands for in the rule of `symbol`, or the option itself. The
     literal is the helper's own rule as well, where it stays."""
-    helper = getattr(option, "helper", None) if isinstance(option, TerminalNode) else None
+    helper = (
+        getattr(option, "helper", None) if isinstance(option, TerminalNode) else None
+    )
     return option if helper is None or helper.symbol == symbol else helper

@@ -70,8 +70,12 @@ where forall <s> in <seg>: int(str(<s>.<len>)) == len(str(<s>.<body>))
 
 # Forty kinds of item: a random derivation uses a given one in one of forty items.
 KINDS = "\n".join(
-    ["<start> ::= <item>{2,3}", "<item> ::= <len> <kind>", "<len> ::= <digit>",
-     "<kind> ::= " + " | ".join(f"<k{i}>" for i in range(40))]
+    [
+        "<start> ::= <item>{2,3}",
+        "<item> ::= <len> <kind>",
+        "<len> ::= <digit>",
+        "<kind> ::= " + " | ".join(f"<k{i}>" for i in range(40)),
+    ]
     + [f"<k{i}> ::= '{chr(65 + i % 26)}{i:02d}' <digit>{{0,3}}" for i in range(40)]
     + [DIGIT, "where forall <i> in <item>: int(str(<i>.<len>)) == len(str(<i>.<kind>))"]
 )
@@ -127,7 +131,7 @@ def _segments(text):
     bodies, at = [], 0
     while at < len(text):
         size = int(text[at])
-        bodies.append(text[at + 1:at + 1 + size])
+        bodies.append(text[at + 1 : at + 1 + size])
         at += 1 + size
     assert at == len(text)
     return bodies
@@ -156,8 +160,9 @@ def test_graft_brings_an_alternative_into_a_valid_output():
 
 
 # The rich body may have two digits at most, and only a call says so.
-BOUNDED = SEGMENTS.replace("<start> ::=", "def short(r): return len(str(r)) <= 3\n\n<start> ::=") + (
-    "where forall <r> in <rich>: short(<r>)\n")
+BOUNDED = SEGMENTS.replace(
+    "<start> ::=", "def short(r): return len(str(r)) <= 3\n\n<start> ::="
+) + ("where forall <r> in <rich>: short(<r>)\n")
 
 
 def test_graft_that_failed_is_tried_with_the_smallest_draw():
@@ -183,12 +188,16 @@ def test_graft_that_failed_is_tried_with_the_smallest_draw():
 
 
 # The rich body is eight weights, and only a call says that they must be light.
-LIGHT = SEGMENTS.replace(
-    "<rich> ::= 'r' <digit>{2,5}", "<rich> ::= 'r' <weights>\n<weights> ::= r'[0-9]{8}'"
-).replace(
-    "<start> ::=",
-    "def light(r): return 0 < sum(int(d) for d in str(r)[1:]) <= 6\n\n<start> ::=",
-) + "where forall <r> in <rich>: light(<r>)\n"
+LIGHT = (
+    SEGMENTS.replace(
+        "<rich> ::= 'r' <digit>{2,5}",
+        "<rich> ::= 'r' <weights>\n<weights> ::= r'[0-9]{8}'",
+    ).replace(
+        "<start> ::=",
+        "def light(r): return 0 < sum(int(d) for d in str(r)[1:]) <= 6\n\n<start> ::=",
+    )
+    + "where forall <r> in <rich>: light(<r>)\n"
+)
 
 
 def test_graft_that_failed_is_tried_with_low_values():
@@ -318,7 +327,9 @@ def test_failed_graft_is_tried_again_soon_while_its_part_is_within_its_budget():
     each failure, so a part no input can hold costs seconds and no more."""
     random.seed(4)
     # No rich body is that long: the edge to it cannot be used.
-    grammar, constraints, _ = _spec(SEGMENTS + "where forall <r> in <rich>: len(str(<r>)) > 9\n")
+    grammar, constraints, _ = _spec(
+        SEGMENTS + "where forall <r> in <rich>: len(str(<r>)) > 9\n"
+    )
     algorithm = TablaoAlgorithm(grammar, constraints)
     edge = ("<body>", "<rich>")
     seed = next(iter(grammar.parse_forest("1p1p")))
@@ -342,7 +353,7 @@ def test_failed_graft_is_tried_again_soon_while_its_part_is_within_its_budget():
     assert 0 < algorithm._graft_took["<rich>"] < _GRAFT_SECONDS
     algorithm._graft_took["<rich>"] = _GRAFT_SECONDS
     assert next(grafts) is None
-    assert algorithm._graft_due[edge] == algorithm._seeded + _GRAFT_WAIT ** 4
+    assert algorithm._graft_due[edge] == algorithm._seeded + _GRAFT_WAIT**4
 
 
 # A file's blob is made from a view no output shows: the source of the blob's generator. A
@@ -390,14 +401,18 @@ def test_graft_aims_its_draw_at_a_part_only_a_source_holds():
     assert not algorithm._hidden_open & algorithm._all_edges
     # As after outputs with common views of every depth: the rare view alone is unused.
     algorithm._hidden_open = {("<rung4>", "<rare>")}
-    seeds = [next(iter(grammar.parse_forest(text))) for text in ("PC", "PCA", "PCAB", "PCB")]
+    seeds = [
+        next(iter(grammar.parse_forest(text))) for text in ("PC", "PCA", "PCAB", "PCB")
+    ]
     held = {0: 0, 1: 0}
     for turn in range(40):
         for fails in held:
             algorithm._graft_fails[edge] = fails
             algorithm._graft_aimed.clear()
             algorithm._graft_came.clear()
-            tree = algorithm._grafted(seeds[turn % len(seeds)], edge, algorithm.sampler.mender)
+            tree = algorithm._grafted(
+                seeds[turn % len(seeds)], edge, algorithm.sampler.mender
+            )
             if tree is None:
                 continue
             held[fails] += 1
@@ -420,7 +435,9 @@ def test_repeat_takes_no_place_a_new_shape_could_have():
     algorithm._fresh_cost = 0.01
     assert algorithm._place_to_spare()  # no number of outputs was asked for
     algorithm.desired_solutions = 100
-    assert not algorithm._place_to_spare()  # the 90 left are a second of new shapes away
+    assert (
+        not algorithm._place_to_spare()
+    )  # the 90 left are a second of new shapes away
     algorithm._fresh_cost = 100.0
     assert algorithm._place_to_spare()  # the number asked for is out of reach
     algorithm._fresh_cost, algorithm._fresh_at = 0.01, 10.0
@@ -444,7 +461,10 @@ def test_class_draws_keep_the_helpers_that_name_literals():
     for tree in sampler.generate(12):
         voice = tree.children[0]
         # The tree is a derivation of the grammar as written: a helper names the literal.
-        assert [child.symbol.name() for child in voice.children] in (["<alto>"], ["<bajo>"])
+        assert [child.symbol.name() for child in voice.children] in (
+            ["<alto>"],
+            ["<bajo>"],
+        )
         assert all(constraint.check(tree) for constraint in hard)
         texts.add(str(tree))
     # With the literal itself for a child the rule's function failed, the rule was passed
@@ -516,7 +536,11 @@ def test_search_gives_way_to_fresh_draws_and_back():
 
 def test_first_searches_by_moves_are_short():
     grammar, constraints, _ = _spec(SEGMENTS)
-    mode = PartitionSampler(grammar, constraints)._classes[0].producer._residual_solver.mode
+    mode = (
+        PartitionSampler(grammar, constraints)
+        ._classes[0]
+        .producer._residual_solver.mode
+    )
     most = _local.DEFAULT_MAX_STEPS
     assert mode.steps(most) == most // _local._OPENING_SHARE
     mode.note(False)
@@ -612,8 +636,9 @@ def test_copies_are_repaired_where_a_length_covers_them():
         if count == 150:
             break
     plain = sum(algorithm._moves[name][0] for name in ("redraw", "splice", "resize"))
-    mended = sum(algorithm._moves[name + " mended"][0]
-                 for name in ("redraw", "splice", "resize"))
+    mended = sum(
+        algorithm._moves[name + " mended"][0] for name in ("redraw", "splice", "resize")
+    )
     assert mended > plain
 
 
@@ -671,8 +696,9 @@ def test_fields_are_computed_again_after_a_part_left_the_tree():
     producer = PartitionSampler(grammar, constraints)._classes[0].producer
     # A repair took the tag out; its value and the size were recorded while it was there.
     tree = next(iter(producer._grammar.parse_forest("99b123")))
-    context = GenerationContext(producer._grammar, tree,
-                                live_sources=producer._plan.live_sources)
+    context = GenerationContext(
+        producer._grammar, tree, live_sources=producer._plan.live_sources
+    )
     context.record("<tag>", "t7")
     context.record("<size>", "99")
     producer._after_search(context)
@@ -734,14 +760,18 @@ def test_classes_sharing_a_choice_retire_together():
     sampler = PartitionSampler(grammar, constraints)
     sharing = missing(sampler, [7, 7, 7, 0])
     sampler._missed(sharing[0])
-    assert not any(c.exhausted(sampler._patience) for c in sharing)  # one has not had a turn
+    assert not any(
+        c.exhausted(sampler._patience) for c in sharing
+    )  # one has not had a turn
 
     sampler = PartitionSampler(grammar, constraints)
     for class_ in sampler._classes:
         class_.unproven = unproven
     sharing = missing(sampler, [6, 6, 6, 6])
     sampler._missed(sharing[0])
-    assert not any(c.exhausted(sampler._patience) for c in sharing)  # no class holds at all
+    assert not any(
+        c.exhausted(sampler._patience) for c in sharing
+    )  # no class holds at all
 
 
 def test_first_searches_of_a_class_are_short_until_a_step_has_yielded():
@@ -760,7 +790,9 @@ def test_first_searches_of_a_class_are_short_until_a_step_has_yielded():
     class_.misses, class_.grown = 0, True
     assert sampler._search_seconds(class_, 30.0) == 10.0  # a guessed class: a third
     sampler.typical_step = 0.5
-    assert sampler._search_seconds(class_, 30.0) == 2.0  # three steps that yield, or the floor
+    assert (
+        sampler._search_seconds(class_, 30.0) == 2.0
+    )  # three steps that yield, or the floor
     sampler.typical_step = 4.0
     assert sampler._search_seconds(class_, 30.0) == 12.0
 
@@ -804,7 +836,9 @@ def test_fitness_caches_are_bound_by_the_trees_they_keep():
     cache = FitnessCache(entries=8, nodes=2 * size)
     for key, fitness, _ in failed:
         cache[key] = fitness
-    assert list(cache) == [key for key, _, _ in failed[-2:]]  # two trees' worth of nodes
+    assert list(cache) == [
+        key for key, _, _ in failed[-2:]
+    ]  # two trees' worth of nodes
     cache = FitnessCache(entries=8, nodes=size - 1)
     cache[failed[0][0]] = failed[0][1]
     assert not cache  # larger than the cache: not kept, and no error
@@ -819,8 +853,10 @@ def test_fitness_caches_are_bound_by_the_trees_they_keep():
     sampler = PartitionSampler(grammar, constraints)
     for class_ in sampler._classes:
         plan = class_.producer._plan
-        for constraint in [*plan.constraints, *(c for field in plan.field_classes.values()
-                                                for c in field.constraints)]:
+        for constraint in [
+            *plan.constraints,
+            *(c for field in plan.field_classes.values() for c in field.constraints),
+        ]:
             assert isinstance(constraint.cache, FitnessCache)
 
 
@@ -866,7 +902,12 @@ def test_graph_says_what_each_symbol_derives():
     assert names(found.reach(NonTerminal("<n>"))) == {"<n>", "<digit>"}
     assert names(found.reach(NonTerminal("<op>"))) == {"<op>"}
     assert names(found.reach(NonTerminal("<start>"))) == {
-        "<start>", "<e>", "<op>", "<n>", "<digit>"}
+        "<start>",
+        "<e>",
+        "<op>",
+        "<n>",
+        "<digit>",
+    }
     assert found.reach(NonTerminal("<absent>")) == frozenset()
     assert found.names(NonTerminal("<absent>")) == {"<absent>"}
     # <e> leads back to itself: an input can hold any number of it and of what it derives.
@@ -882,7 +923,9 @@ def test_inference_without_trials_draws_from_no_class(monkeypatch):
         raise AssertionError("a trial draw")
 
     monkeypatch.setattr(Producer, "produce_one", draw)
-    classes, report = infer_partition(grammar, constraints, local_search=True, trials=False)
+    classes, report = infer_partition(
+        grammar, constraints, local_search=True, trials=False
+    )
     # The same classes, none of them shown to have a member yet.
     assert [c.label for c in classes] == [c.label for c in drawn]
     assert not any(c.proven for c in classes)
@@ -900,7 +943,9 @@ def test_class_without_trials_is_proven_by_its_first_output():
     assert proven == [sampler._classes[sampler.last_class]]
     for _ in range(11):
         sampler.step()
-    assert all(c.unproven is None for c in sampler._classes)  # each class by its own output
+    assert all(
+        c.unproven is None for c in sampler._classes
+    )  # each class by its own output
 
 
 def test_first_tries_of_a_class_without_trials_are_as_short_as_a_trial(monkeypatch):
@@ -987,7 +1032,10 @@ def test_sampler_step_gets_a_share_of_the_seconds_run():
     assert _local.DEADLINE[0] is None
     # At least a few seconds, a quarter of the run so far, and never more than the cap.
     assert [round(seconds, 1) for seconds in given] == [
-        _STEP_LEAST, _STEP_SHARE * 40.0, _STEP_CAP]
+        _STEP_LEAST,
+        _STEP_SHARE * 40.0,
+        _STEP_CAP,
+    ]
     # On its own the sampler's steps have no limit.
     alone = TablaoAlgorithm(grammar, constraints, tablao_options={"portfolio": False})
     alone._sampler.step = lambda: given.append(_local.DEADLINE[0]) or step()
@@ -1003,7 +1051,9 @@ def test_ambiguity_is_parsed_with_the_rules_below_the_symbol():
     assert part.rules[n] is grammar.rules[n]  # the grammar's own rules, not copies
     assert str(part.parse("42", start=n)) == "42" and part.parse("4+2", start=n) is None
     # Two alternatives that derive the same values are told as before, and two that do not.
-    same, _, _ = _spec("<start> ::= <v>\n<v> ::= <a> | <b>\n<a> ::= 'x' | 'y'\n<b> ::= 'y' | 'x'")
+    same, _, _ = _spec(
+        "<start> ::= <v>\n<v> ::= <a> | <b>\n<a> ::= 'x' | 'y'\n<b> ::= 'y' | 'x'"
+    )
     apart, _, _ = _spec("<start> ::= <v>\n<v> ::= <a> | <b>\n<a> ::= 'x'\n<b> ::= 'y'")
     v = NonTerminal("<v>")
     random.seed(1)
@@ -1032,9 +1082,19 @@ def test_occurrences_are_worked_out_once_per_grammar():
 
 def test_ablations_leave_out_one_piece_each(monkeypatch):
     grammar, constraints, hard = _spec(PAIRS)
-    for name in ("TABLAO_ALONE", "TABLAO_NO_GRAFT", "TABLAO_NO_PARTITION", "TABLAO_NO_GENETIC",
-                 "TABLAO_NO_ORDER", "TABLAO_ROUNDS", "TABLAO_VARIANTS", "TABLAO_RENEW",
-                 "TABLAO_RELAY", "TABLAO_RECOUNT", "TABLAO_COUNTS"):
+    for name in (
+        "TABLAO_ALONE",
+        "TABLAO_NO_GRAFT",
+        "TABLAO_NO_PARTITION",
+        "TABLAO_NO_GENETIC",
+        "TABLAO_NO_ORDER",
+        "TABLAO_ROUNDS",
+        "TABLAO_VARIANTS",
+        "TABLAO_RENEW",
+        "TABLAO_RELAY",
+        "TABLAO_RECOUNT",
+        "TABLAO_COUNTS",
+    ):
         monkeypatch.delenv(name, raising=False)
 
     def first(env, outputs=6):
@@ -1055,9 +1115,13 @@ def test_ablations_leave_out_one_piece_each(monkeypatch):
     assert first({"TABLAO_NO_GENETIC": "1"}).kinds == ["partition", "graft"]
     assert first({"TABLAO_NO_GRAFT": "1"}).kinds == ["partition", "genetic"]
     # On its own the sampler keeps its source whatever the other switches say.
-    assert first({"TABLAO_ALONE": "1", "TABLAO_NO_PARTITION": "1"}).kinds == ["partition"]
+    assert first({"TABLAO_ALONE": "1", "TABLAO_NO_PARTITION": "1"}).kinds == [
+        "partition"
+    ]
     assert first({"TABLAO_VARIANTS": "0"})._variants_per_output == 0
-    assert first({})._renew == "" and first({"TABLAO_RENEW": "seeded"})._renew == "seeded"
+    assert (
+        first({})._renew == "" and first({"TABLAO_RENEW": "seeded"})._renew == "seeded"
+    )
     assert not first({})._relay and first({"TABLAO_RELAY": "1"})._relay
     assert not first({})._recounting and first({"TABLAO_RECOUNT": "1"})._recounting
     assert not first({})._counting and first({"TABLAO_COUNTS": "1"})._counting
@@ -1085,7 +1149,9 @@ def test_new_population_is_due_once_outputs_brought_nothing_as_long_as_it_took()
     assert not algorithm._renew_due()
     algorithm._genetic_dry = _RENEW_LEAST
     assert algorithm._renew_due()
-    algorithm._genetic_built = 3 * _RENEW_LEAST  # a population that took longer to build
+    algorithm._genetic_built = (
+        3 * _RENEW_LEAST
+    )  # a population that took longer to build
     assert not algorithm._renew_due()
     algorithm._genetic_dry = 3 * _RENEW_LEAST
     assert algorithm._renew_due()
@@ -1111,7 +1177,9 @@ def test_fandangos_algorithm_starts_over_from_a_new_population(monkeypatch):
     for renew in ("", "fresh", "seeded"):
         populations.clear()
         random.seed(9)
-        algorithm = TablaoAlgorithm(grammar, constraints, tablao_options={"renew": renew})
+        algorithm = TablaoAlgorithm(
+            grammar, constraints, tablao_options={"renew": renew}
+        )
         made = algorithm.generate()
         trees = [next(made) for _ in range(20)]
         # As if its outputs had brought nothing for long: at its next turn it starts over.
@@ -1151,7 +1219,9 @@ def test_copies_wait_while_the_sources_find_options(monkeypatch):
     # plain segments in five yields none. The first seed whose output yields copies is kept.
     for seed in range(11, 16):
         random.seed(seed)
-        algorithm = TablaoAlgorithm(grammar, constraints, tablao_options={"relay": True})
+        algorithm = TablaoAlgorithm(
+            grammar, constraints, tablao_options={"relay": True}
+        )
         made = algorithm.generate()
         tree = next(made)
         made.close()
@@ -1212,8 +1282,13 @@ def test_copies_set_the_fields_constraints_name(monkeypatch):
         if copy is None or not algorithm._passes(copy):
             continue
         assert all(_meets(c, copy) for c in hard)
-        counts.add(sum(1 for node in module._subtrees(copy)
-                       if node.symbol.is_non_terminal and node.symbol.name() == "<item>"))
+        counts.add(
+            sum(
+                1
+                for node in module._subtrees(copy)
+                if node.symbol.is_non_terminal and node.symbol.name() == "<item>"
+            )
+        )
     # A redraw leaves both fields as they are; a repair after setting one gives the
     # repetition other counts.
     assert len(counts) >= 3
@@ -1267,7 +1342,9 @@ def test_copies_aim_at_the_computed_counts_no_output_took(monkeypatch):
     # the copies hold, whatever the seed.
     for seed in range(12):
         random.seed(seed)
-        algorithm = TablaoAlgorithm(grammar, constraints, tablao_options={"counts": True})
+        algorithm = TablaoAlgorithm(
+            grammar, constraints, tablao_options={"counts": True}
+        )
         made = algorithm.generate()
         tree = next(made)
         made.close()
@@ -1345,8 +1422,9 @@ def test_every_class_has_its_first_turn_before_copies_and_other_sources():
 
     def classes_of_first(outputs, **options):
         random.seed(5)
-        algorithm = TablaoAlgorithm(grammar, constraints,
-                                    tablao_options={"genetic": False, **options})
+        algorithm = TablaoAlgorithm(
+            grammar, constraints, tablao_options={"genetic": False, **options}
+        )
         made, classes = algorithm.generate(), set()
         for _ in range(outputs or algorithm.sampler.num_classes):
             tree = next(made)
@@ -1386,7 +1464,9 @@ def test_a_class_that_missed_its_turn_is_not_stood_in_for():
 
     grammar, constraints, _ = _spec(ROUNDS)
     sampler = TablaoAlgorithm(grammar, constraints).sampler
-    first, second, *others = sorted(sampler._classes, key=lambda c: sampler._turn[id(c)])
+    first, second, *others = sorted(
+        sampler._classes, key=lambda c: sampler._turn[id(c)]
+    )
     for class_ in others:
         class_.record_output(True)
     first.record_output(True)
@@ -1420,7 +1500,7 @@ def test_a_class_takes_the_values_it_leaves_free_before_copies():
     random.seed(5)
     algorithm = TablaoAlgorithm(grammar, constraints, tablao_options={"genetic": False})
     classes = algorithm.sampler._classes
-    (free,), = {c.producer.value_turns for c in classes}
+    ((free,),) = {c.producer.value_turns for c in classes}
     values = len(grammar.rules[free].alternatives)
     made, taken = algorithm.generate(), set()
     for _ in range(values * len(classes)):
@@ -1444,7 +1524,10 @@ def test_a_list_made_to_hold_an_element_counts_it():
 """)
     random.seed(2)
     start = NonTerminal("<start>")
-    for target, name in ((NonTerminal("<deep>"), "<item>"), (NonTerminal("<mark>"), "<last>")):
+    for target, name in (
+        (NonTerminal("<deep>"), "<item>"),
+        (NonTerminal("<mark>"), "<last>"),
+    ):
         forced, _path = _forced(grammar, start, target)
         counts = set()
         for _ in range(60):

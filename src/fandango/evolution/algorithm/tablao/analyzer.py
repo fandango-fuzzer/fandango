@@ -41,7 +41,10 @@ from fandango.constraints.conjunction import ConjunctionConstraint
 from fandango.constraints.constraint import Constraint
 from fandango.constraints.disjunct import DisjunctionConstraint
 from fandango.constraints.soft import SoftValue
-from fandango.evolution.algorithm.tablao.decompose import split_conjuncts, split_disjuncts
+from fandango.evolution.algorithm.tablao.decompose import (
+    split_conjuncts,
+    split_disjuncts,
+)
 from fandango.language.symbols.non_terminal import NonTerminal
 
 # A conjunction of atomic constraints, represented as a tuple. Internal to DNF building.
@@ -169,8 +172,9 @@ class ConstraintAnalyzer:
         combos: list[_Term] = [()]  # one empty conjunction (the all-free mode)
         for constraint in self._hard:
             try:
-                disjuncts = _disjuncts(constraint, self._max_modes, self._normalize,
-                                       self._present)
+                disjuncts = _disjuncts(
+                    constraint, self._max_modes, self._normalize, self._present
+                )
             except _TooManyModes:
                 return [self._hard]
             if len(combos) * len(disjuncts) > self._max_modes:
@@ -180,8 +184,9 @@ class ConstraintAnalyzer:
         return combos
 
 
-def _splits_exactly(constraint: Constraint, children, present: frozenset[NonTerminal] | None
-                    ) -> bool:
+def _splits_exactly(
+    constraint: Constraint, children, present: frozenset[NonTerminal] | None
+) -> bool:
     """Whether a parenthesized conjunction means the same as its conjuncts as separate
     constraints.
 
@@ -198,8 +203,12 @@ def _splits_exactly(constraint: Constraint, children, present: frozenset[NonTerm
     return all(whole - read <= present for read in reads)
 
 
-def _disjuncts(constraint: Constraint, max_modes: int, normalize: bool = False,
-               present: frozenset[NonTerminal] | None = None) -> list[_Term]:
+def _disjuncts(
+    constraint: Constraint,
+    max_modes: int,
+    normalize: bool = False,
+    present: frozenset[NonTerminal] | None = None,
+) -> list[_Term]:
     """Return the disjuncts of a constraint as a list of conjunction terms.
 
     Each returned tuple is one alternative (a conjunction of atoms). The union of the
@@ -234,8 +243,11 @@ def _disjuncts(constraint: Constraint, max_modes: int, normalize: bool = False,
         if isinstance(constraint, ConjunctionConstraint)
         else split_conjuncts(constraint)
     )
-    if (children is not None and not isinstance(constraint, ConjunctionConstraint)
-            and not _splits_exactly(constraint, children, present)):
+    if (
+        children is not None
+        and not isinstance(constraint, ConjunctionConstraint)
+        and not _splits_exactly(constraint, children, present)
+    ):
         children = None
     if children is not None:
         combos: list[_Term] = [()]

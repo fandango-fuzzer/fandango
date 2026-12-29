@@ -54,7 +54,9 @@ class DomainResolver(Resolver):
         DomainResolver(field_class).value(ctx, "<a>")
     """
 
-    def __init__(self, field_class: FieldClass, *, max_tries: int = DEFAULT_MAX_TRIES) -> None:
+    def __init__(
+        self, field_class: FieldClass, *, max_tries: int = DEFAULT_MAX_TRIES
+    ) -> None:
         """Initialize with the DOMAIN-classified field and a rejection-fallback budget."""
         self._fc = field_class
         self._max_tries = max_tries
@@ -122,7 +124,9 @@ class DomainResolver(Resolver):
                 if lo is not None:
                     magnitude_low = max(magnitude_low, lo)
                 if hi is not None:
-                    magnitude_high = hi if magnitude_high is None else min(magnitude_high, hi)
+                    magnitude_high = (
+                        hi if magnitude_high is None else min(magnitude_high, hi)
+                    )
             else:
                 if lo is not None:
                     low = lo if low is None else max(low, lo)
@@ -138,10 +142,16 @@ class DomainResolver(Resolver):
             low = (0 if high is None else high) - _RANGE_WINDOW
         if high is None:
             high = low + _RANGE_WINDOW
-        candidates = [
-            v for v in range(low, high + 1)
-            if abs(v) >= magnitude_low and (magnitude_high is None or abs(v) <= magnitude_high)
-        ] if high - low <= 4 * _RANGE_WINDOW else []
+        candidates = (
+            [
+                v
+                for v in range(low, high + 1)
+                if abs(v) >= magnitude_low
+                and (magnitude_high is None or abs(v) <= magnitude_high)
+            ]
+            if high - low <= 4 * _RANGE_WINDOW
+            else []
+        )
         if not candidates:
             return None
         value = random.choice(candidates)
@@ -174,7 +184,9 @@ class DomainResolver(Resolver):
         for constraint in self._fc.constraints:
             members = _bytes_membership_set(constraint, field)
             if members is None:
-                return None  # any non-bytes-membership constraint => defer to numeric path
+                return (
+                    None  # any non-bytes-membership constraint => defer to numeric path
+                )
             allowed = members if allowed is None else (allowed & members)
         if not allowed:
             return None
@@ -182,7 +194,9 @@ class DomainResolver(Resolver):
 
     # --- direct sampling ---------------------------------------------------------
 
-    def _bounds(self, field: str) -> tuple[set[int] | None, int | None, int | None] | None:
+    def _bounds(
+        self, field: str
+    ) -> tuple[set[int] | None, int | None, int | None] | None:
         """Gather (allowed_set, real_low, real_high) from the field's constraints.
 
         Returns None if any constraint has an unrecognized shape (caller falls back to
@@ -430,9 +444,19 @@ def _numeric_field_wrapper(constraint, field: str) -> str | None:
         return None
     left = _single_nt_side(constraint._left, constraint._left_searches)
     right = _single_nt_side(constraint._right, constraint._right_searches)
-    if left is not None and left[0] == field and _is_numeric_wrapper(left[1]) and right is None:
+    if (
+        left is not None
+        and left[0] == field
+        and _is_numeric_wrapper(left[1])
+        and right is None
+    ):
         return left[1] if not constraint._right_searches else None
-    if right is not None and right[0] == field and _is_numeric_wrapper(right[1]) and left is None:
+    if (
+        right is not None
+        and right[0] == field
+        and _is_numeric_wrapper(right[1])
+        and left is None
+    ):
         return right[1] if not constraint._left_searches else None
     return None
 
@@ -447,7 +471,9 @@ def _numeric_bound(constraint, field: str) -> tuple[int | None, int | None] | No
         return None
 
     left = _single_nt_side(constraint._left, constraint._left_searches)
-    field_on_left = left is not None and left[0] == field and _is_numeric_wrapper(left[1])
+    field_on_left = (
+        left is not None and left[0] == field and _is_numeric_wrapper(left[1])
+    )
     if field_on_left:
         const_expr = constraint._right
     else:
