@@ -32,7 +32,7 @@ from fandango.logger import LOGGER
 # many grammars (Tablao keeps one per input class: hundreds on PDF) would otherwise keep a
 # parser of hundreds of megabytes for each; a dropped parser is compiled again on next use.
 _MAX_PARSERS = int(os.environ.get("FANDANGO_MAX_PARSERS", 32))
-_PARSERS: "OrderedDict[int, weakref.ref]" = OrderedDict()
+_PARSERS: "OrderedDict[int, weakref.ref[Grammar]]" = OrderedDict()
 
 
 def _remember_parser(grammar: "Grammar") -> None:
@@ -786,7 +786,7 @@ class Grammar(NodeVisitor[list[Node], list[Node]]):
         """
         return self.contains_type(TreeValueType.TRAILING_BITS_ONLY, start=start)
 
-    def contains_bytes(self, *, start: str = "<start>") -> bool:
+    def contains_bytes(self, *, start: str | NonTerminal = "<start>") -> bool:
         """
         Return true iff the grammar can produce a bytes element.
         * `start`: a start symbol other than `<start>`.

@@ -21,7 +21,7 @@ MEMO_SIZE = 128
 CONSTRAINT_MEMO_SIZE = 8
 
 
-class BoundedMemo(OrderedDict):
+class BoundedMemo(OrderedDict[Any, Any]):
     """A mapping that keeps its `size` most recently used entries."""
 
     def __init__(self, size: int = MEMO_SIZE) -> None:
