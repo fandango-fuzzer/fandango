@@ -54,8 +54,8 @@ from fandango.evolution.algorithm.tablao.inference import (
     infer_partition,
     value_turns,
 )
-from fandango.evolution.algorithm.tablao.ladder import direct, lookarounds
-from fandango.evolution.algorithm.tablao.lift import lift, with_helpers
+from fandango.evolution.algorithm.tablao.ladder import direct, known, lookarounds
+from fandango.evolution.algorithm.tablao.lift import copied_rules, lift, with_helpers
 from fandango.evolution.algorithm.tablao.plan import GenerationPlan
 from fandango.evolution.algorithm.tablao.producer import (
     Producer,
@@ -105,6 +105,7 @@ _UNSOLVED_RETRIES = 8
 # `DEFAULT_MAX_CANDIDATES + _UNSOLVED_RETRIES` draws, so this tries about a hundred.
 _UNPROVEN_PATIENCE = 8
 _UNPROVEN_REDRAWS = 128
+_INFERRED_REDRAWS = 2048
 # The base of the wait of an unproven class after an output that missed, in sampler steps.
 _UNPROVEN_WAIT = 2
 # Classes whose patience the unproven classes sharing a choice have between them.
@@ -114,8 +115,9 @@ _GROWN_FLOOR = 2.0
 # Seconds the first searches of an inferred class get while no step has yielded yet.
 _FIRST_TRIES = (4.0, 8.0, 16.0)
 # Candidates of the first tries of a class that inference did not draw from (`use_trials`
-# off): as few as a trial would draw, more at each try that missed, then a step's own.
-_FIRST_DRAWS = (2, 4, 8)
+# off): few beside a step's own, so that a class without a member costs little. With 2, 4 and
+# 8, two in five of TGA's run-length coded classes missed their first turn.
+_FIRST_DRAWS = (8, 8, 8)
 # Adaptive random testing inside a class (`use_art`): outputs of a class kept for the value
 # distance (the "forgetting" variant of Chan, Chen and Towey 2006 bounds the comparisons per
 # candidate), candidates per output when they are cheap, and the derivation-tree nodes per
@@ -286,6 +288,8 @@ class _Class:
         if mode is not None and hasattr(self.producer._residual_solver, "mode"):
             self.producer._residual_solver.mode = mode
         self.visits = 0
+        # Turns that gave a new input of the class.
+        self.outputs = 0
         self.duplicate_streak = 0
         self.gain_rate = 1.0
         self.duplicate_candidates = 0  # consecutive candidates that repeated an output
@@ -332,11 +336,16 @@ class _Class:
     def exhausted(self, patience: int) -> bool:
         """Retired: `patience` duplicate outputs and `_RETIRE_WINDOW` duplicate candidates, or
         `_UNPROVEN_PATIENCE` outputs of an unproven class that all missed its mode, or as
-        many fresh draws as `_UNPROVEN_REDRAWS` of such a class that all missed a constraint
-        (a class without a member fails every one of them, a class in which one draw in
-        twenty holds almost never does)."""
-        if self.unproven is not None and (self.misses >= _UNPROVEN_PATIENCE
-                                          or self.producer.fruitless >= _UNPROVEN_REDRAWS):
+        many fresh draws of such a class that all missed a constraint: `_UNPROVEN_REDRAWS`
+        for a class added on a guess (a class without a member fails every one of them, a
+        class in which one draw in twenty holds almost never does), and `_INFERRED_REDRAWS`
+        for an inferred class, which stands for a part of the partition. With the first
+        number, which one turn can make, eight of TGA's 28 classes were retired after a turn
+        of a second, and with other seeds the same classes held at their second or third."""
+        if self.unproven is not None and (
+                self.misses >= _UNPROVEN_PATIENCE
+                or self.producer.fruitless >= (_UNPROVEN_REDRAWS if self.grown
+                                               else _INFERRED_REDRAWS)):
             return True
         return self.duplicate_streak >= patience and self.duplicate_candidates >= _RETIRE_WINDOW
 
@@ -359,6 +368,7 @@ class _Class:
 
     def record_output(self, unseen: bool) -> None:
         self.visits += 1
+        self.outputs += unseen
         self.duplicate_streak = 0 if unseen else self.duplicate_streak + 1
 
 
@@ -402,6 +412,7 @@ class PartitionSampler:
         use_run_memory: bool = True,
         use_blocked_turns: bool = True,
         use_trials: bool = True,
+        plain: bool = False,
         art_candidates: int = _ART_CANDIDATES,
     ) -> None:
         """Infer the classes of the specification and set up one producer per class.
@@ -487,6 +498,10 @@ class PartitionSampler:
             use_trials: Let inference draw from every class to drop the ones without a
                 member. Off, every class starts unproven and its own outputs prove or retire
                 it, which `TablaoAlgorithm` asks for when its other sources put out meanwhile.
+            plain: Take the classes as the paper's Algorithm 1 does: always the class with the
+                fewest turns, ties in the fixed order; a turn that builds no valid input gives
+                none; and a search for a residual constraint is always one by moves
+                (`SearchMode`). `rounding` still holds, if the caller sets it.
             art_candidates: Candidates drawn per output with `use_art` while they are cheap.
         """
         # Lifted once here, so that the classes' repetition counts and the natural weights see
@@ -509,6 +524,7 @@ class PartitionSampler:
             values=use_values, trials=use_trials,
         )
         self._use_trials = use_trials
+        self._plain = plain
         self.inference.lifted_symbols = lifted
         self.inference.count_groups = sorted(grouped)
         # What `grow` needs to add classes during the run. Inference read a choice between
@@ -537,7 +553,7 @@ class PartitionSampler:
             if key is not None and key not in grammars:
                 grammars[key] = stratify_counts(i.grammar, hard, key[1])
         # One way of searching for all the classes (`SearchMode`).
-        self._search_mode = SearchMode()
+        self._search_mode = SearchMode(switches=not plain)
         self._classes = [
             _Class(grammars.get(key, i.grammar), i.plan, start_symbol, i.excluded, i.earlier,
                     local_search=use_local_search, count_weights=use_count_weights,
@@ -580,6 +596,10 @@ class PartitionSampler:
         # Index of the class that produced the latest output (for the evaluation's
         # inferred-against-declared tables); it plays no part in generation.
         self.last_class: int | None = None
+        # Whether only classes that wait for a turn of the first rounds have turns (`waits`;
+        # set by the caller).
+        self.rounding = False
+        self.rounds = 1
         # Seconds a step that ends in a valid output takes, lately (set by the caller).
         self.typical_step = 0.0
         self._max_candidates = DEFAULT_MAX_CANDIDATES
@@ -704,8 +724,11 @@ class PartitionSampler:
                             following.append(target)
             frontier = following
         added = 0
+        # The helpers of `count_groups` are in no output (`_ungroup`): an edge into one is
+        # never used, and one out of it is used as an edge of the rule it stands in.
+        owner = {f"<{name[1:-1]}_counted>": name for name in self.inference.count_groups}
         candidates = [(a, i, b) for a in graph for i, targets in graph[a] for b in targets
-                      if (a, b) not in seen and a in paths]
+                      if b not in owner and (owner.get(a, a), b) not in seen and a in paths]
         random.shuffle(candidates)
         for a, index, b in candidates:
             if added >= count or len(self._grown) >= _MAX_GROWN:
@@ -823,6 +846,20 @@ class PartitionSampler:
                 fallback = (tree, key, features, position)
                 fallback_profile = (class_, self._last_profile)
                 fallback_holds = holds
+        if fallback is not None and not fallback_holds and deadline is None and not self._plain:
+            # The classes known to have members may all have retired for their repeats, and
+            # the others only miss: a repeat is a valid output. In a portfolio the turn goes
+            # to another source instead.
+            proven = [c for c in self._classes if c.unproven is None and id(c) not in tried]
+            if proven:
+                class_ = min(proven, key=lambda c: (c.visits, self._turn[id(c)]))
+                class_.producer.turn = class_.visits
+                tree, unseen, key, features, owner = self._best_candidate(class_)
+                class_.record_output(unseen)
+                if owner is not None or class_.holds(tree):
+                    position = self._classes.index(class_) if owner is None else owner
+                    fallback = (tree, key, features, position)
+                    fallback_profile = (class_, self._last_profile)
         if fallback is None:
             assert error is not None
             raise error
@@ -846,7 +883,10 @@ class PartitionSampler:
         8 seconds had a turn.
         """
         if self.typical_step:
-            return min(left, max(_GROWN_FLOOR, 3 * self.typical_step))
+            least = _GROWN_FLOOR
+            if not class_.grown and class_.misses < len(_FIRST_TRIES):
+                least = _FIRST_TRIES[class_.misses]
+            return min(left, max(least, 3 * self.typical_step))
         if class_.grown or class_.misses > len(_FIRST_TRIES):
             return left / 3
         if class_.misses < len(_FIRST_TRIES):
@@ -863,6 +903,8 @@ class PartitionSampler:
         between them as retire `_SHARED_CLASSES` classes, all retire (WOFF2's 27 classes of
         a directory with one entry, which the font data decides and no draw can choose).
         """
+        if self._plain:
+            return
         class_.due = self._steps + _UNPROVEN_WAIT ** class_.misses
         for choice in self._choices.get(id(class_), ()):
             sharing = self._sharing[choice]
@@ -871,6 +913,20 @@ class PartitionSampler:
                     and any(c.unproven is None for c in self._classes)):
                 for other in sharing:
                     other.misses = max(other.misses, _UNPROVEN_PATIENCE)
+
+    def waits(self, class_: _Class) -> bool:
+        """Whether `class_` is still owed a turn of the first rounds: `rounds` inputs, or one
+        per value of the largest enumeration it leaves free where that is more
+        (`value_turns`: WAVE's 8 channel counts). A turn that missed is made up for, up to
+        `_ROUND_MISSES` of them. With `rounds` 0 one input is enough. Classes added during
+        the run wait for nothing."""
+        if class_.grown or class_.exhausted(self._patience):
+            return False
+        rules = class_.producer._grammar.rules
+        owed = max(1, self.rounds, *(len(rules[symbol].alternatives)
+                                     for symbol in class_.producer.value_turns
+                                     if self.rounds))
+        return class_.outputs < owed and class_.visits < owed + _ROUND_MISSES
 
     @property
     def spent(self) -> bool:
@@ -905,6 +961,23 @@ class PartitionSampler:
             if not choices:
                 return None
             return random.choices([c for c, _w in choices], [w for _c, w in choices])[0]
+        if self._plain:
+            waiting = [class_ for class_ in self._classes if self.waits(class_)
+                       ] if self.rounding else []
+            active = waiting or [
+                class_ for class_ in self._classes if not class_.exhausted(self._patience)
+            ] or self._classes
+            return min((class_ for class_ in active if id(class_) not in skip),
+                       key=lambda class_: (class_.visits, self._turn[id(class_)]), default=None)
+        if self.rounding:
+            # A class that missed its turn is not stood in for by one that had its own: on
+            # TGA the first class came out again as the sixth input. It has another turn
+            # once the others had theirs.
+            waiting = [class_ for class_ in self._classes if self.waits(class_)]
+            if waiting:
+                return min((class_ for class_ in waiting if id(class_) not in skip),
+                           key=lambda class_: (class_.visits, class_.unproven is not None,
+                                               self._turn[id(class_)]), default=None)
         active = [
             class_ for class_ in self._classes if not class_.exhausted(self._patience)
         ] or self._classes
@@ -949,11 +1022,15 @@ class PartitionSampler:
         step_work = 0
         self._last_profile = None
         # The first tries of a class without trial draws are as short as a trial: a few
-        # candidates, the first member of which is taken (`_FIRST_DRAWS`). Its later tries,
-        # and the tries of a class that trials left unproven, draw as a proven class does.
+        # candidates, the first member of which is taken where a draw is expensive
+        # (`_FIRST_DRAWS`). Where it is cheap the class draws on and chooses among its
+        # members as a proven class does: with the first one, XML's first 10 inputs came
+        # from 8 of its classes, and from 10 with a choice. Its later tries, and the tries of
+        # a class that trials left unproven, draw as a proven class does.
         few = (_FIRST_DRAWS[class_.misses] if not self._use_trials
                and class_.unproven is not None and class_.misses < len(_FIRST_DRAWS) else None)
         first_member: tuple | None = None
+        members: list[tuple] = []  # the candidates of `pool` that are members
 
         def limit() -> int:
             # With ART, candidates are drawn up to the larger set while they are cheap.
@@ -964,7 +1041,8 @@ class PartitionSampler:
         from fandango.evolution.algorithm.tablao.resolvers import local as _local
 
         def more() -> bool:
-            if few is not None:
+            if few is not None and (first_member is None or not self._art
+                                    or step_work >= _ART_CHEAP_NODES * draws):
                 return draws < few and first_member is None
             return (draws < limit() or (
                 best is None and draws < self._max_candidates + _EXCLUDED_RETRIES
@@ -990,16 +1068,21 @@ class PartitionSampler:
             features = tree_features(tree)
             gain = sum(1 for feature in features if feature not in self._seen)
             class_.observe_candidate(gain > 0, unseen)
-            if few is not None and class_.member(tree):
+            member = few is not None and class_.member(tree)
+            if member and first_member is None:
                 first_member = (tree, unseen, key, features)
             if self._art:
                 profile = value_profile(tree)
                 pool.append((unseen, gain, class_.spread(profile, self._recent), tree, key,
                              features, profile))
+                if member:
+                    members.append(pool[-1])
                 best = best or (unseen, 0, tree, key, features)
                 # An expensive draw that is new is taken at once; the value distance decides
                 # among cheap candidates, and among those that add nothing.
-                if solved and unseen and gain > 0 and step_work >= _ART_CHEAP_NODES * draws:
+                # In a class's first tries it has to be a member too.
+                if (solved and unseen and gain > 0 and step_work >= _ART_CHEAP_NODES * draws
+                        and (few is None or member)):
                     break
                 continue
             if best is None or (solved, unseen, gain) > (best_solved, best[0], best[1]):
@@ -1007,10 +1090,10 @@ class PartitionSampler:
                 best_solved = solved
             if solved and unseen and (gain > 0 or class_.feature_saturated):
                 break
-        if first_member is not None:
+        if members:
+            pool = members
+        elif first_member is not None:
             tree, unseen, key, features = first_member
-            if pool:
-                self._last_profile = pool[-1][6]
             return tree, unseen, key, features, None
         if best is None:
             assert foreign is not None
@@ -1073,6 +1156,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
         self._partition = options.pop("partition", not os.environ.get("TABLAO_NO_PARTITION"))
         self._genetic = options.pop("genetic", not os.environ.get("TABLAO_NO_GENETIC"))
         self._order = options.pop("order", not os.environ.get("TABLAO_NO_ORDER"))
+        # Every class of the partition has its first turn before copies and other sources
+        # (`_first_round`).
+        self._rounds = int(options.pop("rounds", os.environ.get("TABLAO_ROUNDS", _ROUNDS)))
         # Copies are judged by the options and iteration counts they find, against what a
         # new output of a source finds, until the sources stop finding them (`_variants`).
         self._relay = options.pop("relay", bool(os.environ.get("TABLAO_RELAY")))
@@ -1094,6 +1180,11 @@ class TablaoAlgorithm(GeneticAlgorithm):
         self._renew = options.pop("renew", os.environ.get("TABLAO_RENEW", ""))
         if self._renew not in ("", "fresh", "seeded"):
             raise ValueError(f"renew must be '', 'fresh' or 'seeded', not {self._renew!r}")
+        # `plain`: the partition sampler alone, as the paper describes it (`_plain_outputs`).
+        self._plain = bool(options.get("plain"))
+        if self._plain:
+            self._portfolio = self._grow = self._graft = False
+            self._variants_per_output = 0
         if self._portfolio:
             # The other sources put out while the classes prove themselves, so inference
             # draws no trials (`PartitionSampler`'s `use_trials`).
@@ -1253,6 +1344,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
         # Classes of the partition with an output, and whether the latest is a class's first.
         self._classes_out: set[int | None] = set()
         self._stands = True
+        self._rounding = False  # whether classes still wait for their first turn
         self.reset()
 
     def reset(self) -> None:
@@ -1297,6 +1389,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
     def _generated(self, max_generations):
         """The outputs of `generate`, in the order they go out: the order they are made in
         without a number of outputs asked for, and that of `_ordered` with one."""
+        if self._plain:
+            yield from self._plain_outputs(max_generations)
+            return
         made = self._made(max_generations)
         try:
             if self.desired_solutions is None or not self._order:
@@ -1429,6 +1524,9 @@ class TablaoAlgorithm(GeneticAlgorithm):
         recent_gain = [0.0] * len(sources)
         recent_fresh = [0.0] * len(sources)
         complete = False
+        # Whether the sampler's last turn put something out, and the seconds its turns
+        # without an output took in the first rounds.
+        yielding, lost = True, 0.0
         next_growth = time.monotonic() + _GROW_EVERY
         next_weighing = 0.0
         recent_spent = [0.0] * len(sources)
@@ -1479,6 +1577,14 @@ class TablaoAlgorithm(GeneticAlgorithm):
                     or self._thin_target() is not None)
                 or kinds[i] == "partition" and not self._sampler.spent)] or list(
                     range(len(sources)))
+            # The classes take their first turns ahead of the other sources and of copies: a
+            # run then has an input of every class before a second of any. A class can take
+            # long to yield nothing: once such turns took `_ROUND_LOST` seconds, the sources
+            # share the time after one, until the sampler yields again.
+            rounding = "partition" in kinds and bool(self._first_round())
+            self._rounding = self._sampler.rounding = rounding
+            if rounding and (yielding or lost < _ROUND_LOST):
+                ready = [kinds.index("partition")]
             total = sum(rates[i] for i in ready)
             shares = [max(_MIN_SHARE, r / total) for r in rates]
             pick = min(ready, key=lambda i: recent_spent[i] / shares[i])
@@ -1508,6 +1614,10 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 self._genetic_dry += own
             if draws is not None:
                 draws -= 1
+            if kinds[pick] == "partition":
+                yielding = tree is not None
+                if rounding and not yielding:
+                    lost += own
             if tree is None:
                 # A turn without an output still takes its time from the source's share.
                 taken = time.monotonic() - started
@@ -1525,6 +1635,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 sources_dry += taken
                 continue
             begun[pick] = True
+            known(self._sampler_args[0], tree)
             edges, shape = _profile(tree)
             fresh = shape not in shapes
             shapes.add(shape)
@@ -1564,7 +1675,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
             # most now, whatever they found before.
             self._goal_cost = max(
                 source_seconds / source_goals if source_goals > 0 else math.inf, sources_dry)
-            for variant, edges, shape, fresh in self._variants(tree, copying + credit[pick]):
+            for variant, edges, shape, fresh in (
+                    () if rounding else self._variants(tree, copying + credit[pick])):
                 if draws is not None:
                     if draws <= 0:
                         return
@@ -1672,6 +1784,42 @@ class TablaoAlgorithm(GeneticAlgorithm):
 
                 gc.collect()
 
+    def _first_round(self) -> list[_Class]:
+        """The classes inferred that wait for a turn of the first rounds
+        (`PartitionSampler.waits`), which come before copies and the other sources; none
+        without `round`, or where classes are drawn by weight and take no turns.
+
+        Copies and grafts find options and iteration counts, not classes. From the first
+        output on, a class's output was followed by up to nine copies of itself: with the
+        same seed and 60 seconds the first 10 outputs came from 4 classes on TGA and 7 on
+        WAVE, and from 10 on both once neither was made.
+        """
+        if not self._rounds or self._sampler._weights is not None:
+            return []
+        # The rounds after the first have `_ROUNDS_SECONDS`: where an output takes seconds,
+        # copies cannot wait for them.
+        self._sampler.rounds = self._rounds if self._ran < _ROUNDS_SECONDS else 0
+        return [class_ for class_ in self._sampler._classes if self._sampler.waits(class_)]
+
+    def _plain_outputs(self, max_generations) -> Iterator[DerivationTree]:
+        """The outputs of the partition sampler alone, in the order it makes them (`plain`):
+        no other source, no copies, no classes added during the run and no output kept back as
+        a repeat. A class whose first turns gave nothing has further ones, up to
+        `_ROUND_MISSES`, before any class has a second output."""
+        draws = None if max_generations is None else max_generations * self._population_size
+        sampler = self._sampler
+        sampler.rounds = 0  # one output of each class
+        sampler.rounding = sampler._weights is None
+        outputs = self._partition_outputs()
+        while draws is None or draws > 0:
+            sampler.rounding = sampler.rounding and any(map(sampler.waits, sampler._classes))
+            tree = next(outputs)
+            if draws is not None:
+                draws -= 1
+            if tree is not None:
+                known(self._sampler_args[0], tree)
+                yield tree
+
     def _partition_outputs(self) -> Iterator[DerivationTree | None]:
         """The partition sampler's outputs that meet every hard constraint (None otherwise)."""
         from fandango.evolution.algorithm.tablao.resolvers import local
@@ -1680,8 +1828,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
         while True:
             started = time.monotonic()
             if self._portfolio:
-                local.DEADLINE[0] = started + min(
-                    cap, max(_STEP_LEAST, _STEP_SHARE * self._ran))
+                least = _ROUND_LEAST if self._rounding else _STEP_LEAST
+                local.DEADLINE[0] = started + min(cap, max(least, _STEP_SHARE * self._ran))
             try:
                 tree = self._sampler.step()
             except (FandangoGeneratorError, RecursionError):
@@ -1693,6 +1841,8 @@ class TablaoAlgorithm(GeneticAlgorithm):
                 continue
             finally:
                 local.DEADLINE[0] = None
+            if self._sampler.inference.count_groups:
+                _ungroup(tree, self._sampler_args[0])
             if not (all(_meets(c, tree) for c in self._hard) and self._leaves_match(tree)):
                 self.rejected += 1
                 yield None
@@ -2161,7 +2311,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
             grammar = self._sampler_args[0]
             aimed = None
             try:
-                rules = copy.deepcopy(grammar.rules)
+                rules = copied_rules(grammar.rules)
                 for name, index in key:
                     rule = rules[NonTerminal(name)]
                     assert isinstance(rule, Alternative)
@@ -3067,6 +3217,20 @@ _STEP_CAP_MAX = 90.0
 # 73 seconds of a JPEG run, in which the other sources put out ten outputs a second.
 _STEP_SHARE = 0.25
 _STEP_LEAST = 2.0
+# The same while the classes take their first turns (`_first_round`): a class that misses its
+# turn comes after a second input of the others.
+_ROUND_LEAST = 4.0
+# Inputs each class gives before copies and the other sources, and the seconds of the run after
+# which one is enough. The second input of a class takes other values where the class leaves
+# them free, a copy of the first mostly does not: with one round the first 60 inputs held 29
+# of the evaluation's classes on TGA and 39 on BMP, with two 37 and 44, and a third added none.
+# CBOR's first 100 cover 86% of the alternatives with two rounds and 94% with one.
+_ROUNDS = 2
+_ROUNDS_SECONDS = 30.0
+# Turns a class can miss in the first rounds and still be owed one (`PartitionSampler.waits`),
+# and the seconds all such turns may take before the other sources have turns between them.
+_ROUND_MISSES = 3
+_ROUND_LOST = 20.0
 # Classes `PartitionSampler.grow` may add, and the alternatives each may fix.
 _MAX_GROWN = 64
 _GROWN_CHOICES = 4
@@ -3411,6 +3575,25 @@ class _Parts:
                     continue
                 self.lists.append((node, identifier, iteration, rounds))
                 self.groups.setdefault(identifier, []).extend(rounds.values())
+
+
+def _ungroup(tree: DerivationTree, grammar: Grammar) -> None:
+    """Take the helpers of `count_groups` out of `tree`, in place: their children stand where
+    they stood. With `<array1_counted>` below it, an array of CBOR was no derivation of the
+    rule as written, so neither the options and counts it takes (`goals.py`) nor a copy's
+    moves were found in it."""
+    pending = [tree]
+    while pending:
+        node = pending.pop()
+        children = node.children
+        while any(c.symbol.is_non_terminal and c.symbol not in grammar.rules for c in children):
+            children = [part for c in children for part in (
+                c.children if c.symbol.is_non_terminal and c.symbol not in grammar.rules
+                else [c])]
+        if len(children) != len(node.children) or any(
+                new is not old for new, old in zip(children, node.children, strict=True)):
+            node.set_children(children)
+        pending.extend(node.children)
 
 
 def _fresh_copies(nodes: list[DerivationTree]) -> list[DerivationTree]:

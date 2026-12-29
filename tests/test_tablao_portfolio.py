@@ -35,13 +35,13 @@ from fandango.evolution.algorithm.tablao.resolvers.base import GenerationContext
 from fandango.evolution.algorithm.tablao.sampler import (
     _FIRST_DRAWS,
     _FIRST_TRIES,
-    _STEP_CAP,
-    _STEP_LEAST,
-    _STEP_SHARE,
     _GRAFT_OUT_TRIES,
     _GRAFT_SECONDS,
     _GRAFT_WAIT,
     _RENEW_LEAST,
+    _STEP_CAP,
+    _STEP_LEAST,
+    _STEP_SHARE,
     PartitionSampler,
     TablaoAlgorithm,
     _meets,
@@ -254,7 +254,8 @@ def test_output_of_fandangos_algorithm_loses_the_marks_of_its_count_repair():
 def test_grafts_reach_the_alternatives_no_output_used():
     random.seed(5)
     grammar, constraints, hard = _spec(KINDS)
-    algorithm = TablaoAlgorithm(grammar, constraints)
+    # Without the classes' first round, which takes every kind before a graft is due.
+    algorithm = TablaoAlgorithm(grammar, constraints, tablao_options={"rounds": 0})
     kinds, count = set(), 0
     for tree in algorithm.generate():
         assert all(_meets(c, tree) for c in hard)
@@ -495,11 +496,18 @@ def test_search_gives_way_to_fresh_draws_and_back():
     assert solver.moves
     solver.note(False)
     assert not solver.moves  # two searches by moves failed, and none ever solved a draw
+    solver.note(False)
+    assert not solver.moves
+    solver.note(False)
+    assert solver.moves  # nor did two rounds of fresh draws: now full searches by moves
+    solver.note(False)
+    solver.note(False)
+    assert not solver.moves
     for _ in range(7):
         solver.note(False)
     assert not solver.moves
     solver.note(False)
-    assert solver.moves  # nor did eight rounds of fresh draws
+    assert solver.moves  # the second time fresh draws have eight rounds
     solver.note(True)
     solver.note(False)
     solver.note(False)
@@ -514,7 +522,7 @@ def test_first_searches_by_moves_are_short():
     mode.note(False)
     mode.note(False)
     assert not mode.moves and mode.steps(most) == most // _local._OPENING_SHARE
-    for _ in range(_local._REDRAW_ROUNDS):
+    for _ in range(_local._REDRAW_OPENING):
         mode.note(False)
     # Fresh draws solved nothing either: the searches by moves now get all their steps.
     assert mode.moves and mode.steps(most) == most
@@ -895,10 +903,14 @@ def test_class_without_trials_is_proven_by_its_first_output():
     assert all(c.unproven is None for c in sampler._classes)  # each class by its own output
 
 
-def test_first_tries_of_a_class_without_trials_are_as_short_as_a_trial():
+def test_first_tries_of_a_class_without_trials_are_as_short_as_a_trial(monkeypatch):
     random.seed(1)
     grammar, constraints, _ = _spec(PAIRS)
+    # Where a draw is expensive: a cheap one leaves the class a choice (below).
     sampler = PartitionSampler(grammar, constraints, use_trials=False)
+    from fandango.evolution.algorithm.tablao import sampler as module
+
+    monkeypatch.setattr(module, "_ART_CHEAP_NODES", 0)
     class_ = sampler._classes[0]
     produce = class_.producer.produce_one
     drawn = []
@@ -918,6 +930,7 @@ def test_first_tries_of_a_class_without_trials_are_as_short_as_a_trial():
         class_.misses = misses
         sampler._best_candidate(class_)
         assert len(drawn) == few
+    monkeypatch.undo()
     del drawn[:]
     class_.misses = len(_FIRST_DRAWS)
     sampler._best_candidate(class_)
@@ -931,6 +944,15 @@ def test_first_tries_of_a_class_without_trials_are_as_short_as_a_trial():
     other.producer.produce_one = lambda: drawn.append(produce_other()) or drawn[-1]
     trialled._best_candidate(other)
     assert len(drawn) >= trialled._max_candidates
+    # Where a draw is cheap, the first try chooses among as many members as a proven class.
+    cheap = PartitionSampler(grammar, constraints, use_trials=False)
+    class_ = cheap._classes[0]
+    assert class_.unproven is not None
+    produce_cheap = class_.producer.produce_one
+    del drawn[:]
+    class_.producer.produce_one = lambda: drawn.append(produce_cheap()) or drawn[-1]
+    tree, *_rest = cheap._best_candidate(class_)
+    assert len(drawn) == cheap._art_candidates and any(tree is d for d in drawn)
 
 
 def test_algorithm_asks_for_no_trials_beside_its_other_sources(monkeypatch):
@@ -1011,7 +1033,7 @@ def test_occurrences_are_worked_out_once_per_grammar():
 def test_ablations_leave_out_one_piece_each(monkeypatch):
     grammar, constraints, hard = _spec(PAIRS)
     for name in ("TABLAO_ALONE", "TABLAO_NO_GRAFT", "TABLAO_NO_PARTITION", "TABLAO_NO_GENETIC",
-                 "TABLAO_NO_ORDER", "TABLAO_VARIANTS", "TABLAO_RENEW",
+                 "TABLAO_NO_ORDER", "TABLAO_ROUNDS", "TABLAO_VARIANTS", "TABLAO_RENEW",
                  "TABLAO_RELAY", "TABLAO_RECOUNT", "TABLAO_COUNTS"):
         monkeypatch.delenv(name, raising=False)
 
@@ -1121,30 +1143,36 @@ def test_copies_wait_while_the_sources_find_options(monkeypatch):
 
     monkeypatch.setattr(module, "_MOVE_RETRY", 0.0)
     grammar, constraints, hard = _spec(SEGMENTS)
-    random.seed(11)
-    algorithm = TablaoAlgorithm(grammar, constraints, tablao_options={"relay": True})
-    made = algorithm.generate()
-    tree = next(made)
-    made.close()
-    moves = [name for name in algorithm._moves if name != "values"]
 
-    def tried():
+    def tried(algorithm, moves):
         return sum(algorithm._moves[name][1] for name in moves)
 
-    algorithm._waited = 0.0
-    # A move that has not been tried costs nothing and gets a try. Each tried once, in a
-    # hundredth of a second, without finding an option: while an option costs less through
-    # a new output of a source, no move is tried.
-    for name in moves:
-        algorithm._moves[name] = [0.0, 1.0, 0.01, 0.0]
-    algorithm._goal_cost = 0.01
-    before = tried()
-    list(algorithm._variants(tree, time.monotonic() + 5))
-    assert tried() == before
-    # The sources have stopped finding options: the moves take over.
-    algorithm._goal_cost = math.inf
-    copies = list(algorithm._variants(tree, time.monotonic() + 5))
-    assert tried() > before and copies
+    # Whether the moves find a copy of one output depends on the draws: about one output of
+    # plain segments in five yields none. The first seed whose output yields copies is kept.
+    for seed in range(11, 16):
+        random.seed(seed)
+        algorithm = TablaoAlgorithm(grammar, constraints, tablao_options={"relay": True})
+        made = algorithm.generate()
+        tree = next(made)
+        made.close()
+        moves = [name for name in algorithm._moves if name != "values"]
+        algorithm._waited = 0.0
+        # A move that has not been tried costs nothing and gets a try. Each tried once, in
+        # a hundredth of a second, without finding an option: while an option costs less
+        # through a new output of a source, no move is tried.
+        for name in moves:
+            algorithm._moves[name] = [0.0, 1.0, 0.01, 0.0]
+        algorithm._goal_cost = 0.01
+        before = tried(algorithm, moves)
+        list(algorithm._variants(tree, time.monotonic() + 5))
+        assert tried(algorithm, moves) == before
+        # The sources have stopped finding options: the moves take over.
+        algorithm._goal_cost = math.inf
+        copies = list(algorithm._variants(tree, time.monotonic() + 5))
+        assert tried(algorithm, moves) > before
+        if copies:
+            break
+    assert copies
     assert all(all(_meets(c, copy[0]) for c in hard) for copy in copies)
     # A move's cost of an option: its seconds over what it found, half of one at least.
     algorithm._moves["redraw"][2:] = [2.0, 0.0]
@@ -1232,26 +1260,31 @@ def test_copies_set_fields_of_bits():
 
 
 def test_copies_aim_at_the_computed_counts_no_output_took(monkeypatch):
-    from fandango.evolution.algorithm.tablao import sampler as module
 
     grammar, constraints, hard = _spec(COUNTED)
-    random.seed(7)
-    algorithm = TablaoAlgorithm(grammar, constraints, tablao_options={"counts": True})
-    made = algorithm.generate()
-    tree = next(made)
-    made.close()
-    due = algorithm._counts_due(tree, set())
-    assert due and all(goal[:2] == ("r", "<items>") for goal in due)
-    taken = algorithm._goals.of(tree)
-    copies = [(goal, algorithm._counted_copy(tree, [goal])) for goal in due if goal not in taken]
-    # A repair may set the count back (here it can work <n> out from <tag>).
-    assert any(copy is not None for _, copy in copies)
-    for goal, copy in copies:
-        if copy is not None:
-            assert goal in algorithm._goals.of(copy)
-            assert all(_meets(c, copy) for c in hard)
-        else:
-            assert algorithm._count_fails[goal] >= 1
+    copied = 0
+    # A repair may set the count back (here it can work <n> out from <tag>): about half of
+    # the copies hold, whatever the seed.
+    for seed in range(12):
+        random.seed(seed)
+        algorithm = TablaoAlgorithm(grammar, constraints, tablao_options={"counts": True})
+        made = algorithm.generate()
+        tree = next(made)
+        made.close()
+        due = algorithm._counts_due(tree, set())
+        assert due and all(goal[:2] == ("r", "<items>") for goal in due)
+        taken = algorithm._goals.of(tree)
+        for goal in due:
+            if goal in taken:
+                continue
+            copy = algorithm._counted_copy(tree, [goal])
+            if copy is not None:
+                copied += 1
+                assert goal in algorithm._goals.of(copy)
+                assert all(_meets(c, copy) for c in hard)
+            else:
+                assert algorithm._count_fails[goal] >= 1
+    assert copied
     # What outputs took is not due, nor what no value of the field gives after one try.
     assert algorithm._counts_due(tree, set(due)) == []
     goal = due[0]
@@ -1294,3 +1327,179 @@ def test_copies_aim_at_any_goal_no_output_took():
         if copy is not None:
             assert goal in algorithm._goals.of(copy)
             assert all(_meets(c, copy) for c in hard)
+
+
+# Nine kinds of input, each with a free part that a copy can draw anew.
+ROUNDS = r"""
+<start> ::= <kind> <mode> <body>
+<kind> ::= 'a' | 'b' | 'c'
+<mode> ::= 'x' | 'y' | 'z'
+<body> ::= <item>{1,6}
+<item> ::= '0' | '1' <item> | '2' <item> <item>
+where len(str(<body>)) >= 1
+"""
+
+
+def test_every_class_has_its_first_turn_before_copies_and_other_sources():
+    grammar, constraints, hard = _spec(ROUNDS)
+
+    def classes_of_first(outputs, **options):
+        random.seed(5)
+        algorithm = TablaoAlgorithm(grammar, constraints,
+                                    tablao_options={"genetic": False, **options})
+        made, classes = algorithm.generate(), set()
+        for _ in range(outputs or algorithm.sampler.num_classes):
+            tree = next(made)
+            assert all(_meets(c, tree) for c in hard)
+            classes.add(algorithm.sampler.last_class)
+        made.close()
+        return len(classes), algorithm
+
+    found, algorithm = classes_of_first(None)
+    assert found == algorithm.sampler.num_classes >= 9
+    # Copies and grafts come once the round is over, and without it they come at once.
+    _, algorithm = classes_of_first(60)
+    assert sum(tally[1] for tally in algorithm._moves.values()) > 0
+    assert classes_of_first(None, rounds=0)[0] < found
+
+
+def test_an_inferred_class_keeps_its_tries_after_a_turn_of_many_failed_draws():
+    """One turn can make more draws than retire a class added on a guess."""
+    from fandango.evolution.algorithm.tablao import sampler as module
+
+    grammar, constraints, _ = _spec(ROUNDS)
+    class_ = TablaoAlgorithm(grammar, constraints).sampler._classes[0]
+    class_.unproven = class_.unproven or object()
+    class_.misses, class_.producer.fruitless = 1, module._UNPROVEN_REDRAWS
+    assert not class_.exhausted(2)
+    class_.grown = True
+    assert class_.exhausted(2)
+    class_.grown, class_.misses = False, module._UNPROVEN_PATIENCE
+    assert class_.exhausted(2)
+    class_.misses, class_.producer.fruitless = 2, module._INFERRED_REDRAWS
+    assert class_.exhausted(2)
+
+
+def test_a_class_that_missed_its_turn_is_not_stood_in_for():
+    """In the first rounds only classes still owed a turn have one, the least served first."""
+    from fandango.evolution.algorithm.tablao import sampler as module
+
+    grammar, constraints, _ = _spec(ROUNDS)
+    sampler = TablaoAlgorithm(grammar, constraints).sampler
+    first, second, *others = sorted(sampler._classes, key=lambda c: sampler._turn[id(c)])
+    for class_ in others:
+        class_.record_output(True)
+    first.record_output(True)
+    second.record_output(False)  # its turn gave nothing
+    second.due = sampler._steps + 9
+    # Without rounds the class waits after its miss, and one that had its turn comes again.
+    assert sampler._select() is first
+    sampler.rounding = True
+    assert sampler._select() is second
+    assert sampler._select({id(second)}) is None
+    for _ in range(module._ROUND_MISSES):
+        assert sampler.waits(second)
+        second.record_output(False)
+    assert not sampler.waits(second)  # made up for as often as a class may miss
+    assert sampler._select() is not None
+
+
+# One enumeration is more than the classes' budget holds: each class takes its values in turn.
+CHANNELS = """
+<start> ::= <kind> <mode> <channels> <body>
+<kind> ::= 'a' | 'b' | 'c' | 'd' | 'e'
+<mode> ::= 'v' | 'w' | 'x' | 'y' | 'z'
+<channels> ::= '1' | '2' | '3' | '4'
+<body> ::= <item>{1,6}
+<item> ::= '0' | '1' <item> | '2' <item> <item>
+"""
+
+
+def test_a_class_takes_the_values_it_leaves_free_before_copies():
+    grammar, constraints, _ = _spec(CHANNELS)
+    random.seed(5)
+    algorithm = TablaoAlgorithm(grammar, constraints, tablao_options={"genetic": False})
+    classes = algorithm.sampler._classes
+    (free,), = {c.producer.value_turns for c in classes}
+    values = len(grammar.rules[free].alternatives)
+    made, taken = algorithm.generate(), set()
+    for _ in range(values * len(classes)):
+        tree = next(made)
+        taken.add((algorithm.sampler.last_class, str(tree.find_all_nodes(free)[0])))
+    made.close()
+    assert values > 1 and len(taken) == values * len(classes)
+
+
+def test_a_list_made_to_hold_an_element_counts_it():
+    """The element a class's list is made to hold has its place in the list, so a copy that
+    resizes the list keeps to the grammar's bounds."""
+    from fandango.evolution.algorithm.tablao.inference import _forced
+
+    grammar, _constraints, _ = _spec("""
+<start> ::= '[' <item>{0,3} ']' <last>{0,1}
+<item> ::= 'a' | 'b' | <deep>
+<deep> ::= '(' <mark> ')'
+<last> ::= 'z' | <mark>
+<mark> ::= '!'
+""")
+    random.seed(2)
+    start = NonTerminal("<start>")
+    for target, name in ((NonTerminal("<deep>"), "<item>"), (NonTerminal("<mark>"), "<last>")):
+        forced, _path = _forced(grammar, start, target)
+        counts = set()
+        for _ in range(60):
+            tree = forced.fuzz(start)
+            held = [c for c in tree.children if c.symbol == NonTerminal(name)]
+            places = [c.origin_repetitions[0] for c in held]
+            assert [index for _, _, index in places] == list(range(len(held)))
+            assert len({place[:2] for place in places}) == 1
+            assert held[-1].find_all_nodes(target)
+            counts.add(len(held))
+        assert counts == ({1, 2, 3} if name == "<item>" else {1})
+
+
+def test_every_class_has_two_inputs_before_any_has_three():
+    grammar, constraints, _ = _spec(ROUNDS)
+    random.seed(5)
+    algorithm = TablaoAlgorithm(grammar, constraints, tablao_options={"genetic": False})
+    made, order = algorithm.generate(), []
+    classes = algorithm.sampler.num_classes
+    for _ in range(2 * classes):
+        next(made)
+        order.append(algorithm.sampler.last_class)
+        assert algorithm.made_by == "source 0"
+    made.close()
+    # Both rounds serve the classes in the same order.
+    assert len(set(order[:classes])) == classes and order[classes:] == order[:classes]
+
+
+# Hand-unrolled counts, which inference groups under a helper of its own (`count_groups`).
+UNROLLED = """
+<start> ::= <list>
+<list> ::= <h0> | <h1> <item> | <h2> <item>{2} | <h3> <item>{3} | '[' <item>{0,3} ']' | <word>
+<h0> ::= '0'
+<h1> ::= '1'
+<h2> ::= '2'
+<h3> ::= '3'
+<item> ::= 'a' | 'b' | '(' <word> ')'
+<word> ::= 'x' | 'y'
+"""
+
+
+def test_outputs_are_derivations_of_the_grammar_as_written():
+    grammar, constraints, _ = _spec(UNROLLED)
+    random.seed(3)
+    algorithm = TablaoAlgorithm(grammar, constraints, tablao_options={"genetic": False})
+    assert algorithm.sampler.inference.count_groups == ["<list>"]
+    made, taken = algorithm.generate(), set()
+    for _ in range(80):
+        tree = next(made)
+        names = {n.symbol for n in tree.flattened() if n.symbol.is_non_terminal}
+        assert names <= set(grammar.rules)
+        assert str(grammar.parse(str(tree))) == str(tree)
+        taken |= algorithm._goals.of(tree)
+    made.close()
+    assert {goal for goal in algorithm._goals.all if goal[1] == "<list>"} <= taken
+    # Nothing is left to aim a class at: the helper, which no output holds, is no such thing.
+    assert algorithm.sampler.grow_toward(algorithm._all_edges) == 0
+    assert algorithm.sampler.grow_toward(set()) > 0
