@@ -70,14 +70,19 @@ class IoEvaluator(Evaluator):
         return evaluation
 
     def _evaluate_constraints(
-        self, individual: DerivationTree, constraints: Sequence[Constraint]
+        self,
+        individual: DerivationTree,
+        constraints: Sequence[Constraint],
+        repetitions_present: Optional[set[str]] = None,
     ) -> tuple[float, list[FailingTree], Suggestion]:
         if (
             self._mounted_packet is None
             or not constraints
             or not isinstance(self._mounted_packet.symbol, NonTerminal)
         ):
-            return super()._evaluate_constraints(individual, constraints)
+            return super()._evaluate_constraints(
+                individual, constraints, repetitions_present
+            )
         scoped: dict[ConstraintScope, list[Constraint]] = {
             scope: [] for scope in ConstraintScope
         }
@@ -91,10 +96,15 @@ class IoEvaluator(Evaluator):
         crossing_constraints = scoped[ConstraintScope.CROSSING]
         unrelated_constraints = scoped[ConstraintScope.UNRELATED]
         message_fitness, message_failing, message_suggestion = (
-            super()._evaluate_constraints(self._mounted_packet, inside_constraints)
+            # A repetition absent from the whole tree is absent from the packet as well.
+            super()._evaluate_constraints(
+                self._mounted_packet, inside_constraints, repetitions_present
+            )
         )
         session_fitness, session_failing, session_suggestion = (
-            self._evaluate_crossing_constraints(individual, crossing_constraints)
+            self._evaluate_crossing_constraints(
+                individual, crossing_constraints, repetitions_present
+            )
         )
         fitness = (
             message_fitness * len(inside_constraints)
@@ -108,7 +118,10 @@ class IoEvaluator(Evaluator):
         )
 
     def _evaluate_crossing_constraints(
-        self, individual: DerivationTree, constraints: Sequence[Constraint]
+        self,
+        individual: DerivationTree,
+        constraints: Sequence[Constraint],
+        repetitions_present: Optional[set[str]] = None,
     ) -> tuple[float, list[FailingTree], Suggestion]:
         """Evaluates a forall over instances of a symbol only on the instances that contain or lie inside the
         mounted packet. Meaning all instances along the parents of the mounted packet."""
@@ -119,9 +132,13 @@ class IoEvaluator(Evaluator):
             if self._constraint_scopes.per_instance_search_scope(constraint) is not None
         ]
         if not per_instance:
-            return super()._evaluate_constraints(individual, constraints)
+            return super()._evaluate_constraints(
+                individual, constraints, repetitions_present
+            )
         fitness, failing_trees, suggestion = super()._evaluate_constraints(
-            individual, [c for c in constraints if c not in per_instance]
+            individual,
+            [c for c in constraints if c not in per_instance],
+            repetitions_present,
         )
         fitness *= len(constraints) - len(per_instance)
         suggestions = [suggestion]
