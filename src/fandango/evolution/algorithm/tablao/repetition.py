@@ -25,12 +25,12 @@ Key entry points:
 
 from __future__ import annotations
 
-import copy
 import random
 from collections.abc import Iterator
 
 from fandango.errors import FandangoValueError
 from fandango.evolution.algorithm.tablao.counting import _single_character
+from fandango.evolution.algorithm.tablao.lift import copied_rules
 from fandango.language.grammar.grammar import Grammar
 from fandango.language.grammar.nodes.alternative import Alternative
 from fandango.language.grammar.nodes.concatenation import Concatenation
@@ -180,7 +180,7 @@ def stratify_counts(grammar: Grammar, constraints=(), residual: frozenset[str] =
         if not isinstance(constraint, (ForallConstraint, ExistsConstraint))
         and hasattr(constraint, "get_access_points")
     ]
-    rules = copy.deepcopy(grammar.rules)
+    rules = copied_rules(grammar.rules)
     for symbol in list(rules):
         rules[symbol] = _stratified(rules[symbol], grammar, coupled, residual, symbol.name())
     stratified = Grammar(

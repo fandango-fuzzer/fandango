@@ -75,6 +75,8 @@ DEFAULT_MAX_STEPS = 2000
 # specification change over to the other way (`SearchMode`).
 _MOVE_TRIALS = 2
 _REDRAW_ROUNDS = 8
+# Rounds of fresh draws before the first full searches by moves.
+_REDRAW_OPENING = 2
 # The share of its steps that a search by moves gets before either way has solved a draw
 # (`SearchMode.steps`).
 _OPENING_SHARE = 4
@@ -203,6 +205,11 @@ class SearchMode:
     constraints are written the same way; some of them may have no member at all, so a
     few failures are not held against fresh draws.
 
+    The first time fresh draws give way after `_REDRAW_OPENING` rounds, as the moves before
+    them were short: on TGA two short searches failed by chance, and none of the fresh draws
+    held. With eight rounds of them the 28 classes took 23 seconds for their first turns and
+    6 missed theirs, with two rounds 15 seconds and 3 (means of three seeds).
+
     The first searches by moves are short (`steps`): where they solve a draw they do so
     within a few hundred steps (OGG, 200 to 400), and where fresh draws are the way the
     two full searches that showed it took the first seconds of every run (2.8 on PHP, 4
@@ -210,7 +217,10 @@ class SearchMode:
     had their rounds without solving one.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, switches: bool = True) -> None:
+        """With `switches` off every search is a full one by moves (`PartitionSampler`'s
+        `plain`)."""
+        self.switches = switches
         self.moves = True
         self.solved_by = {True: 0, False: 0}
         self.failed = 0
@@ -219,7 +229,7 @@ class SearchMode:
 
     def steps(self, most: int) -> int:
         """The steps a search by moves gets of its `most`."""
-        if self.solved_by[True] or self.returned:
+        if not self.switches or self.solved_by[True] or self.returned:
             return most
         return max(1, most // _OPENING_SHARE)
 
@@ -229,8 +239,9 @@ class SearchMode:
             self.failed = 0
             return
         self.failed += 1
-        if not self.solved_by[self.moves] and self.failed >= (
-                _MOVE_TRIALS if self.moves else _REDRAW_ROUNDS):
+        if self.switches and not self.solved_by[self.moves] and self.failed >= (
+                _MOVE_TRIALS if self.moves
+                else _REDRAW_ROUNDS if self.returned else _REDRAW_OPENING):
             self.returned = self.returned or not self.moves
             self.moves = not self.moves
             self.failed = 0

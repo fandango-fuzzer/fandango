@@ -21,6 +21,15 @@ block:
 
 Any other rule, and any value these do not fit, goes to the parser as before. The trees are
 the parser's: the same nodes, leaves and repetition origins.
+
+The block also keeps the sources of generated values. Fandango holds beside a generator's
+output the trees it was made from, and works them out again, by the inverse generator and the
+parser, for every such output in a part of a tree that is replaced. A copy of a PNG that has one
+text chunk more replaces the whole file, and the scanlines behind its unchanged image data were
+parsed again: 464 bytes under a rule of optional passes took the parser over 10 seconds, and
+runs of a minute stood still for half of it. `known` notes the sources of an output's generated
+values, and a value noted gets a copy of them in place of a parse. They are also the sources the
+value was made from, where a parse gives some derivation of an ambiguous rule.
 """
 
 from __future__ import annotations
@@ -31,6 +40,9 @@ import re._parser as _regex_parser  # type: ignore[import-not-found]
 from collections.abc import Callable, Iterator
 from typing import Any
 
+from cachetools import LRUCache
+
+from fandango.evolution.algorithm.tablao.caches import FitnessCache, parsed_cache
 from fandango.evolution.algorithm.tablao.fold import regex_width
 from fandango.language.grammar import ParsingMode
 from fandango.language.grammar.grammar import Grammar
@@ -53,6 +65,12 @@ _Step = tuple[NonTerminal, _Check, Repetition | None, int, int | float]
 # `Grammar.parse` as it was before the first open block, and the blocks open.
 _parser: Callable[..., DerivationTree | None] | None = None
 _open = 0
+# `Grammar.derive_sources` likewise, and per generator and value it made the generator (held so
+# that its id stays its own) and the value's sources. Bounded by the nodes of the sources.
+_deriver: Callable[..., list[DerivationTree]] | None = None
+_SOURCE_NODES = 100_000
+_sources: LRUCache = LRUCache(
+    _SOURCE_NODES, getsizeof=lambda kept: 1 + sum(int(tree.size()) for tree in kept[1]))
 
 
 @contextlib.contextmanager
@@ -62,10 +80,12 @@ def direct() -> Iterator[None]:
     `Grammar.parse` is the class's, so the blocks count themselves, as `collector.paced`
     does: the first one opened puts the direct way in and the last one closed takes it out.
     """
-    global _parser, _open
+    global _parser, _deriver, _open
     if _open == 0:
         _parser = Grammar.parse
         Grammar.parse = _parse  # type: ignore[method-assign]
+        _deriver = Grammar.derive_sources
+        Grammar.derive_sources = _derive_sources  # type: ignore[method-assign]
     _open += 1
     try:
         yield
@@ -75,6 +95,47 @@ def direct() -> Iterator[None]:
             if Grammar.parse is _parse:
                 Grammar.parse = _parser  # type: ignore[method-assign,assignment]
             _parser = None
+            if Grammar.derive_sources is _derive_sources:
+                Grammar.derive_sources = _deriver  # type: ignore[method-assign,assignment]
+            _deriver = None
+            _sources.clear()
+
+
+def _source_key(grammar: Grammar, node: DerivationTree) -> tuple[int, Any] | None:
+    """What the sources of `node` are kept under, or None if its value has no bytes."""
+    try:
+        return id(grammar.generators[node.symbol]), node.to_bytes()  # type: ignore[index]
+    except Exception:
+        return None
+
+
+def known(grammar: Grammar, tree: DerivationTree) -> None:
+    """Note the sources of the generated values in `tree`, an output that holds."""
+    if not grammar.generators or _open == 0:
+        return
+    pending = [tree]
+    while pending:
+        node = pending.pop()
+        if node.sources and node.symbol in grammar.generators:
+            key = _source_key(grammar, node)
+            if key is not None:
+                with contextlib.suppress(ValueError):  # larger than all that is kept
+                    _sources[key] = (grammar.generators[node.symbol],  # type: ignore[index]
+                                     node.sources)
+        pending.extend(node.children)
+
+
+def _derive_sources(self: Grammar, tree: DerivationTree) -> list[DerivationTree]:
+    assert _deriver is not None
+    kept = None
+    if _sources and tree.symbol in self.generators and self.is_use_generator(tree):
+        kept = _sources.get(_source_key(self, tree))
+    if kept is None:
+        return _deriver(self, tree)
+    sources = [source.deepcopy(copy_parent=False) for source in kept[1]]
+    for source in sources:
+        source._parent = tree
+    return sources
 
 
 def _parse(self: Grammar, word: Any, start: str | NonTerminal = "<start>",
@@ -86,6 +147,9 @@ def _parse(self: Grammar, word: Any, start: str | NonTerminal = "<start>",
         if tree is not None:
             return tree
     assert _parser is not None
+    compiled = self._parser
+    if not isinstance(compiled._cache, FitnessCache):
+        compiled._cache = parsed_cache()  # type: ignore[assignment]
     return _parser(self, word, start, mode, hookin_parent, include_controlflow)
 
 

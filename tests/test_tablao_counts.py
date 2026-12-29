@@ -194,3 +194,69 @@ def test_infeasible_alternative_gets_no_class():
         assert all(_meets(c, tree) for c in hard)
         assert len(str(tree)) == 3
     assert not any("<header>#1" in label for label in sampler.labels)
+
+
+# Two classes by the kind of the frame, both with a bounded list and a computed count.
+SHARED = r"""
+<start> ::= <kind> <count> <item>{int(<count>)} <mark>{0,3}
+<kind> ::= 'a' | 'b'
+<count> ::= '1' | '2' | '3'
+<item> ::= 'x' | 'y'
+<mark> ::= '+' <item> | '-' <item>
+"""
+
+
+def _nodes_of(rules):
+    found, waiting = {}, list(rules.values())
+    while waiting:
+        node = waiting.pop()
+        if id(node) not in found:
+            found[id(node)] = node
+            waiting += node.children()
+    return found
+
+
+def test_a_copy_of_the_rules_shares_no_node():
+    """Fandango's nodes return themselves on `deepcopy`, so the classes need this copy."""
+    from fandango import Fandango
+    from fandango.evolution.algorithm.tablao.lift import copied_rules
+    from fandango.language.grammar.nodes.repetition import Repetition
+
+    rules = Fandango(SHARED, use_cache=False, use_stdlib=False).grammar.rules
+    first, second = copied_rules(rules), copied_rules(rules)
+    written, one, two = _nodes_of(rules), _nodes_of(first), _nodes_of(second)
+    assert len(written) == len(one) == len(two)
+    assert not written.keys() & one.keys() and not one.keys() & two.keys()
+    assert {s: r.format_as_spec() for s, r in first.items()} == {
+        s: r.format_as_spec() for s, r in rules.items()}
+    counted = [n for n in one.values() if isinstance(n, Repetition) and n.bounds_constraint]
+    # A computed count is repaired with the copy it belongs to.
+    assert len(counted) == 1 and counted[0].bounds_constraint.repetition_node is counted[0]
+    # Two copies number their derivations apart: a tree may hold parts drawn from both.
+    assert len({n.iteration for n in [*one.values(), *two.values()]
+                if isinstance(n, Repetition)}) == 2
+
+
+def test_counting_a_class_first_leaves_every_other_grammar_as_it_was():
+    from fandango import Fandango
+    from fandango.evolution.algorithm.tablao.repetition import CountedRepetition, stratify_counts
+
+    def counted(grammar):
+        return sum(isinstance(n, CountedRepetition) for n in _nodes_of(grammar.rules).values())
+
+    grammar = Fandango(SHARED, use_cache=False, use_stdlib=False).grammar
+    assert counted(stratify_counts(grammar)) == 1
+    assert counted(grammar) == 0
+    # A class whose constraints read the marks keeps Fandango's count, whatever another did.
+    assert counted(stratify_counts(grammar, residual=frozenset({"<mark>"}))) == 0
+
+
+def test_parsers_keep_equal_sets_of_first_characters_once():
+    from fandango import Fandango
+
+    grammar = Fandango("<start> ::= <a> | <b> <c>\n<a> ::= <d> 'x'\n<b> ::= <d> 'y'\n"
+                       "<c> ::= <d>\n<d> ::= r'[a-z]'\n",
+                       use_cache=False, use_stdlib=False).grammar
+    assert grammar.parse("qx") is not None and grammar.parse("5x") is None
+    sets = [c for c, _ in grammar._parser._iter_parser._compiler._first_characters.values() if c]
+    assert len(sets) > 4 and len({id(s) for s in sets}) == len(set(sets))

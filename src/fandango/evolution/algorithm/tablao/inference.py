@@ -75,7 +75,6 @@ outputs are reported.
 
 from __future__ import annotations
 
-import copy
 import dataclasses
 import math
 import random
@@ -88,7 +87,7 @@ from fandango.constraints.soft import SoftValue
 from fandango.evolution.algorithm.tablao.analyzer import ConstraintAnalyzer, Mode
 from fandango.evolution.algorithm.tablao.decompose import MAX_ENUMERATION
 from fandango.evolution.algorithm.tablao.fold import _min_occurrences, fold_mode
-from fandango.evolution.algorithm.tablao.lift import lift
+from fandango.evolution.algorithm.tablao.lift import copied_node, copied_rules, lift
 from fandango.evolution.algorithm.tablao.plan import GenerationPlan
 from fandango.evolution.algorithm.tablao.planner import Planner
 from fandango.evolution.algorithm.tablao.producer import Producer
@@ -1263,7 +1262,7 @@ def count_groups(grammar: Grammar) -> tuple[Grammar, dict[str, tuple[int, int, i
                 or len(headers) != len(members) or len(members) == len(rule.alternatives)):
             continue
         if rules is None:
-            rules = copy.deepcopy(grammar.rules)
+            rules = copied_rules(grammar.rules)
         rule = rules[symbol]
         helper = NonTerminal(f"<{symbol.name()[1:-1]}_counted>")
         rules[helper] = Alternative([rule.alternatives[i] for i in members],
@@ -1329,7 +1328,7 @@ def _case_tests(constraints) -> dict[NonTerminal, int]:
 
 def specialize(grammar: Grammar, symbol: NonTerminal, index: int) -> Grammar:
     """A copy of `grammar` whose `symbol` always takes its `index`-th alternative."""
-    rules = copy.deepcopy(grammar.rules)
+    rules = copied_rules(grammar.rules)
     rules[symbol] = rules[symbol].alternatives[index]
     specialized = Grammar(
         grammar.grammar_settings,
@@ -1347,7 +1346,7 @@ def restrict(grammar: Grammar, symbol: NonTerminal, indices: list[int]) -> Gramm
     """A copy of `grammar` whose `symbol` takes only its alternatives `indices`."""
     if len(indices) == 1:
         return specialize(grammar, symbol, indices[0])
-    rules = copy.deepcopy(grammar.rules)
+    rules = copied_rules(grammar.rules)
     rule = rules[symbol]
     rules[symbol] = Alternative([rule.alternatives[i] for i in indices],
                                 rule._grammar_settings, id=rule.id)
@@ -1549,7 +1548,7 @@ def families(grammar: Grammar, start: NonTerminal) -> list[list[NonTerminal]]:
 
 def _specialize_all(grammar: Grammar, symbols: list[NonTerminal], index: int) -> Grammar:
     """A copy of `grammar` whose `symbols` all take their `index`-th alternative."""
-    rules = copy.deepcopy(grammar.rules)
+    rules = copied_rules(grammar.rules)
     for symbol in symbols:
         rules[symbol] = rules[symbol].alternatives[index]
     return _copy(grammar, rules)
@@ -1913,10 +1912,43 @@ def absent(grammar: Grammar, symbols: frozenset, start: NonTerminal) -> Grammar 
             node.nodes = [prune(child) for child in node.nodes]
         return node
 
-    rules = copy.deepcopy(grammar.rules)
+    rules = copied_rules(grammar.rules)
     for symbol in productive:
         rules[symbol] = prune(rules[symbol])
     return _copy(grammar, rules)
+
+
+class HoldingRepetition(Concatenation):
+    """A repetition whose last element is drawn from `inner`, a narrowed copy of its element.
+
+    That element has its place in the repetition, as the others do. Without one, a copy that
+    resizes the list (`TablaoAlgorithm._resize`) counts one element too few and can add one
+    more than the grammar allows: one CBOR output in 2,000 had an array or a map of five, and
+    no constraint speaks of the grammar's bounds."""
+
+    def __init__(self, original: Repetition, inner: Node) -> None:
+        nodes = [inner]
+        if original.max > 1:
+            rest = Repetition(original.node, original._grammar_settings, id=original.id,
+                              min_=max(original.min - 1, 0), max_=original.max - 1)
+            nodes = [rest, inner]
+        super().__init__(nodes, original._grammar_settings, id=original.id)
+        # The number of the latest derivation, as a repetition has one.
+        self.iteration = original.iteration
+
+    def fuzz(self, parent, grammar, max_nodes=100, in_message=False) -> None:
+        before = len(parent.children)
+        self.iteration += 1
+        if len(self.nodes) > 1:
+            self.nodes[0].iteration = self.iteration - 1  # it counts up as it derives
+        super().fuzz(parent, grammar, max_nodes, in_message)
+        index = 0
+        for child in parent.children[before:]:
+            origin = child.origin_repetitions[0] if child.origin_repetitions else None
+            if origin is not None and origin[:2] == (self.id, self.iteration):
+                index = origin[2] + 1
+            else:
+                child.origin_repetitions.insert(0, (self.id, self.iteration, index))
 
 
 def _forced(grammar: Grammar, start: NonTerminal,
@@ -1954,14 +1986,10 @@ def _forced(grammar: Grammar, start: NonTerminal,
             node.alternatives = kept
             return node
         if isinstance(node, Repetition):
-            inner = holding(copy.deepcopy(node.node), symbol)
+            inner = holding(copied_node(node.node), symbol)
             if inner is None:
                 return None
-            if node.max <= 1:
-                return inner
-            rest = Repetition(node.node, node._grammar_settings, id=node.id,
-                              min_=max(node.min - 1, 0), max_=node.max - 1)
-            return Concatenation([rest, inner], node._grammar_settings, id=node.id)
+            return HoldingRepetition(node, inner)
         if isinstance(node, Concatenation):
             for position, child in enumerate(node.nodes):
                 inner = holding(child, symbol)
@@ -1970,7 +1998,7 @@ def _forced(grammar: Grammar, start: NonTerminal,
                     return node
         return None
 
-    rules = copy.deepcopy(grammar.rules)
+    rules = copied_rules(grammar.rules)
     for symbol, nxt in zip(path, path[1:]):
         forced = holding(rules[symbol], nxt)
         if forced is None:
@@ -2555,7 +2583,7 @@ def infer_partition(
                 decided = set(found) if decided is None else decided & set(found)
             if not decided:
                 break
-            rules = copy.deepcopy(g.rules)
+            rules = copied_rules(g.rules)
             for symbol, index in decided:
                 rules[symbol] = rules[symbol].alternatives[index]
             g = _copy(g, rules)

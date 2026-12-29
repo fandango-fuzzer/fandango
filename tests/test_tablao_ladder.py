@@ -1,5 +1,7 @@
 """Trees built without the parser for ladders and leaves (`tablao/ladder.py`)."""
 
+import random
+
 import pytest
 
 from fandango import Fandango
@@ -152,3 +154,47 @@ def test_outputs_match_the_lookarounds_of_their_rules():
     assert len(solutions) == 4
     # Unchecked, a draw of n marks is free of the letter with probability (2 / 3) ** n.
     assert all(set(str(solution)) <= {"b", "c"} for solution in solutions)
+
+
+# A value made from drawn parts by a generator, and the parts read back from it. The body's
+# rule is ambiguous: a parse of "aab" may split it otherwise than it was drawn.
+SOURCED = r"""
+<start> ::= <mark>{1,3} <packed>
+<mark> ::= '+' | '-'
+<packed> ::= r'[a-c]+z' := pack(str(<body>))
+<body> ::= <part>{1,4} := unpack(str(<packed>))
+<part> ::= <letter>{1,3}
+<letter> ::= 'a' | 'b' | 'c'
+
+def pack(body):
+    return body + 'z'
+
+def unpack(packed):
+    return packed[:-1]
+"""
+
+
+def test_a_copy_keeps_the_sources_of_a_generated_value():
+    """A part that is replaced has its generated values' sources worked out again, by a parse
+    that is slow and may differ; noted, they are the ones the value was made from."""
+    from fandango.evolution.algorithm.tablao.ladder import known
+
+    random.seed(4)
+    grammar = Fandango(SOURCED, use_cache=False, use_stdlib=False).grammar
+    packed = NonTerminal("<packed>")
+    with direct():
+        for _ in range(20):
+            tree = grammar.fuzz()
+            source = tree.find_all_nodes(packed)[0].sources[0]
+            drawn = [str(part) for part in source.children]
+            known(grammar, tree)
+            whole = tree.deepcopy(copy_children=True, copy_parent=False, copy_params=False)
+            copy_ = tree.replace_multiple(grammar, [(tree, whole)])
+            again = copy_.find_all_nodes(packed)[0]
+            assert str(copy_) == str(tree) and again.sources[0] is not source
+            assert [str(part) for part in again.sources[0].children] == drawn
+            assert again.sources[0].parent is again
+    # Outside the block Fandango derives them itself, and nothing noted is left.
+    from fandango.evolution.algorithm.tablao import ladder
+
+    assert not ladder._sources and Grammar.derive_sources is not ladder._derive_sources

@@ -28,14 +28,19 @@ from __future__ import annotations
 
 import ast
 import copy
+import itertools
 import re
+from collections.abc import Mapping
 
 from fandango.constraints.constraint import Constraint
 from fandango.constraints.soft import SoftValue
+from fandango.evolution.algorithm.tablao.caches import FitnessCache
 from fandango.language.grammar.grammar import Grammar
 from fandango.language.grammar.nodes.alternative import Alternative
+from fandango.language.grammar.nodes.concatenation import Concatenation
 from fandango.language.grammar.nodes.node import Node
 from fandango.language.grammar.nodes.non_terminal import NonTerminalNode
+from fandango.language.grammar.nodes.repetition import Repetition
 from fandango.language.grammar.nodes.terminal import TerminalNode
 from fandango.language.symbols.non_terminal import NonTerminal
 from fandango.language.symbols.terminal import Terminal
@@ -178,7 +183,7 @@ def _inline_literal_helpers(grammar: Grammar, rules, constraints, lifted: list[s
         if None in values or len(set(texts)) != len(texts):
             continue
         if rules is None:
-            rules = copy.deepcopy(grammar.rules)
+            rules = copied_rules(grammar.rules)
             source = rules
         for alternative, value in zip(rule.alternatives, values, strict=True):
             if value is not alternative:
@@ -228,7 +233,7 @@ def lift(grammar: Grammar, constraints: list[Constraint | SoftValue]
             kept.append(constraint)
         if not replaced:
             continue
-        rules = rules if rules is not None else copy.deepcopy(grammar.rules)
+        rules = rules if rules is not None else copied_rules(grammar.rules)
         rules[symbol] = (allowed[0] if len(allowed) == 1 else
                          Alternative(allowed, settings, id=getattr(current, "id", None)))
         lifted.append(symbol.name())
@@ -236,6 +241,58 @@ def lift(grammar: Grammar, constraints: list[Constraint | SoftValue]
     if rules is None:
         return grammar, kept, lifted
     return _with_rules(grammar, rules), kept, lifted
+
+
+# Numbers the copies of a grammar's rules (`copied_rules`).
+_COPIES = itertools.count(1)
+
+
+def copied_rules(rules: Mapping[NonTerminal, Node]) -> dict[NonTerminal, Node]:
+    """A copy of a grammar's rules that shares no node with them.
+
+    `copy.deepcopy` does not give one: a Fandango node returns itself (`Node.__deepcopy__`).
+    A class narrows its own grammar, some of it in place, and priming a grammar writes each
+    node's distance to completion, so on shared nodes the classes would narrow and prime one
+    another: every class of BMP drew its run-length data at full size because the first class
+    does, and the parser then took seconds and gigabytes on it.
+    """
+    memo: dict[int, Node] = {}
+    # Fandango tells the derivations of a repetition apart by its id and a number the node
+    # counts up. A tree can hold parts drawn from several copies, so each counts from a
+    # number of its own (below it lie the originals' and `sampler._INSTANCES`).
+    first = next(_COPIES) << 48
+    return {symbol: _copied(rule, memo, first) for symbol, rule in rules.items()}
+
+
+def copied_node(node: Node) -> Node:
+    """A copy of a node and of those below it (`copied_rules`)."""
+    return _copied(node, {}, next(_COPIES) << 48)
+
+
+def _copied(node: Node, memo: dict[int, Node], first: int) -> Node:
+    known = memo.get(id(node))
+    if known is not None:
+        return known
+    copied = memo[id(node)] = copy.copy(node)
+    if isinstance(copied, Alternative):
+        copied.alternatives = [_copied(n, memo, first) for n in copied.alternatives]
+    elif isinstance(copied, Concatenation):
+        copied.nodes = [_copied(n, memo, first) for n in copied.nodes]
+    elif isinstance(copied, Repetition):
+        copied.node = _copied(copied.node, memo, first)
+        copied.iteration = first
+        if copied.bounds_constraint is not None:
+            # A computed count belongs to its repetition: it is repaired with that node.
+            bounds = copied.bounds_constraint = copy.copy(copied.bounds_constraint)
+            bounds.repetition_node = copied
+            bounds.cache = FitnessCache()
+    else:
+        # The notes of `_inline_literal_helpers`.
+        for note in ("helper", "literal"):
+            other = getattr(copied, note, None)
+            if isinstance(other, Node):
+                setattr(copied, note, _copied(other, memo, first))
+    return copied
 
 
 def _with_rules(grammar: Grammar, rules) -> Grammar:
