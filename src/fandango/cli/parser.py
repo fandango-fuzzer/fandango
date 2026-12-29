@@ -186,7 +186,7 @@ def _get_algorithm_parser() -> argparse.ArgumentParser:
         choices=["simple", "tablao"],
         default=None,
         help="Generation algorithm: 'simple' (Fandango's genetic algorithm, the default) or "
-        "'tablao' (specification-based partition testing: inputs built class by class from a partition "
+        "'tablao' (language-based partition testing: inputs built class by class from a partition "
         "inferred from the specification).",
     )
     algorithm_group.add_argument(

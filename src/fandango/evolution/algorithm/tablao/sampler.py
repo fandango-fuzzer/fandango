@@ -1113,6 +1113,13 @@ class PartitionSampler:
         return tree, unseen, key, features, None
 
 
+# The sources beyond the paper's algorithm: with one of these options, or TABLAO_EXTRAS=1,
+# Fandango's genetic algorithm takes turns with the partition sampler, and copies and grafts of
+# earlier outputs come between.
+_EXTRAS = frozenset({"portfolio", "genetic", "variants", "grow", "graft", "guide", "partition",
+                     "order", "rounds", "relay", "recount", "counts", "renew"})
+
+
 class TablaoAlgorithm(GeneticAlgorithm):
     """GeneticAlgorithm adapter for the partition sampler, selected with
     `--algorithm tablao`.
@@ -1137,10 +1144,14 @@ class TablaoAlgorithm(GeneticAlgorithm):
         if random_seed is not None:
             random.seed(random_seed)
         self._population_size = max(1, population_size)
-        # `tablao_options`: `PartitionSampler` keyword overrides (ablation arms only).
+        # `tablao_options`: `PartitionSampler` keyword overrides (the evaluation's ablations).
         self._sampler_args = (grammar, constraints, start_symbol, dict(tablao_options or {}))
         self._hard = [c for c in constraints if isinstance(c, Constraint)]
         options = dict(tablao_options or {})
+        # `plain`, the default: the partition sampler alone, as the paper describes it
+        # (`_plain_outputs`). `_EXTRAS` turn on the sources below, each off with its own option.
+        self._plain = bool(options.setdefault(
+            "plain", not (_EXTRAS & options.keys() or os.environ.get("TABLAO_EXTRAS"))))
         self._variants_per_output = options.pop(
             "variants", int(os.environ.get("TABLAO_VARIANTS", _VARIANTS)))
         # With `portfolio` Fandango's own algorithm takes turns with the partition sampler.
@@ -1180,8 +1191,6 @@ class TablaoAlgorithm(GeneticAlgorithm):
         self._renew = options.pop("renew", os.environ.get("TABLAO_RENEW", ""))
         if self._renew not in ("", "fresh", "seeded"):
             raise ValueError(f"renew must be '', 'fresh' or 'seeded', not {self._renew!r}")
-        # `plain`: the partition sampler alone, as the paper describes it (`_plain_outputs`).
-        self._plain = bool(options.get("plain"))
         if self._plain:
             self._portfolio = self._grow = self._graft = False
             self._variants_per_output = 0
