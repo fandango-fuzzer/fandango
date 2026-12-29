@@ -114,39 +114,35 @@ average 2000 tree nodes or more. One `random.seed` fixes a run.
 
 ## Options and ablations
 
-Every component is on by default; each option turns one off, and the evaluation's arms
-(`TABLAO_ABLATIONS`, `harness/arms.py`) do exactly that. Two of them are main arms of the
-evaluation: `tablao-noturns`, Tablao without turns, the baseline with the same inferred
-classes, construction and candidate choice, and `tablao-nopartition`, Tablao without a
-partition, the same construction with the whole specification as one class. The others are
-ablations.
+Every component is on by default, and each option turns one off. Pass them to `PartitionSampler`,
+or to `fuzz()` as `tablao_options={"use_turns": False}`.
 
-| option | arm | component |
-|---|---|---|
-| `max_classes=1`, `max_modes=1`, `use_value_turns=False` | `tablao-nopartition` | the partition: the whole specification is one class, so each input's class is left to chance and adaptive random testing spreads the inputs over the whole space |
-| `use_turns=False` | `tablao-noturns` | turns: each input's class is drawn by chance with the probability Fandango's grammar fuzzer gives it (`natural_weights`), no class retires, and the enumerations a class leaves free stay to chance |
-| `use_fold=False` | `tablao-nofold` | partial evaluation of modes |
-| `use_local_search=False` | `tablao-nolocal` | local search (re-fuzzing instead) |
-| `use_art=False` | `tablao-noart` | value distance in candidate choice (structural novelty instead) |
-| `use_count_weights=False` | `tablao-nocount` | counted alternatives |
-| `use_pairwise=False` | `tablao-nopairwise` | pairwise selection beyond the budget |
-| `use_repetitions=False` | `tablao-norepeat` | counts drawn from their bounds |
-| `use_presence=False` | `tablao-nopresence` | the deepest level of nesting as a category |
-| `use_optional=False` | `tablao-nooptional` | optional parts and enumerations of a first occurrence as categories |
-| `use_slots=False` | `tablao-noslots` | the richest level of structure parallel slots hold as a category |
-| `use_families=False` | `tablao-nofamilies` | a choice of numbered sibling copies (`<entry1>` to `<entry4>`) split by the alternative every copy takes |
-| `use_forms=False` | `tablao-noforms` | whether some value takes a marked form every level offers, as a category |
-| `use_homogeneous=False` | `tablao-nohomogeneous` | homogeneous repeated choices (first occurrence instead) |
-| `use_tokens=False` | `tablao-notokens` | lexical repeated choices last, and alone under the half-budget rule |
-| `use_cases=False` | `tablao-nocases` | folding over a field's few literal values case by case |
-| `use_members=False` | `tablao-nomembers` | memberships that folding leaves plain as modes |
-| `use_lift=False` | `tablao-nolift` | enumerating constraints moved into the grammar before inference |
-| `use_value_turns=False` | `tablao-novalueturns` | small enumerations a class leaves unsplit take their values in turn within it |
-| `use_values=False` | `tablao-novalues` | a choice that selects a value (a width, a count, a spelling) ranked with the enumerations |
-| `use_counts=False` | `tablao-nocounts` | a hand-unrolled repetition grouped into one structure whose count is drawn inside it |
-| `use_run_memory=False` | `tablao-norunmemory` | a class's candidates before its first output measured against the run's latest outputs |
-| `use_blocked_turns=False` | `tablao-noblockedturns` | the categories the budget blocks take turns within each class |
-| `max_classes=16`, `64` | `tablao-budget16`, `tablao-budget64` | class budget (default 32, raised to the largest category; a given budget is not raised) |
+| option | component |
+|---|---|
+| `max_classes=1`, `max_modes=1`, `use_value_turns=False` | the partition: the whole specification is one class, so each input's class is left to chance and adaptive random testing spreads the inputs over the whole space |
+| `use_turns=False` | turns: each input's class is drawn by chance with the probability Fandango's grammar fuzzer gives it (`natural_weights`), no class retires, and the enumerations a class leaves free stay to chance |
+| `use_fold=False` | partial evaluation of modes |
+| `use_local_search=False` | local search (re-fuzzing instead) |
+| `use_art=False` | value distance in candidate choice (structural novelty instead) |
+| `use_count_weights=False` | counted alternatives |
+| `use_pairwise=False` | pairwise selection beyond the budget |
+| `use_repetitions=False` | counts drawn from their bounds |
+| `use_presence=False` | the deepest level of nesting as a category |
+| `use_optional=False` | optional parts and enumerations of a first occurrence as categories |
+| `use_slots=False` | the richest level of structure parallel slots hold as a category |
+| `use_families=False` | a choice of numbered sibling copies (`<entry1>` to `<entry4>`) split by the alternative every copy takes |
+| `use_forms=False` | whether some value takes a marked form every level offers, as a category |
+| `use_homogeneous=False` | homogeneous repeated choices (first occurrence instead) |
+| `use_tokens=False` | lexical repeated choices last, and alone under the half-budget rule |
+| `use_cases=False` | folding over a field's few literal values case by case |
+| `use_members=False` | memberships that folding leaves plain as modes |
+| `use_lift=False` | enumerating constraints moved into the grammar before inference |
+| `use_value_turns=False` | small enumerations a class leaves unsplit take their values in turn within it |
+| `use_values=False` | a choice that selects a value (a width, a count, a spelling) ranked with the enumerations |
+| `use_counts=False` | a hand-unrolled repetition grouped into one structure whose count is drawn inside it |
+| `use_run_memory=False` | a class's candidates before its first output measured against the run's latest outputs |
+| `use_blocked_turns=False` | the categories the budget blocks take turns within each class |
+| `max_classes=16`, `64` | class budget (default 32, raised to the largest category; a given budget is not raised) |
 
 ## Use
 
