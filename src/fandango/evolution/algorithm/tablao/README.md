@@ -90,6 +90,12 @@ of structured elements draws its count uniformly from its bounds unless a residu
 reads it (`repetition.py`), and a field of constrained length picks an alternative in
 proportion to the strings of that length it derives (`counting.py`).
 
+A function that both makes and checks a field (`bytes(<start>) == repair(<start>)`, `repairs.py`)
+runs before the counts are settled, and again until it returns the field as it is. A draw that it
+moves to another class is given up at once. If it fails on every draw, inference stops early and
+the error names the reason: it raises, returns what the grammar does not derive, or changes its
+own output.
+
 ## Allocation
 
 The sampler (`sampler.py`) gives the classes that still yield new inputs equal turns; a class

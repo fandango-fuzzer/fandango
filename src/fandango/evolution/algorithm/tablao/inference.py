@@ -93,6 +93,7 @@ from fandango.evolution.algorithm.tablao.plan import GenerationPlan
 from fandango.evolution.algorithm.tablao.planner import Planner
 from fandango.evolution.algorithm.tablao.producer import Producer
 from fandango.evolution.algorithm.tablao.reach import graph as _graph
+from fandango.evolution.algorithm.tablao.repairs import RepairCheck
 from fandango.language.grammar.grammar import Grammar
 from fandango.language.grammar.nodes.alternative import Alternative
 from fandango.language.grammar.nodes.concatenation import Concatenation
@@ -103,6 +104,7 @@ from fandango.language.grammar.nodes.terminal import TerminalNode
 from fandango.language.symbols.non_terminal import NonTerminal
 from fandango.language.tree import DerivationTree
 from fandango.language.tree_value import TreeValueType
+from fandango.logger import LOGGER
 
 # The least class budget. The budget grows to the class count of the largest category, so
 # that each of its choices can have a class of its own (the each-choice criterion of
@@ -2859,6 +2861,7 @@ def infer_partition(
     report = InferenceReport()
     if use_lift:
         grammar, constraints, report.lifted_symbols = lift(grammar, constraints)
+    repair_check = RepairCheck(grammar, constraints)
     present = frozenset(
         {start} | {s for s, n in _min_occurrences(grammar, start).items() if n >= 1}
     )
@@ -3764,6 +3767,7 @@ def infer_partition(
                     count_weights=count_weights,
                     requirement=member,
                     search_steps=_PROBE_SEARCH_STEPS,
+                    whole=grammar,
                 )
                 if trials
                 else None
@@ -3790,7 +3794,13 @@ def infer_partition(
                     if failed == draw + 1 >= _FAILED_DRAWS:
                         break
                     continue
-                if _satisfies(mode, tree) and (member is None or member(tree)):
+                holds = _satisfies(mode, tree)
+                if repair_check.broken(tree, holds):
+                    failed += 1
+                    if failed == draw + 1 >= repair_check.patience:
+                        break
+                    continue
+                if holds and (member is None or member(tree)):
                     valid.append(tree)
                     if len(valid) >= keep:
                         break
@@ -3880,7 +3890,17 @@ def infer_partition(
         return classes, report
     if not classes:
         raise FandangoFailedError(
-            "Tablao found no input that satisfies the constraints of this specification"
+            ": ".join(
+                [
+                    "Tablao found no input that satisfies the constraints of this "
+                    "specification",
+                    *list(repair_check.problems.values())[:1],
+                ]
+            )
         )
+    for warning in repair_check.warnings:
+        LOGGER.warning(warning)
+    for problem in repair_check.problems.values():
+        LOGGER.warning(f"Tablao skips some inputs: {problem}")
     report.seconds = time.perf_counter() - started
     return classes, report

@@ -121,6 +121,45 @@ A few habits help it:
 * **Compute a field with an equation.** From `bytes(<checksum>) == zlib.crc32(bytes(<payload>)).to_bytes(4, "big")`, Tablao computes the checksum directly.
 * **Constrain the source, not the computed field.** To get an empty payload, write `len(bytes(<payload>)) == 0` rather than a condition on the field that holds its length. Otherwise, Tablao has to search for a matching payload, which takes longer.
 
+* **Repair with one function.** If a rule is easier to write as a program, you need it only once, as described in [](sec:repair-functions).
+
 By default, Tablao forms up to 32 classes, or more if a single choice has more alternatives.
 Further choices then take turns within the classes.
 A class with few inputs can repeat one of them.
+
+
+(sec:repair-functions)=
+### Writing a Rule Once: Repair Functions
+
+A spec that both produces and parses inputs often states a rule twice: a [generator](sec:generators) builds a field, and a constraint checks it.
+If the two disagree, the spec accepts inputs it never produces, or the other way round.
+A _repair function_ states the rule once.
+It gets an input, returns it unchanged if it is valid, and returns a repaired version otherwise.
+A constraint then requires that the input is equal to its own repair, as in [`repair.fan`](repair.fan):
+
+```{code-cell}
+:tags: ["remove-input"]
+!cat repair.fan
+```
+
+When producing inputs, Tablao repairs each one until the function leaves it alone.
+When parsing, the function rejects every input it would change.
+
+```shell
+$ fandango fuzz -f repair.fan --algorithm tablao -n 6 --random-seed 1 -d records --filename-extension .rec
+$ fandango parse -f repair.fan records/*.rec
+```
+
+```{code-cell}
+:tags: ["remove-input"]
+!fandango fuzz -f repair.fan --algorithm tablao -n 6 --random-seed 1 -d records --filename-extension .rec && fandango parse -f repair.fan records/*.rec > /dev/null && for f in records/*.rec; do xxd $f | head -1; done; rm -r records
+assert _exit_code == 0
+```
+
+For repair functions to work,
+
+* **return a valid input as it is.** A function that changes its own output accepts no input at all;
+* **let the grammar bound the data**, as `<data>` does here with the value of `<length>`. With `<data> ::= <byte>+`, the same bytes split into chunks in many ways; and
+* **quantify a repeated element.** Write `where forall <c> in <chunk>: bytes(<c>) == repair(<c>)`. Without `forall`, every chunk is compared with the repair of every other chunk.
+
+If a function cannot work, Tablao stops and says why, for instance because the function raises an exception, or because the grammar does not derive what it returns.

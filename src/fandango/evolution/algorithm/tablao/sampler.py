@@ -281,6 +281,7 @@ class _Class:
         requirement: Callable[[DerivationTree], bool] | None = None,
         unproven: Mode | None = None,
         mode: SearchMode | None = None,
+        whole: Grammar | None = None,
     ) -> None:
         # The mode of a class that no trial draw showed feasible (`InputClass.proven`): its
         # outputs are checked against it until one holds, and it retires after
@@ -304,6 +305,7 @@ class _Class:
             local_search=local_search,
             count_weights=count_weights,
             requirement=requirement,
+            whole=whole,
         )
         if mode is not None and hasattr(self.producer._residual_solver, "mode"):
             cast(Any, self.producer._residual_solver).mode = mode
@@ -623,6 +625,7 @@ class PartitionSampler:
                 requirement=i.requirement,
                 unproven=None if i.proven else i.mode,
                 mode=self._search_mode,
+                whole=grammar,
             )
             for i, key in zip(classes, keys, strict=False)
         ]

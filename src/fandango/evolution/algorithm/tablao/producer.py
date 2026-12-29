@@ -26,6 +26,7 @@ from fandango.evolution.algorithm.tablao.generators import (
 )
 from fandango.evolution.algorithm.tablao.lift import with_helpers
 from fandango.evolution.algorithm.tablao.plan import GenerationPlan
+from fandango.evolution.algorithm.tablao.repairs import Repair, is_value, repair_of
 from fandango.evolution.algorithm.tablao.repetition import (
     count_slots,
     empty_slots,
@@ -120,6 +121,7 @@ class Producer:
         count_weights: bool = False,
         requirement: Callable[[DerivationTree], bool] | None = None,
         search_steps: int | None = None,
+        whole: Grammar | None = None,
     ) -> None:
         """Initialize the producer.
 
@@ -140,6 +142,8 @@ class Producer:
                 the index of the class's alternative, and its `within` the tests of that
                 occurrence's optional parts; its `presences` are the presence categories whose
                 level is grafted into the skeleton (`inference.Presence`).
+            whole: The specification's grammar, where `grammar` is one class's: a draw that a
+                repair constraint moves to another class is given up at once (`_repair`).
         """
         # Inference writes a choice between helpers of one literal each as a choice between
         # the literals; a tree is drawn, and a value parsed, with the helpers in their place.
@@ -190,6 +194,15 @@ class Producer:
         self._post_generator_fields = tuple(
             f for f in plan.order if plan.field_classes[f].kind in recomputed
         )
+        self._whole = whole
+        # The fields a function repairs (`repairs.py`).
+        self._repairs: dict[str, Repair] = {}
+        for name in plan.order:
+            field_class = plan.field_classes[name]
+            if field_class.kind is FieldKind.DERIVED:
+                repair = repair_of(field_class.constraints[0])
+                if repair is not None and not repair.quantified:
+                    self._repairs[name] = repair
         self._has_residual = bool(plan.residual_fields)
         if self._has_residual:
             residual_constraints: list[Constraint] = []
@@ -425,6 +438,14 @@ class Producer:
                 if current is not None:
                     ctx.record(field, current)
                 continue
+            if field in self._repairs:
+                repaired = self._repair(ctx, field)
+                if repaired is None:
+                    cast(Any, ctx.tree).unsolved = True
+                    cast(Any, ctx.tree).moved = True
+                    return ctx.tree
+                failed = failed or not repaired
+                continue
             resolver = self._resolver_for(field_class)
             if isinstance(resolver, CollectionResolver):
                 resolver.apply(ctx, field)
@@ -488,6 +509,39 @@ class Producer:
         ):
             cast(Any, ctx.tree).unsolved = True
         return ctx.tree
+
+    def _repair(
+        self, ctx: GenerationContext, field: str, moves: bool = True
+    ) -> bool | None:
+        """Apply the function of a repair constraint to `field` until it returns the field as
+        it is. Returns whether it did, or (with `moves`) None if the repaired field is one of
+        another class: the function overrules a choice of this class, and more work on the
+        draw is lost."""
+        repair = self._repairs[field]
+        for _ in range(_REPAIR_ROUNDS):
+            nodes = ctx.nodes_of(field)
+            if not nodes:
+                return True
+            try:
+                value = repair.apply(nodes[0])
+                if all(is_value(node, value) for node in nodes):
+                    current = ctx.value_of(field)
+                    if current is not None:
+                        ctx.record(field, current)
+                    return True
+            except Exception:
+                return False
+            try:
+                ctx.set_field(field, value)
+            except ValueError:
+                if (
+                    moves
+                    and self._whole is not None
+                    and self._whole.parse(value, start=field) is not None
+                ):
+                    return None
+                return False
+        return False
 
     def _settle_counts(self, ctx: GenerationContext, rounds: int = 4) -> bool:
         """Repair the computed counts and update the fields derived from them, in turn: a
@@ -787,6 +841,10 @@ class Producer:
                     if current is not None:
                         ctx.record(symbol.name(), current)
             for field in self._post_generator_fields:
+                if field in self._repairs:
+                    if not self._repair(ctx, field, moves=False):
+                        return  # the function fails on this tree, and would again
+                    continue
                 resolver = self._resolver_for(self._plan.field_classes[field])
                 try:
                     if isinstance(resolver, CollectionResolver):
@@ -821,6 +879,8 @@ _MEND_NODES = 64
 _REDRAWS = 64
 # Passes over the fields recomputed after a generator output changed (`_resolve_post_generator`).
 _POST_GENERATOR_ROUNDS = 3
+# Runs of a repair's function on one field until it returns the field as it is (`_repair`).
+_REPAIR_ROUNDS = 5
 # Rounds of settling the counts and setting the residual fields they made stale again.
 _RESTORE_ROUNDS = 3
 # Draws for a tree that meets the class's requirement (`Producer.produce_one`).

@@ -18,6 +18,8 @@ Use `fandango news` to see the highlights on the command line.
 
 ```{versionadded} 1.4 (January 2027)
 * **A second generation algorithm, [Tablao](sec:algorithms).** `fandango fuzz --algorithm tablao` divides the valid inputs of a spec into classes and takes the classes in turns, so that even a few inputs differ in the choices the spec makes. The genetic algorithm remains the default (`--algorithm simple`).
+* **[Repair functions](sec:repair-functions).** A constraint such as `bytes(<start>) == repair(<start>)` lets one function both repair the inputs Fandango produces and reject invalid ones when parsing. Tablao applies it directly, and says why if it cannot work.
+* A comparison that raises an exception is no longer satisfied. Before, `fandango parse` accepted inputs for which a side of an `==` constraint failed.
 * The new `fandango news` command shows what is new in Fandango. `fandango news --all` includes earlier releases.
 ```
 
