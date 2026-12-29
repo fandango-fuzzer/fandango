@@ -1,5 +1,7 @@
 """Refreshing a generator's output keeps the source it was computed from."""
 
+from typing import cast
+
 from fandango.evolution.algorithm.tablao.generators import (
     generator_symbols,
     refresh_generators,
@@ -7,6 +9,7 @@ from fandango.evolution.algorithm.tablao.generators import (
 from fandango.evolution.algorithm.tablao.resolvers.base import GenerationContext
 from fandango.language.parse.parse import parse
 from fandango.language.symbols import NonTerminal
+from fandango.language.tree import DerivationTree
 
 # The zero bytes of <body> can be read as rows or as passes: only the parse that <blob> is made
 # from says which. The decoder reads as many rows as it can.
@@ -30,6 +33,7 @@ def _sizes(tree):
 
 def test_refresh_keeps_the_split_of_an_ambiguous_source():
     grammar, _constraints = parse(SPEC, use_stdlib=False, use_cache=False)
+    assert grammar is not None
     tree = grammar.parse(b"H#\x00\x00\x00")
     assert tree is not None
     grammar.populate_sources(tree)
@@ -38,7 +42,9 @@ def test_refresh_keeps_the_split_of_an_ambiguous_source():
     zero = NonTerminal("<zero>")
     # As a search does: the source is edited in place, and the output is stale until refreshed.
     rows.set_children([])
-    passes.set_children([grammar.parse(b"\x00", start=zero) for _ in range(5)])
+    passes.set_children(
+        [cast(DerivationTree, grammar.parse(b"\x00", start=zero)) for _ in range(5)]
+    )
     assert _sizes(tree) == [0, 5] and len(bytes(tree)) == 5
 
     ctx = GenerationContext(grammar, tree)

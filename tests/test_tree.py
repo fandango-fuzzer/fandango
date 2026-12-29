@@ -6,6 +6,7 @@ import random
 import subprocess
 import sys
 from collections.abc import Generator
+from typing import Any, cast
 
 import pytest
 
@@ -167,7 +168,7 @@ TWO_COUNTS = """<start> ::= <a> | <b> | <a> ";" <b>
 def test_repetition_origins_are_the_ids_find_by_origin_finds_trees_for():
     fandango = Fandango(TWO_COUNTS, use_stdlib=False, use_cache=False)
     fandango.init_population()
-    evaluator = fandango.fandango.evaluator
+    evaluator = cast(Any, fandango.fandango).evaluator
     constraints = evaluator._repetition_bounds_constraints
     assert len(constraints) == 2
     seen, failed = set(), 0
