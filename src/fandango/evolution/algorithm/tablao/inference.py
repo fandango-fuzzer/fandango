@@ -2519,6 +2519,31 @@ def _below(grammar: Grammar, symbol: NonTerminal) -> Grammar:
     return part
 
 
+def _completes(grammar: Grammar, symbol: NonTerminal) -> bool:
+    """Whether `symbol` derives a finite value. One specialized to an alternative that holds
+    the symbol again (`<item> ::= '2' <item> <item>`) does not, and a draw of it only ends at
+    Python's recursion limit."""
+    complete: set[NonTerminal] = set()
+
+    def ends(node: Node) -> bool:
+        if isinstance(node, NonTerminalNode):
+            return node.symbol in complete or node.symbol not in grammar.rules
+        if isinstance(node, Alternative):
+            return any(ends(child) for child in node.alternatives)
+        if isinstance(node, Repetition):
+            if node.bounds_constraint is not None or node.min == 0:
+                return True
+        return all(ends(child) for child in node.children())
+
+    pending = _graph(grammar).reach(symbol) | {symbol}
+    while symbol not in complete:
+        found = {name for name in pending - complete if ends(grammar.rules[name])}
+        if not found:
+            return False
+        complete |= found
+    return True
+
+
 def _ambiguous(grammars: list[Grammar], symbol: NonTerminal) -> bool:
     """Whether a value `symbol` derives under one alternative also derives under another.
 
@@ -2536,8 +2561,8 @@ def _ambiguous(grammars: list[Grammar], symbol: NonTerminal) -> bool:
     deadline = time.monotonic() + _PARSE_BUDGET
     samples = []
     for grammar in grammars:
-        values = []
-        for _ in range(_PARSE_SAMPLES):
+        values: list[Any] = []
+        for _ in range(_PARSE_SAMPLES if _completes(grammar, symbol) else 0):
             try:
                 value = _serialize(grammar.fuzz(symbol))
             except Exception:

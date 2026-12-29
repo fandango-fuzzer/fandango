@@ -3,6 +3,7 @@
 import gc
 import math
 import random
+import sys
 import time
 from typing import Any
 
@@ -22,6 +23,7 @@ from fandango.evolution.algorithm.tablao.inference import (
     _SHARE_SAMPLES,
     _ambiguous,
     _below,
+    _completes,
     _most,
     _repeated_shares,
     _unbounded,
@@ -1075,6 +1077,24 @@ def test_ambiguity_is_parsed_with_the_rules_below_the_symbol():
     random.seed(1)
     assert _ambiguous([specialize(same, v, 0), specialize(same, v, 1)], v)
     assert not _ambiguous([specialize(apart, v, 0), specialize(apart, v, 1)], v)
+
+
+def test_ambiguity_draws_no_value_that_never_ends():
+    """A draw of `<item>` as `'2' <item> <item>` alone ran until the recursion limit, which
+    takes minutes where the limit is high."""
+    grammar, _, _ = _spec(ROUNDS)
+    item = NonTerminal("<item>")
+    parts = [specialize(grammar, item, i) for i in range(3)]
+    assert [_completes(part, item) for part in parts] == [True, False, False]
+    assert _completes(grammar, item) and _completes(grammar, NonTerminal("<start>"))
+    limit = sys.getrecursionlimit()
+    sys.setrecursionlimit(100_000)
+    try:
+        started = time.perf_counter()
+        assert not _ambiguous(parts, item)
+        assert time.perf_counter() - started < 20
+    finally:
+        sys.setrecursionlimit(limit)
 
 
 def test_occurrences_are_worked_out_once_per_grammar():
