@@ -150,6 +150,7 @@ In the future, the set of available `settings` may change dependent on the chose
 
 * `extra_constraints`: if given, use this list of strings as additional constraints
 * `settings`: pass extra values to control the fuzzer algorithm. These include
+  - `algorithm: str`: set the [generation algorithm](sec:algorithms), either `"simple"` (default) or `"tablao"`.
   - `population_size: int`: set the population size (default: 100).
   - `desired_solutions: int`: set the number of desired solutions.
   - `initial_population: List[Union[DerivationTree, str]]`: set the initial population.

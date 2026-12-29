@@ -172,6 +172,7 @@ As a rule of thumb:
 * If a constraint is _optional_, for instance for shaping inputs towards a particular goal, then it can also go on the command line.
 
 
+(sec:solving-constraints)=
 ## How Fandango Solves Constraints
 
 How does Fandango obtain these inputs?
@@ -187,6 +188,10 @@ Selecting the best inputs is also known as "survival of the fittest"
 4. Fandango then generates new _offspring_ by _mutating_ the remaining inputs, recomputing parts according to grammar rules.
 It can also exchange parts with those from other inputs; this is called _crossover_.
 5. Fandango then repeats Steps 2-4 until all inputs satisfy the constraints.
+
+```{tip}
+Fandango also has a second algorithm that does not evolve inputs, but constructs them class by class. See [](sec:algorithms).
+```
 
 All of this happens within Fandango, which runs through these steps with high speed.
 The `-v` option (verbose) produces some info on how the algorithm progresses:

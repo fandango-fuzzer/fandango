@@ -80,3 +80,13 @@ To [have Fandango clear its parser cache](sec:caching), use `fandango clear-cach
 :tags: ["remove-input"]
 !fandango clear-cache --help
 ```
+
+
+## News
+
+To see what is new in Fandango, use `fandango news`:
+
+```{code-cell}
+:tags: ["remove-input"]
+!fandango news --help
+```
