@@ -101,19 +101,27 @@ def value_distance(a: Any, b: Any) -> float:
     if isinstance(a, (bytes, bytearray)) and isinstance(b, (bytes, bytearray)):
         shared = min(len(a), len(b))
         return float(
-            sum(squash(abs(x - y)) for x, y in zip(a[:shared], b[:shared], strict=False))
+            sum(
+                squash(abs(x - y)) for x, y in zip(a[:shared], b[:shared], strict=False)
+            )
             + abs(len(a) - len(b))
         )
     if isinstance(a, str) and isinstance(b, str):
         shared = min(len(a), len(b))
         return float(
-            sum(squash(abs(ord(x) - ord(y))) for x, y in zip(a[:shared], b[:shared], strict=False))
+            sum(
+                squash(abs(ord(x) - ord(y)))
+                for x, y in zip(a[:shared], b[:shared], strict=False)
+            )
             + abs(len(a) - len(b))
         )
     if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
         shared = min(len(a), len(b))
         return float(
-            sum(squash(value_distance(x, y)) for x, y in zip(a[:shared], b[:shared], strict=False))
+            sum(
+                squash(value_distance(x, y))
+                for x, y in zip(a[:shared], b[:shared], strict=False)
+            )
             + abs(len(a) - len(b))
         )
     return _UNRELATED

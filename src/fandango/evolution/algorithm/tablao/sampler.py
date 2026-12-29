@@ -31,7 +31,7 @@ import os
 import random
 import re
 import time
-from collections.abc import Generator, Iterator
+from collections.abc import Callable, Generator, Iterator
 
 from fandango.constraints.constraint import Constraint
 from fandango.constraints.forall import ForallConstraint
@@ -77,6 +77,7 @@ from fandango.language.grammar.grammar import Grammar
 from fandango.language.symbols.non_terminal import NonTerminal
 from fandango.language.tree import DerivationTree, nodes_created
 from fandango.language.tree_value import TreeValueType
+from fandango.logger import LOGGER
 
 # Candidate draws per output (at least 1).
 DEFAULT_MAX_CANDIDATES = 4
@@ -1324,8 +1325,10 @@ class TablaoAlgorithm(GeneticAlgorithm):
     """GeneticAlgorithm adapter for the partition sampler, selected with
     `--algorithm tablao`.
 
-    Standard GA keyword arguments are accepted and ignored. With `max_generations` set,
-    `generate()` yields `max_generations * population_size` outputs, else indefinitely.
+    Standard GA keyword arguments are accepted and ignored, with a warning for those that
+    would have shaped the outputs. With `max_generations` set, `generate()` yields
+    `max_generations * population_size` outputs, else indefinitely, unless an output meets
+    `stop_criterion` or `stop_after_seconds` have passed.
     """
 
     @direct()
@@ -1338,11 +1341,24 @@ class TablaoAlgorithm(GeneticAlgorithm):
         *,
         start_symbol: str = "<start>",
         random_seed: int | None = None,
+        stop_criterion: Callable[[DerivationTree], bool] | None = None,
+        stop_after_seconds: int | None = None,
         tablao_options: dict | None = None,
         **_ignored: object,
     ) -> None:
         if random_seed is not None:
             random.seed(random_seed)
+        if any(isinstance(c, SoftValue) for c in constraints):
+            LOGGER.warning(
+                "The 'tablao' algorithm ignores soft constraints (minimizing and "
+                "maximizing). Use the 'simple' algorithm for these."
+            )
+        for setting in ("initial_population", "use_fcc"):
+            if _ignored.get(setting):
+                LOGGER.warning(f"The 'tablao' algorithm ignores {setting!r}")
+        self._stop_criterion = stop_criterion
+        self._stop_after_seconds = stop_after_seconds
+        self._stop_at: float | None = None
         self._population_size = max(1, population_size)
         # `tablao_options`: `PartitionSampler` keyword overrides (the evaluation's ablations).
         self._sampler_args = (
@@ -1631,8 +1647,24 @@ class TablaoAlgorithm(GeneticAlgorithm):
         (`collector.py`), and the values whose rule needs no parser get their trees without
         it (`ladder.py`).
         """
-        with paced(), direct(), guided(self._guide):
-            yield from self._generated(max_generations)
+        if self._stop_after_seconds is not None:
+            self._stop_at = time.monotonic() + self._stop_after_seconds
+        with (
+            paced(),
+            direct(),
+            guided(self._guide),
+            contextlib.closing(self._generated(max_generations)) as outputs,
+        ):
+            for tree in outputs:
+                yield tree
+                if self._time_is_up() or (
+                    self._stop_criterion is not None and self._stop_criterion(tree)
+                ):
+                    return
+
+    def _time_is_up(self) -> bool:
+        """Whether `stop_after_seconds` have passed since `generate` began."""
+        return self._stop_at is not None and time.monotonic() >= self._stop_at
 
     def _generated(self, max_generations):
         """The outputs of `generate`, in the order they go out: the order they are made in
@@ -2120,7 +2152,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
         sampler.rounds = 0  # one output of each class
         sampler.rounding = sampler._weights is None
         outputs = self._partition_outputs()
-        while draws is None or draws > 0:
+        while (draws is None or draws > 0) and not self._time_is_up():
             sampler.rounding = sampler.rounding and any(
                 map(sampler.waits, sampler._classes)
             )

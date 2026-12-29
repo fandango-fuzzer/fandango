@@ -1,10 +1,12 @@
 """Tablao's `plain` option: the partition sampler alone, one class after the other."""
 
 import itertools
+import time
 
 import pytest
 
 from fandango.api import Fandango
+from fandango.errors import FandangoFailedError
 from fandango.evolution.algorithm.tablao import sampler as sampler_module
 from fandango.evolution.algorithm.tablao.resolvers.local import SearchMode
 
@@ -56,3 +58,56 @@ def test_a_search_never_gives_way_to_fresh_draws():
     for _ in range(2):
         usual.note(False)
     assert not usual.moves
+
+
+def _outputs(**settings):
+    fan = Fandango(SPEC, use_stdlib=False, use_cache=False)
+    return fan.fuzz(algorithm="tablao", random_seed=1, **settings)
+
+
+def test_fewer_outputs_than_asked_for(caplog):
+    # One generation of three, although ten are asked for.
+    settings = dict(desired_solutions=10, max_generations=1, population_size=3)
+    assert len(_outputs(**settings)) == 3
+    assert "Only found 3 perfect solutions" in caplog.text
+    assert len(_outputs(best_effort=True, **settings)) == 3
+    with pytest.raises(FandangoFailedError):
+        _outputs(warnings_are_errors=True, **settings)
+
+
+def test_constraints_that_cannot_hold():
+    fan = Fandango(SPEC + 'where str(<kind>) == "d"\n', use_stdlib=False)
+    with pytest.raises(FandangoFailedError):
+        fan.fuzz(algorithm="tablao", desired_solutions=1)
+
+
+def test_stop_criterion_ends_the_run():
+    outputs = _outputs(
+        desired_solutions=100, stop_criterion=lambda tree: str(tree).startswith("b")
+    )
+    kinds = [str(tree)[0] for tree in outputs]
+    assert kinds.count("b") == 1 and kinds[-1] == "b"
+
+
+def test_time_limit_ends_the_run():
+    fan = Fandango(SPEC, use_stdlib=False, use_cache=False)
+    fan.init_population(algorithm="tablao", stop_after_seconds=1)
+    started = time.monotonic()
+    assert sum(1 for _ in fan.generate_solutions()) > 0
+    assert 1 <= time.monotonic() - started < 10
+
+
+@pytest.mark.parametrize(
+    "settings, ignored",
+    [
+        ({"extra_constraints": ["maximizing int(<n>)"]}, "soft constraints"),
+        ({"initial_population": ["a:7"]}, "initial_population"),
+        ({}, None),
+    ],
+)
+def test_what_tablao_ignores_gives_a_warning(settings, ignored, caplog):
+    assert len(_outputs(desired_solutions=3, **settings)) == 3
+    if ignored is None:
+        assert "ignores" not in caplog.text
+    else:
+        assert f"ignores {ignored}" in caplog.text.replace("'initial", "initial")

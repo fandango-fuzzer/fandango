@@ -589,7 +589,9 @@ class _Folder(ast.NodeTransformer):
         values = []
         for combination in itertools.product(*(self._cases[name] for name in names)):
             try:
-                value = eval(code, {**self._env, **dict(zip(names, combination, strict=False))})  # noqa: S307
+                value = eval(
+                    code, {**self._env, **dict(zip(names, combination, strict=False))}
+                )  # noqa: S307
             except Exception:
                 return _UNFOLDED
             if not _literal(value) or (

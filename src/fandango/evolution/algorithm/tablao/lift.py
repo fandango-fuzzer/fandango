@@ -240,7 +240,9 @@ def lift(
         if None not in texts:
             # Already a literal choice: keep its alternatives, in their order, that the
             # constraint allows.
-            allowed = [a for a, t in zip(alternatives, texts, strict=False) if t in values]
+            allowed = [
+                a for a, t in zip(alternatives, texts, strict=False) if t in values
+            ]
             replaced = len(allowed) < len(alternatives)
         else:
             allowed = [

@@ -309,6 +309,10 @@ class Fandango(FandangoBase):
                     self.grammar, constraints, start_symbol=start_symbol, **settings
                 )
             case FuzzingMode.IO:
+                if algorithm != "simple":
+                    LOGGER.warning(
+                        f"Fandango IO only supports the 'simple' algorithm for now, ignoring {algorithm!r}"
+                    )
                 self.fandango = ProtocolAlgorithm(
                     packet_algorithm=SimpleGeneticAlgorithm(
                         grammar=self.grammar,
@@ -413,10 +417,10 @@ class Fandango(FandangoBase):
         assert self.fandango is not None
         if desired_solutions is None or found >= desired_solutions:
             return
-        assert isinstance(self.fandango, SimpleGeneticAlgorithm)
         warnings_are_errors = settings.get("warnings_are_errors", False)
         if (
-            self.fandango.average_population_fitness
+            isinstance(self.fandango, SimpleGeneticAlgorithm)
+            and self.fandango.average_population_fitness
             < self.fandango.evaluator.expected_fitness
         ):
             LOGGER.error("Population did not converge to a perfect population")
@@ -440,7 +444,8 @@ class Fandango(FandangoBase):
         """
         if desired_solutions is None or found >= desired_solutions:
             return []
-        assert isinstance(self.fandango, SimpleGeneticAlgorithm)
+        if not isinstance(self.fandango, SimpleGeneticAlgorithm):
+            return []  # no population to choose from
         return self.fandango.population[: desired_solutions - found]
 
     def fuzz(

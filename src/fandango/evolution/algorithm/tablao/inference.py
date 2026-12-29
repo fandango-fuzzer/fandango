@@ -83,6 +83,7 @@ from dataclasses import dataclass, field
 
 from fandango.constraints.constraint import Constraint
 from fandango.constraints.soft import SoftValue
+from fandango.errors import FandangoFailedError
 from fandango.evolution.algorithm.tablao.analyzer import ConstraintAnalyzer, Mode
 from fandango.evolution.algorithm.tablao.decompose import MAX_ENUMERATION
 from fandango.evolution.algorithm.tablao.fold import _min_occurrences, fold_mode
@@ -2835,7 +2836,9 @@ def infer_partition(
 
     root = alive(grammar)
     if not root:
-        raise ValueError("every constraint mode is unsatisfiable in this specification")
+        raise FandangoFailedError(
+            "The constraints of this specification cannot be satisfied"
+        )
     derived = _derived_fields(grammar, root)
     structures: list[tuple[tuple[Choice, ...], Grammar, Alive]] = [((), grammar, root)]
     # Split one symbol at a time in EVERY structure where it is splittable (or in none), so the
@@ -3796,8 +3799,8 @@ def infer_partition(
         report.seconds = time.perf_counter() - started
         return classes, report
     if not classes:
-        raise ValueError(
-            "no constraint mode is constructively feasible for this specification"
+        raise FandangoFailedError(
+            "Tablao found no input that satisfies the constraints of this specification"
         )
     report.seconds = time.perf_counter() - started
     return classes, report
