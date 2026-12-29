@@ -14,6 +14,7 @@ Key entry points:
     EXPECTED_TOP_TYPES -- dict: name -> tuple of expected top-level constraint class names
     parse_spec(name)   -- (Grammar, list[Constraint | SoftValue]) for a named spec
     all_named_specs()  -- iterator of (name, grammar, constraints)
+    parse(text, ...)   -- Fandango's `parse` for a spec that has a grammar
 
 Example:
     >>> g, cs = parse_spec("disjunction")
@@ -24,12 +25,11 @@ Example:
 from __future__ import annotations
 
 from collections.abc import Iterator
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from fandango.language.parse.parse import parse
+from fandango.language.parse.parse import parse as parse_with_fandango
 
 if TYPE_CHECKING:
-    from fandango.constraints.base import GeneticBase
     from fandango.language.grammar.grammar import Grammar
 
 
@@ -183,7 +183,19 @@ EXPECTED_TOP_TYPES: dict[str, tuple[str, ...]] = {
 }
 
 
-def parse_spec(name: str) -> tuple["Grammar", list["GeneticBase"]]:
+def parse(
+    text: Any, *, use_cache: bool = True, use_stdlib: bool = True
+) -> tuple["Grammar", list[Any]]:
+    """Fandango's `parse` for a specification that has a grammar, whose constraints are typed
+    loosely: the components under test take hard constraints, soft ones or both."""
+    grammar, constraints = parse_with_fandango(
+        text, use_cache=use_cache, use_stdlib=use_stdlib
+    )
+    assert grammar is not None
+    return grammar, constraints
+
+
+def parse_spec(name: str) -> tuple["Grammar", list[Any]]:
     """Parse a named fixture spec into its grammar and constraints.
 
     Args:
@@ -197,12 +209,10 @@ def parse_spec(name: str) -> tuple["Grammar", list["GeneticBase"]]:
     """
     if name not in SPECS:
         raise KeyError(f"unknown fixture spec: {name!r}")
-    grammar, constraints = parse(SPECS[name], use_stdlib=False, use_cache=False)
-    assert grammar is not None, f"fixture {name!r} failed to produce a grammar"
-    return grammar, constraints
+    return parse(SPECS[name], use_stdlib=False, use_cache=False)
 
 
-def all_named_specs() -> Iterator[tuple[str, "Grammar", list["GeneticBase"]]]:
+def all_named_specs() -> Iterator[tuple[str, "Grammar", list[Any]]]:
     """Yield (name, grammar, constraints) for every fixture spec."""
     for name in SPECS:
         grammar, constraints = parse_spec(name)

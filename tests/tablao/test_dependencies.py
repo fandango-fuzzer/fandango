@@ -6,9 +6,8 @@ def-use links, edge construction, and cycle detection (positive and negative).
 """
 
 from fandango.evolution.algorithm.tablao.dependencies import DependencyGraph
-from fandango.language.parse.parse import parse
 
-from .fixtures import parse_spec
+from .fixtures import parse, parse_spec
 
 _BASE = (
     "<start> ::= <a> <b> <data> <len>\n"

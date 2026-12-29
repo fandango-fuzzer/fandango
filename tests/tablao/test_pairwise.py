@@ -16,7 +16,8 @@ import random
 
 from fandango.evolution.algorithm.tablao.inference import infer_partition
 from fandango.evolution.algorithm.tablao.sampler import PartitionSampler
-from fandango.language.parse.parse import parse
+
+from .fixtures import parse
 
 # Three categories of three values each: 27 combinations, 9 classes cover every pair.
 THREE = (

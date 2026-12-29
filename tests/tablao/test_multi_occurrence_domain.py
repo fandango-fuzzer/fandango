@@ -13,7 +13,8 @@ import random
 
 from fandango.constraints.constraint import Constraint
 from fandango.evolution.algorithm.tablao.sampler import PartitionSampler
-from fandango.language.parse.parse import parse
+
+from .fixtures import parse
 
 # `<dim>` is an unbounded-length decimal, so free fuzzing frequently exceeds the bound and the
 # resolver must repair it; it appears twice, so a single-occurrence check would miss a sibling.

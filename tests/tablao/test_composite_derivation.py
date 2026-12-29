@@ -23,7 +23,8 @@ from fandango.evolution.algorithm.tablao.analyzer import ConstraintAnalyzer
 from fandango.evolution.algorithm.tablao.planner import Planner
 from fandango.evolution.algorithm.tablao.producer import Producer
 from fandango.evolution.algorithm.tablao.sampler import PartitionSampler
-from fandango.language.parse.parse import parse
+
+from .fixtures import parse
 
 _BYTE = "<byte> ::= rb'[\\x00-\\xff]'\n"
 

@@ -25,8 +25,9 @@ from fandango.evolution.algorithm.tablao.dependencies import _element_derive
 from fandango.evolution.algorithm.tablao.resolvers.element import ElementDeriveResolver
 from fandango.evolution.algorithm.tablao.resolvers.select import resolver_for
 from fandango.evolution.algorithm.tablao.sampler import PartitionSampler
-from fandango.language.parse.parse import parse
 from fandango.language.symbols.non_terminal import NonTerminal
+
+from .fixtures import parse
 
 # A length-prefixed sub-block: <ln> is one byte == len(<data>), repeated. The length byte of
 # every block is a function of that same block's data, so each is derivable per occurrence.

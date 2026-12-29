@@ -10,6 +10,7 @@ canonically.
 from __future__ import annotations
 
 import random
+from typing import Any
 
 import pytest
 
@@ -21,8 +22,9 @@ from fandango.evolution.algorithm.tablao.sampler import (
     PartitionSampler,
     TablaoAlgorithm,
 )
-from fandango.language.parse.parse import parse
 from tests.utils import RESOURCES_ROOT
+
+from .fixtures import parse
 
 _DIGIT = '<digit> ::= "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"\n'
 
@@ -249,6 +251,7 @@ def test_a_class_of_a_repeated_choice_is_drawn_with_its_share_without_turns():
     # A class's weight is the share of fuzzed inputs whose first item takes its alternative;
     # the rest is the share with no item.
     weights = sampler._weights
+    assert weights is not None
     assert abs(sum(weights) - 1.0) < 1e-9 and all(w > 0.1 for w in weights)
     assert abs(weights[0] - weights[1]) < 0.25
 
@@ -557,8 +560,9 @@ def test_a_hand_unrolled_repetition_is_one_structure():
     grammar, constraints = _spec(_COUNTED)
     grouped_grammar, grouped = count_groups(grammar)
     assert grouped == {"<arr>": (0, 4, 5)}
-    assert len(grouped_grammar.rules[NonTerminal("<arr>")].alternatives) == 2
-    assert len(grouped_grammar.rules[NonTerminal("<arr_counted>")].alternatives) == 4
+    rules: dict[NonTerminal, Any] = grouped_grammar.rules
+    assert len(rules[NonTerminal("<arr>")].alternatives) == 2
+    assert len(rules[NonTerminal("<arr_counted>")].alternatives) == 4
     random.seed(0)
     classes, report = infer_partition(grouped_grammar, constraints)
     assert report.split_symbols[0] == "<arr>"

@@ -10,7 +10,8 @@ import random
 
 from fandango.constraints.constraint import Constraint
 from fandango.evolution.algorithm.tablao.sampler import PartitionSampler
-from fandango.language.parse.parse import parse
+
+from .fixtures import parse
 
 _SPEC = (
     "<start> ::= <ttl>\n"

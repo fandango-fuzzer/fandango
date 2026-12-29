@@ -21,7 +21,8 @@ import random
 
 from fandango.constraints.constraint import Constraint
 from fandango.evolution.algorithm.tablao.sampler import PartitionSampler
-from fandango.language.parse.parse import parse
+
+from .fixtures import parse
 
 # A minimal recursive matched-delimiter grammar: <elem> nests, and each element's close tag
 # must equal its open tag. `<open>`/`<close>` wrap a shared `<tag>` so the def-use is a clean

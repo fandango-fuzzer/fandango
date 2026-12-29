@@ -11,12 +11,14 @@ classes the budget selects pairwise selects the same classes.
 from __future__ import annotations
 
 import random
+from typing import Any
 
 from fandango.evolution.algorithm.tablao.inference import infer_partition
 from fandango.evolution.algorithm.tablao.lift import lift
 from fandango.language.grammar.nodes.alternative import Alternative
-from fandango.language.parse.parse import parse
 from fandango.language.symbols.non_terminal import NonTerminal
+
+from .fixtures import parse
 
 _TAIL = '<size> ::= "s" | "m"\n<letter> ::= "a" | "b" | "c" | "d" | "e" | "f"\n'
 GRAMMAR = '<start> ::= <kind> ":" <size>\n<kind> ::= "a" | "b" | "c"\n' + _TAIL
@@ -75,7 +77,7 @@ def test_a_dictionary_indexed_by_a_field_restricts_it_to_the_keys():
     grammar, constraints = _spec(text)
     lifted, kept, fields = lift(grammar, constraints)
     assert fields == ["<kind>"] and len(kept) == len(constraints)
-    rule = lifted.rules[NonTerminal("<kind>")]
+    rule: Any = lifted.rules[NonTerminal("<kind>")]
     assert [a.format_as_spec() for a in rule.alternatives] == ["'a'", "'b'"]
 
 

@@ -8,6 +8,7 @@ Also covers determinism.
 
 import math
 import random
+from typing import Any
 
 import pytest
 
@@ -15,9 +16,8 @@ from fandango.constraints.constraint import Constraint
 from fandango.evolution.algorithm.tablao.analyzer import ConstraintAnalyzer
 from fandango.evolution.algorithm.tablao.planner import Planner
 from fandango.evolution.algorithm.tablao.producer import Producer
-from fandango.language.parse.parse import parse
 
-from .fixtures import parse_spec
+from .fixtures import parse, parse_spec
 
 
 def _producer_for(name, **kw):
@@ -160,7 +160,7 @@ def test_a_blocked_turn_whose_outputs_miss_a_constraint_leaves_the_class():
     applied, the category leaves the class's turns; the others stay."""
     from fandango.evolution.algorithm.tablao import producer as module
 
-    producer = module.Producer.__new__(module.Producer)
+    producer: Any = module.Producer.__new__(module.Producer)
     failing, other = ("base", (), 0, 2), ("once", (), None, 3)
     producer.base_turns, producer._missed = (failing, other), {}
     producer._residual_solver = None
@@ -170,7 +170,7 @@ def test_a_blocked_turn_whose_outputs_miss_a_constraint_leaves_the_class():
         from fandango.language.tree import DerivationTree
 
         producer._applied = [failing]
-        tree = DerivationTree(NonTerminal("<start>"))
+        tree: Any = DerivationTree(NonTerminal("<start>"))
         tree.unsolved = True
         return tree
 

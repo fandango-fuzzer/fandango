@@ -12,7 +12,8 @@ import random
 from fandango.evolution.algorithm.tablao.analyzer import ConstraintAnalyzer
 from fandango.evolution.algorithm.tablao.classifier import FieldClassifier, FieldKind
 from fandango.evolution.algorithm.tablao.sampler import PartitionSampler
-from fandango.language.parse.parse import parse
+
+from .fixtures import parse
 
 
 def _classify(spec):

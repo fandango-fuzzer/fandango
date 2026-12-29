@@ -14,9 +14,8 @@ from fandango.evolution.algorithm.tablao.analyzer import (
     ConstraintAnalyzer,
     Mode,
 )
-from fandango.language.parse.parse import parse
 
-from .fixtures import parse_spec
+from .fixtures import parse, parse_spec
 
 
 def _modes(name):

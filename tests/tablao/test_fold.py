@@ -14,7 +14,7 @@ import pytest
 
 from fandango.constraints.comparison import ComparisonConstraint
 from fandango.constraints.constraint import Constraint
-from fandango.evolution.algorithm.tablao.analyzer import ConstraintAnalyzer
+from fandango.evolution.algorithm.tablao.analyzer import ConstraintAnalyzer, Mode
 from fandango.evolution.algorithm.tablao.classifier import FieldKind
 from fandango.evolution.algorithm.tablao.fold import fixed_fields, fold_mode
 from fandango.evolution.algorithm.tablao.inference import (
@@ -24,8 +24,10 @@ from fandango.evolution.algorithm.tablao.inference import (
 )
 from fandango.evolution.algorithm.tablao.planner import Planner
 from fandango.evolution.algorithm.tablao.producer import Producer
-from fandango.language.parse.parse import parse
+from fandango.language.grammar.grammar import Grammar
 from fandango.language.symbols.non_terminal import NonTerminal
+
+from .fixtures import parse
 
 _START = NonTerminal("<start>")
 
@@ -40,6 +42,13 @@ def _class(text: str, *choices: tuple[str, int]):
         grammar = specialize(grammar, NonTerminal(symbol), index)
     (mode,) = ConstraintAnalyzer(constraints).detect_modes()
     return grammar, mode
+
+
+def _folded(mode: Mode, grammar: Grammar, cases: bool = False) -> Mode:
+    """`fold_mode` for a mode that the grammar does not make false."""
+    folded = fold_mode(mode, grammar, _START, cases=cases)
+    assert folded is not None
+    return folded
 
 
 # A 2x2 raster of grey ('G') or colour ('C') samples of one or two bytes each.
@@ -59,7 +68,7 @@ def test_fixed_fields_are_singleton_choices_with_one_value():
 
 def test_coupled_length_folds_to_a_cardinality_constraint():
     grammar, mode = _class(_RASTER, ("<magic>", 1), ("<maxval>", 1))
-    folded = fold_mode(mode, grammar, _START)
+    folded = _folded(mode, grammar)
     (constraint,) = folded.constraints
     assert isinstance(constraint, ComparisonConstraint)
     assert constraint.format_as_spec() == "len(str(<pixels>)) == 24"
@@ -72,7 +81,7 @@ def test_unfolded_coupling_is_a_length_bound_over_its_fields():
     filled before `<pixels>`."""
     grammar, _constraints = _spec(_RASTER)
     _grammar, mode = _class(_RASTER)
-    assert fold_mode(mode, grammar, _START) is mode
+    assert _folded(mode, grammar) is mode
     (plan,) = Planner(grammar).create_plans([mode])
     pixels = plan.field_classes["<pixels>"]
     assert pixels.kind is FieldKind.CARDINALITY
@@ -88,7 +97,7 @@ _TAR = (
 def test_conditional_keeps_its_live_branch_as_a_comparison():
     for index, expected in ((0, "len(str(<data>)) >= 1"), (1, "len(str(<data>)) == 0")):
         grammar, mode = _class(_TAR, ("<flag>", index))
-        (constraint,) = fold_mode(mode, grammar, _START).constraints
+        (constraint,) = _folded(mode, grammar).constraints
         assert isinstance(constraint, ComparisonConstraint)
         assert constraint.format_as_spec() == expected
 
@@ -111,7 +120,7 @@ _PINNED = (
 
 def test_pinned_value_drops_the_implied_length():
     grammar, mode = _class(_PINNED, ("<kind>", 1))
-    folded = fold_mode(mode, grammar, _START)
+    folded = _folded(mode, grammar)
     assert [c.format_as_spec() for c in folded.constraints] == ["str(<pixel>) == '0'"]
     (plan,) = Planner(grammar).create_plans([folded])
     assert plan.field_classes["<pixel>"].kind is FieldKind.DERIVED
@@ -124,7 +133,7 @@ def test_pinned_field_is_not_compared_directly():
         "where str(<pixel>) == '0'\nwhere <pixel> == '00'\n",
         ("<kind>", 0),
     )
-    folded = fold_mode(mode, grammar, _START)
+    folded = _folded(mode, grammar)
     assert len(folded.constraints) == 2
 
 
@@ -174,7 +183,7 @@ def test_fixed_byte_length_folds_and_decides_the_class():
         fold_mode(mode, grammar, _START) is None
     )  # large table with small flags: proven
     grammar, mode = _class(text, ("<table>", 1), ("<flags>", 1))
-    assert fold_mode(mode, grammar, _START).constraints == ()
+    assert _folded(mode, grammar).constraints == ()
     grammar, constraints = _spec(text)
     random.seed(5)
     classes, report = infer_partition(grammar, constraints)
@@ -206,7 +215,7 @@ _LENGTHS = (
 
 def test_pinned_lengths_propagate_along_a_chain_of_equal_lengths():
     grammar, mode = _class(_LENGTHS, ("<kind>", 1))
-    folded = fold_mode(mode, grammar, _START)
+    folded = _folded(mode, grammar)
     assert sorted(c.format_as_spec() for c in folded.constraints) == [
         "len(bytes(<a>)) == 3",
         "len(bytes(<b>)) == 3",
@@ -245,7 +254,7 @@ def test_a_pin_revealed_by_another_pin_propagates_too():
     )
     grammar, constraints = _spec(spec)
     modes = ConstraintAnalyzer(constraints, normalize=True).detect_modes()
-    folded = [fold_mode(mode, grammar, _START) for mode in modes]
+    folded = [_folded(mode, grammar) for mode in modes]
     indexed = [
         mode
         for mode in folded
@@ -261,12 +270,12 @@ def test_a_constraint_on_a_field_the_mode_leaves_out_is_dropped():
     """With `<opt>` empty, `<inner>` never occurs, so a constraint reading it holds vacuously
     (Fandango counts a constraint without matches as satisfied) and is dropped."""
     grammar, mode = _class(_OPTIONAL, ("<flag>", 0))
-    folded = fold_mode(mode, grammar, _START)
+    folded = _folded(mode, grammar)
     assert [c.format_as_spec() for c in folded.constraints] == [
         "len(bytes(<opt>)) == 0"
     ]
     grammar, mode = _class(_OPTIONAL, ("<flag>", 1))
-    assert len(fold_mode(mode, grammar, _START).constraints) == 2
+    assert len(_folded(mode, grammar).constraints) == 2
 
 
 # A BMP-like specification: a run-length part that only uncompressed inputs leave out, and a
@@ -324,12 +333,12 @@ def test_a_helper_over_a_few_literal_values_folds_case_by_case():
     assert _texts(fold_mode(mode, grammar, _START)) == _texts(
         mode
     )  # the helper is opaque
-    folded = fold_mode(mode, grammar, _START, cases=True)
+    folded = _folded(mode, grammar, cases=True)
     (constraint,) = folded.constraints
     assert constraint.format_as_spec() == "len(bytes(<data>)) <= 0"
     # Every value of a file's attributes says 'no directory': the bound is 8.
     grammar, mode = _class(_CASES, ("<attributes>", 0))
-    (constraint,) = fold_mode(mode, grammar, _START, cases=True).constraints
+    (constraint,) = _folded(mode, grammar, cases=True).constraints
     assert constraint.format_as_spec() == "len(bytes(<data>)) <= 8"
 
 

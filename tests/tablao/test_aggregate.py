@@ -23,9 +23,8 @@ from fandango.evolution.algorithm.tablao.producer import Producer
 from fandango.evolution.algorithm.tablao.resolvers.aggregate import UniquenessResolver
 from fandango.evolution.algorithm.tablao.resolvers.base import GenerationContext
 from fandango.evolution.algorithm.tablao.sampler import PartitionSampler
-from fandango.language.parse.parse import parse
 from fandango.language.symbols.non_terminal import NonTerminal
-from tests.tablao.fixtures import parse_spec
+from tests.tablao.fixtures import parse, parse_spec
 
 _DIGIT = '<digit> ::= "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"\n'
 
@@ -135,6 +134,7 @@ def test_set_field_values_assigns_per_occurrence():
     """Unit: set_field_values gives each occurrence its own value (not one for all)."""
     grammar, _ = parse_spec("uniqueness")
     tree = grammar.parse("3,3,3", start=NonTerminal("<start>"))
+    assert tree is not None
     ctx = GenerationContext(grammar, tree)
     ctx.set_field_values("<item>", ["1", "2", "5"])
     assert _item_values(ctx.tree) == ["1", "2", "5"]
@@ -147,6 +147,7 @@ def test_set_field_values_count_mismatch_raises():
     """Negative: a value/occurrence count mismatch is rejected, not silently misapplied."""
     grammar, _ = parse_spec("uniqueness")
     tree = grammar.parse("1,2,3", start=NonTerminal("<start>"))
+    assert tree is not None
     ctx = GenerationContext(grammar, tree)
     with pytest.raises(ValueError):
         ctx.set_field_values("<item>", ["7", "8"])  # 2 values for 3 occurrences
@@ -166,6 +167,7 @@ def test_infeasible_domain_handled_gracefully():
     resolver = UniquenessResolver(classes["<item>"])
     # Three occurrences but only two possible distinct values -> cannot satisfy.
     tree = grammar.parse("0,1,0", start=NonTerminal("<start>"))
+    assert tree is not None
     ctx = GenerationContext(grammar, tree)
     resolver.apply(ctx, "<item>")  # must not raise / hang
     values = _item_values(ctx.tree)

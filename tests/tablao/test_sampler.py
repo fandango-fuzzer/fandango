@@ -14,8 +14,7 @@ import pytest
 
 from fandango.constraints.constraint import Constraint
 from fandango.evolution.algorithm.tablao.sampler import PartitionSampler, tree_features
-from fandango.language.parse.parse import parse
-from tests.tablao.fixtures import SPECS, parse_spec
+from tests.tablao.fixtures import SPECS, parse, parse_spec
 
 _DIGIT = '<digit> ::= "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"\n'
 
@@ -86,6 +85,7 @@ def test_features_distinguish_terminal_values_and_paths():
     )
     one = grammar.parse("1")
     two = grammar.parse("2")
+    assert one is not None and two is not None
     assert "<digit> -> '1'" in tree_features(one)
     assert tree_features(one) != tree_features(two)
     assert "path:<start>/<digit>" in tree_features(one)
@@ -97,8 +97,10 @@ def test_empty_expansion_is_a_feature():
         use_stdlib=False,
         use_cache=False,
     )
-    assert "<items> -> ε" in tree_features(grammar.parse(""))
-    assert "<items> -> ε" not in tree_features(grammar.parse("12"))
+    empty, filled = grammar.parse(""), grammar.parse("12")
+    assert empty is not None and filled is not None
+    assert "<items> -> ε" in tree_features(empty)
+    assert "<items> -> ε" not in tree_features(filled)
 
 
 def test_reproducible_under_seed():
@@ -121,6 +123,7 @@ def test_without_turns_classes_are_drawn_with_their_natural_weights():
     grammar, constraints = parse(spec, use_stdlib=False, use_cache=False)
     random.seed(0)
     gen = PartitionSampler(grammar, constraints, use_turns=False)
+    assert gen._weights is not None
     weights = dict(zip(gen.labels, gen._weights, strict=False))
     assert weights["<b>#1,<a>#0"] == pytest.approx(0.25)
     assert weights["<b>#0,<a>#0,<c>#0"] == pytest.approx(1 / 12)

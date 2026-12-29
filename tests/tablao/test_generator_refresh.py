@@ -17,8 +17,9 @@ import random
 import zlib
 
 from fandango.evolution.algorithm.tablao.sampler import PartitionSampler
-from fandango.language.parse.parse import parse
 from fandango.language.symbols.non_terminal import NonTerminal
+
+from .fixtures import parse
 
 # `<pixel>` (inside the generator source `<block>`) is length-pinned; `<lenfield>` is derived
 # over the regenerated compressed bytes. A correct decode must satisfy both at once.

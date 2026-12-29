@@ -9,6 +9,8 @@ types, search partitioning, nesting, the end-to-end analyzer + classifier effect
 cases (or-expression, bare comparison, non-expression constraint, single atom all left untouched).
 """
 
+from typing import Any
+
 from fandango.constraints.comparison import Comparison, ComparisonConstraint
 from fandango.constraints.conjunction import ConjunctionConstraint
 from fandango.constraints.disjunct import DisjunctionConstraint
@@ -16,13 +18,15 @@ from fandango.constraints.expression import ExpressionConstraint
 from fandango.evolution.algorithm.tablao.analyzer import ConstraintAnalyzer
 from fandango.evolution.algorithm.tablao.classifier import FieldClassifier
 from fandango.evolution.algorithm.tablao.decompose import split_conjuncts
-from fandango.language.parse.parse import parse
+
+from .fixtures import parse
 
 
 def _opaque(constraint):
     """The conjunction `constraint` as one opaque ExpressionConstraint over all its fields, as
     Fandango 1.1.1 parsed a parenthesized branch."""
-    searches, parts = {}, []
+    searches: dict[Any, Any] = {}
+    parts = []
     for part in constraint.constraints:
         if isinstance(part, ComparisonConstraint):
             searches |= part._left_searches | part._right_searches
@@ -77,7 +81,7 @@ def test_splits_and_branch_into_two_constraints():
 
 def test_split_assigns_correct_constraint_types():
     """`in [...]` stays an ExpressionConstraint; `==` becomes a ComparisonConstraint."""
-    parts = split_conjuncts(_branches(_HTTP)[0])
+    parts: Any = split_conjuncts(_branches(_HTTP)[0])
     kinds = sorted(type(c).__name__ for c in parts)
     assert kinds == ["ComparisonConstraint", "ExpressionConstraint"]
     comp = next(c for c in parts if isinstance(c, ComparisonConstraint))
@@ -86,7 +90,7 @@ def test_split_assigns_correct_constraint_types():
 
 def test_split_partitions_searches_per_side():
     """The rebuilt comparison carries its field on the correct side, not the blob's."""
-    parts = split_conjuncts(
+    parts: Any = split_conjuncts(
         _branches(_HTTP)[1]
     )  # str(<m>) in ... and int(<clen>)==len(str(<body>))
     comp = next(c for c in parts if isinstance(c, ComparisonConstraint))

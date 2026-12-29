@@ -13,7 +13,8 @@ import random
 from fandango.evolution.algorithm.tablao.analyzer import ConstraintAnalyzer
 from fandango.evolution.algorithm.tablao.classifier import FieldClassifier, FieldKind
 from fandango.evolution.algorithm.tablao.sampler import PartitionSampler
-from fandango.language.parse.parse import parse
+
+from .fixtures import parse
 
 # Two binary record-type classes, discriminated by a 2-byte TYPE constant, each with a
 # binary length field derived from its data.

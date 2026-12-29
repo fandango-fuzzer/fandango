@@ -25,9 +25,10 @@ from fandango.evolution.algorithm.tablao.diversity import (
 from fandango.evolution.algorithm.tablao.planner import Planner
 from fandango.evolution.algorithm.tablao.producer import Producer
 from fandango.evolution.algorithm.tablao.sampler import PartitionSampler
-from fandango.language.parse.parse import parse
 from fandango.language.symbols.non_terminal import NonTerminal
 from tests.utils import RESOURCES_ROOT
+
+from .fixtures import parse
 
 _BYTE = "<byte> ::= rb'[\\x00-\\xff]'\n"
 TWO_BYTES = "<start> ::= <v> <w>\n<v> ::= <byte>\n<w> ::= <byte>\n" + _BYTE

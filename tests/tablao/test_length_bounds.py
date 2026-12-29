@@ -26,8 +26,9 @@ from fandango.evolution.algorithm.tablao.resolvers.cardinality import (
     LengthResolver,
 )
 from fandango.evolution.algorithm.tablao.resolvers.select import resolver_for
-from fandango.language.parse.parse import parse
 from fandango.language.symbols.non_terminal import NonTerminal
+
+from .fixtures import parse
 
 _IMAGE = (
     "<start> ::= <width> <height> <rows>\n"

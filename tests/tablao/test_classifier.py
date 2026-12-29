@@ -10,9 +10,8 @@ from fandango.evolution.algorithm.tablao.classifier import (
     FieldClassifier,
     FieldKind,
 )
-from fandango.language.parse.parse import parse
 
-from .fixtures import parse_spec
+from .fixtures import parse, parse_spec
 
 _BASE = (
     "<start> ::= <a> <b> <data> <len>\n"

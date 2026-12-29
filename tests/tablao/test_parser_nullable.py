@@ -13,7 +13,7 @@ import time
 
 import pytest
 
-from fandango.language.parse.parse import parse
+from .fixtures import parse
 
 _SPEC = "<start> ::= <item>+\n<item> ::= <ws> 'E' <ws>\n<ws> ::= '' | ' '\n"
 

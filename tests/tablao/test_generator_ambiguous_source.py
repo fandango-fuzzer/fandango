@@ -1,12 +1,15 @@
 """Refreshing a generator's output keeps the source it was computed from."""
 
+from typing import Any
+
 from fandango.evolution.algorithm.tablao.generators import (
     generator_symbols,
     refresh_generators,
 )
 from fandango.evolution.algorithm.tablao.resolvers.base import GenerationContext
-from fandango.language.parse.parse import parse
 from fandango.language.symbols import NonTerminal
+
+from .fixtures import parse
 
 # The zero bytes of <body> can be read as rows or as passes: only the parse that <blob> is made
 # from says which. The decoder reads as many rows as it can.
@@ -38,7 +41,8 @@ def test_refresh_keeps_the_split_of_an_ambiguous_source():
     zero = NonTerminal("<zero>")
     # As a search does: the source is edited in place, and the output is stale until refreshed.
     rows.set_children([])
-    passes.set_children([grammar.parse(b"\x00", start=zero) for _ in range(5)])
+    zeros: list[Any] = [grammar.parse(b"\x00", start=zero) for _ in range(5)]
+    passes.set_children(zeros)
     assert _sizes(tree) == [0, 5] and len(bytes(tree)) == 5
 
     ctx = GenerationContext(grammar, tree)

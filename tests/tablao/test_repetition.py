@@ -8,6 +8,7 @@ whatever the node budget of the draw, except where a residual constraint reads i
 from __future__ import annotations
 
 import random
+from typing import Any
 
 from fandango.constraints.constraint import Constraint
 from fandango.evolution.algorithm.tablao.analyzer import ConstraintAnalyzer
@@ -18,7 +19,8 @@ from fandango.evolution.algorithm.tablao.repetition import (
     stratify_counts,
 )
 from fandango.evolution.algorithm.tablao.sampler import PartitionSampler
-from fandango.language.parse.parse import parse
+
+from .fixtures import parse
 
 _BYTE = "<byte> ::= rb'[\\x00-\\xff]'\n"
 # One to three items, each an 'a' or a 'b' record.
@@ -83,7 +85,8 @@ def _counted(grammar) -> list[str]:
 
     def visit(node):
         if isinstance(node, CountedRepetition):
-            found.append(node.node.symbol.name())
+            element: Any = node.node
+            found.append(element.symbol.name())
         for child in node.children():
             visit(child)
 

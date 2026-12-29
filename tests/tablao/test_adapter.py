@@ -10,6 +10,7 @@ from __future__ import annotations
 import inspect
 import itertools
 import random
+from typing import Any
 
 import pytest
 
@@ -20,10 +21,11 @@ from fandango.evolution.algorithm.tablao.sampler import (
     PartitionSampler,
     TablaoAlgorithm,
 )
-from fandango.language.parse.parse import parse
+
+from .fixtures import parse
 
 PLAIN = {"plain": True}
-ONE_CLASS = {"max_classes": 1, "max_modes": 1, "use_value_turns": False}
+ONE_CLASS: dict[str, Any] = {"max_classes": 1, "max_modes": 1, "use_value_turns": False}
 
 _DIGIT = '<digit> ::= "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"\n'
 SPEC = (
@@ -58,7 +60,7 @@ COMPONENTS = (
 
 def _outputs(algorithm: str, seed: int, count: int = 30, options: dict | None = None):
     fan = Fandango(SPEC, use_stdlib=False, use_cache=False)
-    settings = (
+    settings: dict[str, Any] = (
         {"tablao_options": PLAIN | (options or {})} if algorithm == "tablao" else {}
     )
     fan.init_population(algorithm=algorithm, random_seed=seed, **settings)
@@ -111,6 +113,7 @@ def test_without_a_partition_the_whole_specification_is_one_class():
 def _algorithm(spec: str, seed: int, options: dict) -> TablaoAlgorithm:
     fan = Fandango(spec, use_stdlib=False, use_cache=False)
     fan.init_population(algorithm="tablao", random_seed=seed, tablao_options=options)
+    assert isinstance(fan.fandango, TablaoAlgorithm)
     return fan.fandango
 
 
@@ -147,7 +150,7 @@ def test_every_class_has_an_output_before_any_has_a_second():
     algorithm = _algorithm(SPEC, 1, PLAIN)
     classes = algorithm.sampler.num_classes
     assert classes > 2
-    origins = []
+    origins: list[Any] = []
     for _tree in itertools.islice(algorithm.generate(), 2 * classes):
         origins.append(algorithm.sampler.last_class)
     assert (

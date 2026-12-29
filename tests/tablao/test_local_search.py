@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 import random
+from typing import Any
 
 import pytest
 
@@ -27,7 +28,8 @@ from fandango.evolution.algorithm.tablao.inference import infer_partition
 from fandango.evolution.algorithm.tablao.planner import Planner
 from fandango.evolution.algorithm.tablao.producer import Producer
 from fandango.evolution.algorithm.tablao.resolvers.local import LocalSearchSolver
-from fandango.language.parse.parse import parse
+
+from .fixtures import parse
 
 _BYTE = "<byte> ::= rb'[\\x00-\\xff]'\n"
 
@@ -175,10 +177,10 @@ def test_a_class_draws_again_while_every_residual_search_failed(art):
 
         return wrapped
 
-    producer = generator._classes[0].producer
+    producer: Any = generator._classes[0].producer
     original = producer.produce_one
     producer.produce_one = failing(original, solved_after=3)
-    tree = generator.step()
+    tree: Any = generator.step()
     assert not tree.unsolved and len(draws) >= 4
     # When every draw fails, the class stops after the extra draws and emits a failed one.
     draws.clear()

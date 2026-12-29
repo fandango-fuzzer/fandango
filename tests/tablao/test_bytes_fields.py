@@ -13,7 +13,8 @@ import random
 from fandango.evolution.algorithm.tablao.analyzer import ConstraintAnalyzer
 from fandango.evolution.algorithm.tablao.planner import Planner
 from fandango.evolution.algorithm.tablao.producer import Producer
-from fandango.language.parse.parse import parse
+
+from .fixtures import parse
 
 _HIGH = "<hb> ::= rb'[\\x80-\\xff]'\n"
 

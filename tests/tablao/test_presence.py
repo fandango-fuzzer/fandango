@@ -14,6 +14,7 @@ offers (a long atom, a line break inside a list) or none does.
 from __future__ import annotations
 
 import random
+from typing import Any
 
 import pytest
 
@@ -30,8 +31,9 @@ from fandango.evolution.algorithm.tablao.sampler import (
     PartitionSampler,
     natural_weights,
 )
-from fandango.language.parse.parse import parse
 from fandango.language.symbols.non_terminal import NonTerminal
+
+from .fixtures import parse
 
 _NESTED = """
 <start>  ::= <value1>
@@ -90,6 +92,7 @@ def test_absent_prunes_the_alternatives_that_need_a_symbol():
     pruned = absent(
         grammar, frozenset({NonTerminal("<list2>"), NonTerminal("<list3>")}), start
     )
+    assert pruned is not None
     random.seed(1)
     depths = {_depth(str(pruned.fuzz(start, max_nodes=200))) for _ in range(40)}
     assert depths <= {0, 1} and 1 in depths
@@ -104,6 +107,7 @@ def test_presence_graft_reaches_the_level():
         frozenset({NonTerminal("<list3>")}),
     )
     pruned = absent(grammar, deeper, start)
+    assert pruned is not None
     presence = Presence(pruned, start, level, deeper)
     random.seed(2)
     for _ in range(20):
@@ -121,7 +125,8 @@ def test_each_depth_is_a_class():
         if any(name.startswith("<presence") for name, _index in input_class.choices):
             index = dict(input_class.choices)["<presence0>"]
             tree = input_class.grammar.fuzz(NonTerminal("<start>"), max_nodes=200)
-            for presence in input_class.requirement.presences:
+            requirement: Any = input_class.requirement
+            for presence in requirement.presences:
                 tree = presence.graft(tree, input_class.grammar)
                 assert presence.holds(tree)
             assert _depth(str(tree)) == index
@@ -153,8 +158,9 @@ def test_optional_parts_of_the_first_occurrence_are_classes():
         "<member>#1,<long>#0",
         "<member>#1,<long>#1",
     ]
-    first = {}
+    first: dict[str, set[str]] = {}
     for tree in sampler.generate(40):
+        assert sampler.last_class is not None
         label = sampler.labels[sampler.last_class]
         first.setdefault(label, set()).add(str(tree)[:2])
     assert first["<member>#0,<prefix>#0"] <= {"Fa", "Fb"}
@@ -186,8 +192,9 @@ def test_an_enumeration_once_in_the_first_occurrence_is_a_category():
         "<entry>#0,<kind>#1",
         "<entry>#1",
     ]
-    first = {}
+    first: dict[str, set[str]] = {}
     for tree in sampler.generate(30):
+        assert sampler.last_class is not None
         first.setdefault(sampler.labels[sampler.last_class], set()).add(str(tree)[:2])
     assert first["<entry>#0,<kind>#0"] == {"Dc"}
     assert first["<entry>#0,<kind>#1"] == {"Db"}
@@ -316,7 +323,8 @@ def test_the_richest_slot_level_is_a_class():
     for input_class in classes:
         # A structure without slots (`<start>`'s first alternative) is not split.
         index = dict(input_class.choices).get("<slots0>", 0)
-        presences = input_class.requirement.presences if input_class.requirement else ()
+        requirement: Any = input_class.requirement
+        presences = requirement.presences if requirement else ()
         for _ in range(5):
             tree = input_class.grammar.fuzz(NonTerminal("<start>"), max_nodes=200)
             for presence in presences:
@@ -367,7 +375,8 @@ def test_a_class_without_the_marked_forms_and_one_with_them():
         index = dict(input_class.choices)["<forms0>"]
         for _ in range(5):
             tree = input_class.grammar.fuzz(NonTerminal("<start>"), max_nodes=200)
-            for presence in input_class.requirement.presences:
+            requirement: Any = input_class.requirement
+            for presence in requirement.presences:
                 tree = presence.graft(tree, input_class.grammar)
                 assert presence.holds(tree)
             assert any(mark in str(tree) for mark in "L|") == bool(index)

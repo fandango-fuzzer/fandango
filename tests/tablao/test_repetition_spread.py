@@ -13,8 +13,9 @@ import random
 from collections import Counter
 
 from fandango.evolution.algorithm.tablao.sampler import PartitionSampler
-from fandango.language.parse.parse import parse
 from fandango.language.symbols.non_terminal import NonTerminal
+
+from .fixtures import parse
 
 _D = '<d> ::= "0"|"1"|"2"|"3"|"4"|"5"|"6"|"7"|"8"|"9"\n'
 
