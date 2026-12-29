@@ -32,6 +32,7 @@ from fandango.evolution.algorithm.tablao.resolvers.base import (
     GenerationContext,
     Resolver,
 )
+from fandango.language.tree import DerivationTree
 
 
 class _SourceValue:
@@ -124,11 +125,13 @@ class DerivedResolver(Resolver):
             # behave as in a real constraint evaluation. An already-resolved source (derived
             # chain, or the string fast-path where the node is not rewritten) is the source of
             # truth, wrapped so bytes/int/str all work; a free source binds its tree node
-            # directly (a DerivationTree already supports those coercions).
+            # directly (a DerivationTree already supports those coercions). So does a bit
+            # field that does not fill whole bytes: it has no string or bytes value, and what
+            # is recorded for it is its tree.
             resolved = ctx.resolved_value(source)
-            if resolved is not None:
+            if resolved is not None and not isinstance(resolved, DerivationTree):
                 local_vars[placeholder] = _SourceValue(
-                    cast(str | bytes, resolved),
+                    resolved,
                     cast(Any, lambda source=source: ctx.node_of(source)),
                 )
             else:

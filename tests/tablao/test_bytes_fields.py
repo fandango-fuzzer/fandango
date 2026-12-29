@@ -3,12 +3,15 @@ Resolvers keep raw bytes >= 0x80 in byte fields.
 
 Regression: deciding bytes-vs-text from a field's current subtree treats
 an empty repetition (`<hb>*`, no children) as text, so the cardinality resolver UTF-8 re-encoded
-the bytes it built (a 4-byte field became 8 bytes).
+the bytes it built (a 4-byte field became 8 bytes). A field of bits that fill no whole byte has
+no such value: what is computed from it reads its tree.
 """
 
 from __future__ import annotations
 
 import random
+
+import pytest
 
 from fandango.evolution.algorithm.tablao.analyzer import ConstraintAnalyzer
 from fandango.evolution.algorithm.tablao.planner import Planner
@@ -59,3 +62,31 @@ def test_copied_byte_field_keeps_raw_bytes():
     for _ in range(20):
         raw = producer.produce_one().to_bytes()
         assert len(raw) == 4 and raw[:2] == raw[2:]
+
+
+_NIBBLES = (
+    "<a> ::= <bit>{4}\n<b> ::= <bit>{4}\n<bit> ::= 0 | 1\n<sum> ::= rb'[\\x00-\\xff]'\n"
+)
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        "<start> ::= <a> <b> <sum>\n"
+        + _NIBBLES
+        + "where bytes(<sum>) == bytes([int(<a>) + 1])\n",
+        "<start> ::= <record>{1,3}\n<record> ::= <a> <b> <sum>\n"
+        + _NIBBLES
+        + "where forall <r> in <record>: bytes(<r>.<sum>) == bytes([int(<r>.<a>) + 1])\n",
+    ],
+    ids=["field", "element"],
+)
+def test_field_is_computed_from_bits_that_fill_no_byte(spec):
+    """Four bits have no text and no bytes, but they have a number."""
+    random.seed(3)
+    producer = _producer(spec)
+    for _ in range(20):
+        raw = producer.produce_one().to_bytes()
+        assert raw and all(
+            raw[i + 1] == (raw[i] >> 4) + 1 for i in range(0, len(raw), 2)
+        )

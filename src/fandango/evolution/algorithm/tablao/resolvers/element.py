@@ -35,6 +35,7 @@ from fandango.evolution.algorithm.tablao.dependencies import (
 from fandango.evolution.algorithm.tablao.resolvers.base import (
     CollectionResolver,
     GenerationContext,
+    _unaligned,
 )
 from fandango.evolution.algorithm.tablao.resolvers.derived import _SourceValue
 from fandango.language.symbols.non_terminal import NonTerminal
@@ -149,7 +150,11 @@ class ElementDeriveResolver(CollectionResolver):
             found = search.find(tree, scope=scope)
             if not found:
                 return None
-            local_vars[placeholder] = _SourceValue(_node_value(found[0].evaluate()))
+            node = found[0].evaluate()
+            # Bits that do not fill whole bytes have no string or byte form: the node itself.
+            local_vars[placeholder] = (
+                node if _unaligned(node) else _SourceValue(_node_value(node))
+            )
 
         value = body.eval(other_expr, body.global_variables, local_vars)
         if isinstance(value, (bytes, bytearray)):
