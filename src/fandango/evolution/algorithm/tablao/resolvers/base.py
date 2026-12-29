@@ -13,6 +13,7 @@ bytes) to place into the field, or None to keep the field's freely-fuzzed value.
 from __future__ import annotations
 
 import abc
+from typing import Any, cast
 
 from fandango.language.grammar.grammar import Grammar
 from fandango.language.symbols.non_terminal import NonTerminal
@@ -55,7 +56,7 @@ class GenerationContext:
         # Values are usually strings, but binary derivations (length/checksum/offset) carry
         # raw `bytes` so that high bytes round-trip exactly (a byte field's `bytes()` must
         # not re-encode a latin-1 string as UTF-8). `set_field` parses bytes as bytes.
-        self._resolved: dict[str, str | bytes] = {}
+        self._resolved: dict[str, str | bytes | DerivationTree] = {}
 
     def nodes_of(self, field: str) -> list[DerivationTree]:
         """Return all current nodes for a field (by nonterminal name)."""
@@ -66,7 +67,7 @@ class GenerationContext:
         nodes = self.nodes_of(field)
         return nodes[0] if nodes else None
 
-    def value_of(self, field: str) -> str | bytes | None:
+    def value_of(self, field: str) -> str | bytes | DerivationTree | None:
         """Return the current value of a field's first node (bytes for a byte field), or None.
 
         A byte field's value stays raw bytes: recording `str(node)` (Latin-1 text) made a later
@@ -82,15 +83,15 @@ class GenerationContext:
         return bytes(node) if node.contains_bytes() else str(node)
 
     @property
-    def resolved(self) -> dict[str, str | bytes]:
+    def resolved(self) -> dict[str, str | bytes | DerivationTree]:
         """The map of field -> resolved value (string, or bytes for binary fields)."""
         return self._resolved
 
-    def resolved_value(self, field: str) -> str | bytes | None:
+    def resolved_value(self, field: str) -> str | bytes | DerivationTree | None:
         """The value recorded for a previously resolved field, if any."""
         return self._resolved.get(field)
 
-    def record(self, field: str, value: str | bytes) -> None:
+    def record(self, field: str, value: str | bytes | DerivationTree) -> None:
         """Record the (free or computed) value a field ended up with.
 
         A `live_sources` field is never recorded: it is a composite whose nested leaves may
@@ -131,9 +132,9 @@ class GenerationContext:
             value = bytes(tree_value) if is_bytes else str(tree_value)
         else:
             is_bytes = isinstance(value, (bytes, bytearray))
-            value = bytes(value) if is_bytes else value
+            value = bytes(cast(bytes, value)) if is_bytes else value
 
-        def current(node: DerivationTree) -> str | bytes:
+        def current(node: DerivationTree) -> Any:
             return bytes(node) if is_bytes else str(node)
 
         if tree_value is not None and _unaligned(tree_value):
@@ -196,7 +197,7 @@ class GenerationContext:
         if replacements:
             self.tree = self.tree.replace_multiple(self.grammar, replacements)
 
-    def apply_replacements(self, replacements) -> None:
+    def apply_replacements(self, replacements: list[Any]) -> None:
         """Apply (target, source) subtree replacements to the tree (def-use / repair).
 
         Mirrors Fandango's own constraint-repair path (`replace_multiple`), the proven way

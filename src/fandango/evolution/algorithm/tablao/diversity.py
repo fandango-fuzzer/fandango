@@ -30,6 +30,8 @@ Key entry points:
 
 from __future__ import annotations
 
+from typing import Any
+
 from fandango.language.tree import DerivationTree
 
 # Nonterminals above a terminal that name its position (as the k-paths of the novelty
@@ -39,24 +41,24 @@ _CHAIN = 3
 _SCALE = 255.0
 
 
-def value_profile(tree: DerivationTree) -> dict[tuple, object]:
+def value_profile(tree: DerivationTree) -> dict[tuple[Any, ...], object]:
     """Terminal values keyed by (nonterminal chain, rank among terminals with that chain), of
     the first `_PROFILE_TERMINALS` terminals in pre-order: a large image holds thousands of pixel
     bytes, and the profiles a class remembers would otherwise fill gigabytes."""
-    profile: dict[tuple, object] = {}
+    profile: dict[tuple[Any, ...], object] = {}
     ranks: dict[tuple[str, ...], int] = {}
     stack: list[tuple[DerivationTree, tuple[str, ...]]] = [(tree, ())]
     while stack:
         node, chain = stack.pop()
         symbol = node.symbol
         if symbol.is_non_terminal:
-            chain = (symbol.name(),) + chain[: _CHAIN - 1]
+            chain = (node.nonterminal.name(),) + chain[: _CHAIN - 1]
             # A generator's sources hold the values it encodes (PNG's scanlines under the
             # compressed image data), so they are part of the profile.
             stack.extend((source, chain) for source in reversed(node.sources))
             stack.extend((child, chain) for child in reversed(node.children))
             continue
-        value = symbol.value()._value
+        value: Any = symbol.value()._value
         if isinstance(value, (bytes, str)) and len(value) == 1:
             value = value[0] if isinstance(value, bytes) else ord(value)
         rank = ranks.get(chain, 0)
@@ -67,7 +69,9 @@ def value_profile(tree: DerivationTree) -> dict[tuple, object]:
     return profile
 
 
-def profile_distance(a: dict[tuple, object], b: dict[tuple, object]) -> float:
+def profile_distance(
+    a: dict[tuple[Any, ...], object], b: dict[tuple[Any, ...], object]
+) -> float:
     """Mean distance over the union of two profiles' keys (0 for equal values)."""
     if len(a) > len(b):
         a, b = b, a

@@ -35,8 +35,8 @@ value was made from, where a parse gives some derivation of an ambiguous rule.
 from __future__ import annotations
 
 import contextlib
+import importlib
 import math
-import re._parser as _regex_parser  # type: ignore[import-not-found]
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -56,6 +56,9 @@ from fandango.language.symbols.terminal import Terminal, _compile
 from fandango.language.tree import DerivationTree
 from fandango.language.tree_value import TreeValueType
 
+# Python's own parser of regular expressions has no types.
+_regex_parser: Any = importlib.import_module("re._parser")
+
 # A value's type, a test of one chunk of it, and the chunk's width (None: any).
 _Check = tuple[type, Callable[[Any], bool], int | None]
 # A ladder's step: the chunk's symbol, its check, and its repetition with the fewest and the
@@ -69,7 +72,7 @@ _open = 0
 # that its id stays its own) and the value's sources. Bounded by the nodes of the sources.
 _deriver: Callable[..., list[DerivationTree]] | None = None
 _SOURCE_NODES = 100_000
-_sources: LRUCache = LRUCache(
+_sources: LRUCache[Any, Any] = LRUCache(
     _SOURCE_NODES, getsizeof=lambda kept: 1 + sum(int(tree.size()) for tree in kept[1])
 )
 
@@ -160,7 +163,7 @@ def _parse(
     assert _parser is not None
     compiled = self._parser
     if not isinstance(compiled._cache, FitnessCache):
-        compiled._cache = parsed_cache()  # type: ignore[assignment]
+        compiled._cache = parsed_cache()
     return _parser(self, word, start, mode, hookin_parent, include_controlflow)
 
 
@@ -282,7 +285,7 @@ def lookarounds(grammar: Grammar) -> dict[NonTerminal, _Check]:
     return found
 
 
-def _looks_around(items: list) -> bool:
+def _looks_around(items: list[Any]) -> bool:
     """Whether a parsed pattern holds an anchor or a lookaround that is not empty."""
     ops: Any = _regex_parser
     for op, argument in items:

@@ -52,7 +52,7 @@ def kept_nodes(value: Any) -> int:
     return int(node.size())
 
 
-class FitnessCache(LRUCache):
+class FitnessCache(LRUCache[Any, Any]):
     """The least recently used fitnesses, at most `entries` of them keeping at most `nodes`
     tree nodes between them. A fitness that keeps more than that on its own is not kept."""
 

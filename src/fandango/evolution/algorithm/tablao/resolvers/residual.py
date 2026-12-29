@@ -31,6 +31,7 @@ from fandango.evolution.algorithm.tablao.resolvers.base import GenerationContext
 from fandango.evolution.algorithm.tablao.resolvers.domain import DomainResolver
 from fandango.language.grammar.grammar import Grammar
 from fandango.language.symbols.non_terminal import NonTerminal
+from fandango.language.tree import DerivationTree
 
 
 class ResidualSolver:
@@ -109,6 +110,7 @@ class ResidualSolver:
 
         since_improve = 0
         for _ in range(self._max_steps):
+            candidate: DerivationTree | None
             if since_improve and since_improve % self._restart_every == 0:
                 candidate = self._refuzz_all(best)
             else:
@@ -169,10 +171,10 @@ class ResidualSolver:
             except Exception:
                 continue
 
-    def _in_domain(self, tree, field: str) -> bool:
+    def _in_domain(self, tree: DerivationTree, field: str) -> bool:
         return all(c.check(tree) for c in self._own.get(field, ()))
 
-    def _refuzz_one(self, tree):
+    def _refuzz_one(self, tree: DerivationTree) -> DerivationTree | None:
         """Re-fuzz a single random residual field; return the new tree or None.
 
         A move that fails is no move: re-fuzzing or splicing a `:=` generator field runs its
@@ -189,7 +191,7 @@ class ResidualSolver:
             return None
         return candidate if self._in_domain(candidate, field) else None
 
-    def _refuzz_all(self, tree):
+    def _refuzz_all(self, tree: DerivationTree) -> DerivationTree:
         """Re-fuzz every residual field once (a restart move); fields that fail stay."""
         current = tree
         for field in self._fields:
@@ -206,15 +208,15 @@ class ResidualSolver:
         return current
 
     @staticmethod
-    def _first_node(tree, field: str):
+    def _first_node(tree: DerivationTree, field: str) -> DerivationTree | None:
         nodes = tree.find_all_nodes(NonTerminal(field))
         return nodes[0] if nodes else None
 
-    def _satisfied(self, tree) -> bool:
+    def _satisfied(self, tree: DerivationTree) -> bool:
         """Whether all residual constraints hold on `tree`."""
         return all(c.check(tree) for c in self._constraints)
 
-    def holds(self, tree) -> bool:
+    def holds(self, tree: DerivationTree) -> bool:
         """Whether all residual constraints hold on `tree`."""
         return self._satisfied(tree)
 
@@ -226,7 +228,7 @@ class ResidualSolver:
         self._suggestion_repair(ctx)
         return self._satisfied(ctx.tree)
 
-    def _score(self, tree) -> tuple[bool, float]:
+    def _score(self, tree: DerivationTree) -> tuple[bool, float]:
         """Return (all_satisfied, aggregate fitness fraction in [0, 1]) for `tree`.
 
         The fraction (solved/total across constraints) is the distance-aware progress
