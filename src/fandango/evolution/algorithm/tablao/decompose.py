@@ -40,10 +40,12 @@ Example:
 from __future__ import annotations
 
 import ast
+from typing import Any
 
-from fandango.constraints.comparison import Comparison, ComparisonConstraint
+from fandango.constraints.comparison import ComparisonConstraint
 from fandango.constraints.constraint import Constraint
 from fandango.constraints.expression import ExpressionConstraint
+from fandango.constraints.failing_tree import Comparison
 
 # ast comparison node -> Fandango Comparison enum. Membership (`in`/`not in`) and
 # identity (`is`/`is not`) are deliberately absent: they are not value comparisons and
@@ -130,9 +132,11 @@ def split_disjuncts(
         and isinstance(node.comparators[0], (ast.List, ast.Tuple, ast.Set))
         and all(isinstance(e, ast.Constant) for e in node.comparators[0].elts)
     ):
-        values: list[ast.expr] = []
+        values: list[ast.Constant] = []
         for element in node.comparators[0].elts:
-            if all(element.value != v.value for v in values):
+            if isinstance(element, ast.Constant) and all(
+                element.value != v.value for v in values
+            ):
                 values.append(element)
         if 2 <= len(values) <= max_members:
             return [
@@ -196,7 +200,7 @@ def _build(node: ast.expr, parent: ExpressionConstraint) -> Constraint:
     )
 
 
-def _searches_in(node: ast.expr, parent: ExpressionConstraint) -> dict:
+def _searches_in(node: ast.expr, parent: ExpressionConstraint) -> dict[Any, Any]:
     """Return the subset of `parent.searches` whose placeholder names occur in `node`."""
     names = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
     return {k: v for k, v in parent.searches.items() if k in names}

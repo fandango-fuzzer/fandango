@@ -240,9 +240,8 @@ def test_a_copy_of_the_rules_shares_no_node():
         n for n in one.values() if isinstance(n, Repetition) and n.bounds_constraint
     ]
     # A computed count is repaired with the copy it belongs to.
-    assert (
-        len(counted) == 1 and counted[0].bounds_constraint.repetition_node is counted[0]
-    )
+    assert len(counted) == 1 and counted[0].bounds_constraint is not None
+    assert counted[0].bounds_constraint.repetition_node is counted[0]
     # Two copies number their derivations apart: a tree may hold parts drawn from both.
     assert (
         len(

@@ -4,6 +4,7 @@ import gc
 import math
 import random
 import time
+from typing import Any
 
 import pytest
 
@@ -123,6 +124,7 @@ where forall <s> in <start>: str(<s>.<pitch>) == pitch(<s>)
 
 def _spec(text):
     grammar, constraints = parse(text, use_cache=False, use_stdlib=False)
+    assert grammar is not None
     return grammar, constraints, [c for c in constraints if isinstance(c, Constraint)]
 
 
@@ -140,7 +142,7 @@ def _segments(text):
 def test_graft_brings_an_alternative_into_a_valid_output():
     random.seed(2)
     grammar, constraints, hard = _spec(SEGMENTS)
-    algorithm = TablaoAlgorithm(grammar, constraints)
+    algorithm: Any = TablaoAlgorithm(grammar, constraints)
     seeds = [t for t in algorithm.sampler.generate(40) if "r" not in str(t)]
     assert seeds
     grafted = 0
@@ -171,7 +173,7 @@ def test_graft_that_failed_is_tried_with_the_smallest_draw():
     random draw seldom does."""
     random.seed(3)
     grammar, constraints, hard = _spec(BOUNDED)
-    algorithm = TablaoAlgorithm(grammar, constraints)
+    algorithm: Any = TablaoAlgorithm(grammar, constraints)
     edge = ("<body>", "<rich>")
     held = {}
     for fails in (0, 1, 2):
@@ -207,7 +209,7 @@ def test_graft_that_failed_is_tried_with_low_values():
     random.seed(6)
     grammar, constraints, hard = _spec(LIGHT)
     assert "<weights>" in LIGHT and "light(<r>)" in LIGHT
-    algorithm = TablaoAlgorithm(grammar, constraints)
+    algorithm: Any = TablaoAlgorithm(grammar, constraints)
     edge = ("<body>", "<rich>")
     held = {}
     for fails in (0, 1, 3):
@@ -232,7 +234,7 @@ def test_output_of_fandangos_algorithm_loses_the_marks_of_its_count_repair():
     those parts. Its copy here is without them; what a generator made stays read-only."""
     random.seed(7)
     grammar, constraints, _ = _spec(SEGMENTS)
-    algorithm = TablaoAlgorithm(grammar, constraints)
+    algorithm: Any = TablaoAlgorithm(grammar, constraints)
     mender = algorithm.sampler.mender
     edge = ("<body>", "<rich>")
     seed = next(iter(grammar.parse_forest("1p1p1p")))
@@ -283,7 +285,7 @@ def test_rare_part_stays_within_reach_of_grafts():
     latest output that holds a nonterminal is kept while an edge below it is unused,
     however many outputs without it follow."""
     grammar, constraints, _ = _spec(KINDS)
-    algorithm = TablaoAlgorithm(grammar, constraints)
+    algorithm: Any = TablaoAlgorithm(grammar, constraints)
     assert algorithm._graft_target() is None  # no output yet to start from
 
     def put_out(text):
@@ -395,7 +397,7 @@ def test_graft_aims_its_draw_at_a_part_only_a_source_holds():
     drawn with, where Fandango would decode one from its value."""
     random.seed(5)
     grammar, constraints, hard = _spec(HIDDEN)
-    algorithm = TablaoAlgorithm(grammar, constraints)
+    algorithm: Any = TablaoAlgorithm(grammar, constraints)
     edge = ("<file>", "<rare_file>")
     assert ("<rung4>", "<rare>") in algorithm._hidden_open
     assert not algorithm._hidden_open & algorithm._all_edges
@@ -448,6 +450,7 @@ def test_fuzz_tells_the_algorithm_the_number_asked_for():
     fandango = Fandango(KINDS, use_cache=False, use_stdlib=False)
     solutions = fandango.fuzz(desired_solutions=30, algorithm="tablao", random_seed=1)
     assert len(solutions) == 30
+    assert fandango.fandango is not None
     assert fandango.fandango.desired_solutions == 30
 
 
@@ -461,7 +464,7 @@ def test_class_draws_keep_the_helpers_that_name_literals():
     for tree in sampler.generate(12):
         voice = tree.children[0]
         # The tree is a derivation of the grammar as written: a helper names the literal.
-        assert [child.symbol.name() for child in voice.children] in (
+        assert [child.nonterminal.name() for child in voice.children] in (
             ["<alto>"],
             ["<bajo>"],
         )
@@ -471,8 +474,11 @@ def test_class_draws_keep_the_helpers_that_name_literals():
     # over, and a class of either voice with any pitch counted as feasible.
     assert texts == {"A1", "B2"}
     # A repair parses and draws with the same grammar.
+    assert sampler.mender is not None
     mended = sampler.mender.mend(grammar.parse("A1"))
-    assert [child.symbol.name() for child in mended.children[0].children] == ["<alto>"]
+    assert [child.nonterminal.name() for child in mended.children[0].children] == [
+        "<alto>"
+    ]
 
 
 def test_share_estimates_count_the_same_sample_inputs_again(monkeypatch):
@@ -507,8 +513,8 @@ def test_share_estimates_count_the_same_sample_inputs_again(monkeypatch):
 
 def test_search_gives_way_to_fresh_draws_and_back():
     grammar, constraints, _ = _spec(SEGMENTS)
-    classes = PartitionSampler(grammar, constraints)._classes
-    solver = classes[0].producer._residual_solver
+    classes: Any = PartitionSampler(grammar, constraints)._classes
+    solver: Any = classes[0].producer._residual_solver
     # The classes of a specification share the way they search.
     assert all(c.producer._residual_solver.mode is solver.mode for c in classes)
     assert solver.moves
@@ -536,11 +542,10 @@ def test_search_gives_way_to_fresh_draws_and_back():
 
 def test_first_searches_by_moves_are_short():
     grammar, constraints, _ = _spec(SEGMENTS)
-    mode = (
-        PartitionSampler(grammar, constraints)
-        ._classes[0]
-        .producer._residual_solver.mode
+    first: Any = (
+        PartitionSampler(grammar, constraints)._classes[0].producer._residual_solver
     )
+    mode = first.mode
     most = _local.DEFAULT_MAX_STEPS
     assert mode.steps(most) == most // _local._OPENING_SHARE
     mode.note(False)
@@ -560,7 +565,7 @@ def test_first_searches_by_moves_are_short():
 def test_fresh_draws_solve_assigned_fields():
     random.seed(4)
     grammar, constraints, hard = _spec(ASSIGNED)
-    producer = PartitionSampler(grammar, constraints)._classes[0].producer
+    producer: Any = PartitionSampler(grammar, constraints)._classes[0].producer
     producer._residual_solver.mode.moves = False
     valid = 0
     for _ in range(10):
@@ -661,7 +666,7 @@ where forall <r> in <row>: int(str(<r>)[1:]) > 100
 def test_graft_keeps_the_parts_the_output_had():
     random.seed(3)
     grammar, constraints, hard = _spec(PARTS)
-    algorithm = TablaoAlgorithm(grammar, constraints)
+    algorithm: Any = TablaoAlgorithm(grammar, constraints)
     before = "271828r3141r5926r5358"  # a head and three rows: no note, mark or tail
     seed = next(iter(grammar.parse_forest(before)))
     assert all(_meets(c, seed) for c in hard)
@@ -723,7 +728,7 @@ where int(str(<n>)) > 2
 def test_draw_that_cannot_be_built_is_a_turn():
     random.seed(1)
     grammar, constraints, hard = _spec(PAIRS)
-    sampler = PartitionSampler(grammar, constraints)
+    sampler: Any = PartitionSampler(grammar, constraints)
     first = sampler._select()
     build = sampler._best_candidate
 
@@ -750,7 +755,7 @@ def test_classes_sharing_a_choice_retire_together():
             class_.unproven, class_.misses = unproven, count
         return sharing
 
-    sampler = PartitionSampler(grammar, constraints)
+    sampler: Any = PartitionSampler(grammar, constraints)
     assert sampler.num_classes == 12 and not sampler.spent
     sharing = missing(sampler, [6, 6, 6, 6])
     sampler._missed(sharing[0])
@@ -780,7 +785,7 @@ def test_first_searches_of_a_class_are_short_until_a_step_has_yielded():
     """Until an output tells how long a search that succeeds takes, a class no trial showed
     feasible gets a few seconds, then more at each try, then a whole step, then a third."""
     grammar, constraints, _ = _spec(PAIRS)
-    sampler = PartitionSampler(grammar, constraints)
+    sampler: Any = PartitionSampler(grammar, constraints)
     class_ = sampler._classes[0]
     assert not sampler.typical_step and not class_.grown
     given = []
@@ -805,7 +810,9 @@ def test_first_searches_of_a_class_are_short_until_a_step_has_yielded():
     times = []
 
     def candidate(tried):
-        times.append(_local.DEADLINE[0] - time.monotonic())
+        deadline = _local.DEADLINE[0]
+        assert deadline is not None
+        times.append(deadline - time.monotonic())
         raise FandangoGeneratorError("no such value", "<a>")
 
     sampler._best_candidate = candidate
@@ -937,7 +944,7 @@ def test_inference_without_trials_draws_from_no_class(monkeypatch):
 def test_class_without_trials_is_proven_by_its_first_output():
     random.seed(1)
     grammar, constraints, hard = _spec(PAIRS)
-    sampler = PartitionSampler(grammar, constraints, use_trials=False)
+    sampler: Any = PartitionSampler(grammar, constraints, use_trials=False)
     assert all(c.unproven is not None for c in sampler._classes)
     tree = sampler.step()
     assert all(_meets(c, tree) for c in hard)
@@ -954,13 +961,13 @@ def test_first_tries_of_a_class_without_trials_are_as_short_as_a_trial(monkeypat
     random.seed(1)
     grammar, constraints, _ = _spec(PAIRS)
     # Where a draw is expensive: a cheap one leaves the class a choice (below).
-    sampler = PartitionSampler(grammar, constraints, use_trials=False)
+    sampler: Any = PartitionSampler(grammar, constraints, use_trials=False)
     from fandango.evolution.algorithm.tablao import sampler as module
 
     monkeypatch.setattr(module, "_ART_CHEAP_NODES", 0)
     class_ = sampler._classes[0]
     produce = class_.producer.produce_one
-    drawn = []
+    drawn: Any = []
 
     def counted():
         drawn.append(produce())
@@ -983,7 +990,7 @@ def test_first_tries_of_a_class_without_trials_are_as_short_as_a_trial(monkeypat
     sampler._best_candidate(class_)
     assert len(drawn) >= sampler._max_candidates
     # With trials, a class they left unproven draws as a proven one from its first try.
-    trialled = PartitionSampler(grammar, constraints)
+    trialled: Any = PartitionSampler(grammar, constraints)
     other = trialled._classes[0]
     other.unproven, other.member = object(), lambda tree: False
     produce_other = other.producer.produce_one
@@ -992,7 +999,7 @@ def test_first_tries_of_a_class_without_trials_are_as_short_as_a_trial(monkeypat
     trialled._best_candidate(other)
     assert len(drawn) >= trialled._max_candidates
     # Where a draw is cheap, the first try chooses among as many members as a proven class.
-    cheap = PartitionSampler(grammar, constraints, use_trials=False)
+    cheap: Any = PartitionSampler(grammar, constraints, use_trials=False)
     class_ = cheap._classes[0]
     assert class_.unproven is not None
     produce_cheap = class_.producer.produce_one
@@ -1019,14 +1026,16 @@ def test_algorithm_asks_for_no_trials_beside_its_other_sources(monkeypatch):
 def test_sampler_step_gets_a_share_of_the_seconds_run():
     random.seed(1)
     grammar, constraints, _ = _spec(PAIRS)
-    algorithm = TablaoAlgorithm(
+    algorithm: Any = TablaoAlgorithm(
         grammar, constraints, tablao_options={"portfolio": True}
     )
     step = algorithm._sampler.step
-    given = []
+    given: Any = []
 
     def timed():
-        given.append(_local.DEADLINE[0] - time.monotonic())
+        deadline = _local.DEADLINE[0]
+        assert deadline is not None
+        given.append(deadline - time.monotonic())
         return step()
 
     algorithm._sampler.step = timed
@@ -1042,7 +1051,9 @@ def test_sampler_step_gets_a_share_of_the_seconds_run():
         _STEP_CAP,
     ]
     # On its own the sampler's steps have no limit.
-    alone = TablaoAlgorithm(grammar, constraints, tablao_options={"portfolio": False})
+    alone: Any = TablaoAlgorithm(
+        grammar, constraints, tablao_options={"portfolio": False}
+    )
     alone._sampler.step = lambda: given.append(_local.DEADLINE[0]) or step()
     next(alone._partition_outputs())
     assert given[-1] is None
@@ -1134,7 +1145,7 @@ def test_ablations_leave_out_one_piece_each(monkeypatch):
 
     # Without the order, the outputs asked for go out as they are made.
     monkeypatch.setenv("TABLAO_NO_ORDER", "1")
-    algorithm = TablaoAlgorithm(grammar, constraints)
+    algorithm: Any = TablaoAlgorithm(grammar, constraints)
     algorithm.desired_solutions = 3
 
     def ordered(*_args, **_kwargs):
@@ -1177,7 +1188,9 @@ def test_fandangos_algorithm_starts_over_from_a_new_population(monkeypatch):
     class Recorded(simple.SimpleGeneticAlgorithm):
         def __init__(self, *args, initial_population=None, **kwargs):
             populations.append(initial_population)
-            super().__init__(*args, initial_population=initial_population, **kwargs)
+            super().__init__(  # type: ignore[misc]
+                *args, initial_population=initial_population, **kwargs
+            )
 
     monkeypatch.setattr(simple, "SimpleGeneticAlgorithm", Recorded)
     for renew in ("", "fresh", "seeded"):
@@ -1280,9 +1293,9 @@ def test_copies_set_the_fields_constraints_name(monkeypatch):
     pool = [node for node in module._subtrees(tree) if algorithm._settable(node)]
     # The field the count is read from and the field the constraint works out from it
     # (and the elements, which the count names).
-    assert {node.symbol.name() for node in pool} <= {"<n>", "<tag>", "<item>"}
-    assert {"<n>", "<tag>"} <= {node.symbol.name() for node in pool}
-    counts = set()
+    assert {node.nonterminal.name() for node in pool} <= {"<n>", "<tag>", "<item>"}
+    assert {"<n>", "<tag>"} <= {node.nonterminal.name() for node in pool}
+    counts: set[int] = set()
     for _ in range(60):
         copy = algorithm._mended(algorithm._recount(tree, pool))
         if copy is None or not algorithm._passes(copy):
@@ -1292,7 +1305,7 @@ def test_copies_set_the_fields_constraints_name(monkeypatch):
             sum(
                 1
                 for node in module._subtrees(copy)
-                if node.symbol.is_non_terminal and node.symbol.name() == "<item>"
+                if node.symbol.is_non_terminal and node.nonterminal.name() == "<item>"
             )
         )
     # A redraw leaves both fields as they are; a repair after setting one gives the
@@ -1328,7 +1341,7 @@ def test_copies_set_fields_of_bits():
     tree = next(made)
     made.close()
     pool = [node for node in module._subtrees(tree) if algorithm._settable(node)]
-    assert "<hi>" in {node.symbol.name() for node in pool}
+    assert "<hi>" in {node.nonterminal.name() for node in pool}
     # Copies of the tree: the field of bits is set and the tree mended, never an error.
     kept = 0
     for _ in range(30):
@@ -1452,7 +1465,7 @@ def test_an_inferred_class_keeps_its_tries_after_a_turn_of_many_failed_draws():
     from fandango.evolution.algorithm.tablao import sampler as module
 
     grammar, constraints, _ = _spec(ROUNDS)
-    class_ = TablaoAlgorithm(grammar, constraints).sampler._classes[0]
+    class_: Any = TablaoAlgorithm(grammar, constraints).sampler._classes[0]
     class_.unproven = class_.unproven or object()
     class_.misses, class_.producer.fruitless = 1, module._UNPROVEN_REDRAWS
     assert not class_.exhausted(2)
@@ -1534,7 +1547,9 @@ def test_a_list_made_to_hold_an_element_counts_it():
         (NonTerminal("<deep>"), "<item>"),
         (NonTerminal("<mark>"), "<last>"),
     ):
-        forced, _path = _forced(grammar, start, target)
+        forcing = _forced(grammar, start, target)
+        assert forcing is not None
+        forced, _path = forcing
         counts = set()
         for _ in range(60):
             tree = forced.fuzz(start)

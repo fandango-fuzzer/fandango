@@ -35,7 +35,9 @@ Example:
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from typing import Any
 
 from fandango.constraints.conjunction import ConjunctionConstraint
 from fandango.constraints.constraint import Constraint
@@ -185,7 +187,9 @@ class ConstraintAnalyzer:
 
 
 def _splits_exactly(
-    constraint: Constraint, children, present: frozenset[NonTerminal] | None
+    constraint: Constraint,
+    children: Iterable[Any],
+    present: frozenset[NonTerminal] | None,
 ) -> bool:
     """Whether a parenthesized conjunction means the same as its conjuncts as separate
     constraints.

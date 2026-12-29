@@ -20,7 +20,7 @@ exactly like a `DerivationTree`, and a `bytes` result is returned as raw bytes, 
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 from fandango.constraints.comparison import ComparisonConstraint
 from fandango.evolution.algorithm.tablao.classifier import FieldClass
@@ -128,7 +128,8 @@ class DerivedResolver(Resolver):
             resolved = ctx.resolved_value(source)
             if resolved is not None:
                 local_vars[placeholder] = _SourceValue(
-                    resolved, lambda source=source: ctx.node_of(source)
+                    cast(str | bytes, resolved),
+                    cast(Any, lambda source=source: ctx.node_of(source)),
                 )
             else:
                 node = ctx.node_of(source)
@@ -144,7 +145,7 @@ class DerivedResolver(Resolver):
     @staticmethod
     def _other_side(
         constraint: ComparisonConstraint, field: str
-    ) -> tuple[str | None, dict]:
+    ) -> tuple[str | None, dict[Any, Any]]:
         """Return the (expression, searches) of the side NOT being derived.
 
         Identifies which side is the invertible single-nonterminal target matching

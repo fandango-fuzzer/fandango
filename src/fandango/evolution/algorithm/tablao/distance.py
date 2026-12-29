@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import ast
 import math
+from collections.abc import Iterator
 from typing import Any
 
 from fandango.constraints.comparison import ComparisonConstraint
@@ -142,7 +143,7 @@ def _ordering(shortfall: Any, strict: bool) -> float:
 def comparison_distance(operator: str, a: Any, b: Any) -> float:
     """Distance of `a <operator> b` from holding; zero if it holds."""
     try:
-        holds = {
+        tests: dict[Any, Any] = {
             "==": lambda: a == b,
             "!=": lambda: a != b,
             "<": lambda: a < b,
@@ -153,7 +154,8 @@ def comparison_distance(operator: str, a: Any, b: Any) -> float:
             "not in": lambda: a not in b,
             "is": lambda: a is b,
             "is not": lambda: a is not b,
-        }[operator]()
+        }
+        holds = tests[operator]()
     except Exception:
         return _UNRELATED
     if holds:
@@ -211,7 +213,9 @@ def _parsed(expression: str) -> ast.expr | None:
     return _PARSED[expression]
 
 
-def _evaluate(node: ast.expr, global_variables: dict, local_variables: dict) -> Any:
+def _evaluate(
+    node: ast.expr, global_variables: dict[Any, Any], local_variables: dict[Any, Any]
+) -> Any:
     code = _COMPILED.get(id(node))
     if code is None:
         code = _COMPILED[id(node)] = compile(ast.Expression(node), "<distance>", "eval")
@@ -219,7 +223,7 @@ def _evaluate(node: ast.expr, global_variables: dict, local_variables: dict) -> 
 
 
 def _expression_distance(
-    node: ast.expr, global_variables: dict, local_variables: dict
+    node: ast.expr, global_variables: dict[Any, Any], local_variables: dict[Any, Any]
 ) -> float:
     """Branch distance of one Python expression under one assignment of its fields."""
     try:
@@ -246,7 +250,9 @@ def _expression_distance(
         return 1.0
 
 
-def _bindings(constraint: Constraint, tree: DerivationTree, scope: dict | None = None):
+def _bindings(
+    constraint: Constraint, tree: DerivationTree, scope: dict[Any, Any] | None = None
+) -> Iterator[dict[Any, Any]]:
     """Local variables of each combination of the fields a constraint reads."""
     combinations = constraint.combinations(tree, scope)
     if not combinations:
@@ -260,7 +266,7 @@ def _bindings(constraint: Constraint, tree: DerivationTree, scope: dict | None =
 
 
 def constraint_distance(
-    constraint: Constraint, tree: DerivationTree, scope: dict | None = None
+    constraint: Constraint, tree: DerivationTree, scope: dict[Any, Any] | None = None
 ) -> float:
     """Branch distance of `constraint` on `tree`: zero exactly when it holds.
 
@@ -279,7 +285,7 @@ def constraint_distance(
 
 
 def _structured_distance(
-    constraint: Constraint, tree: DerivationTree, scope: dict | None = None
+    constraint: Constraint, tree: DerivationTree, scope: dict[Any, Any] | None = None
 ) -> float:
     if isinstance(constraint, ComparisonConstraint):
         operator = _COMPARISONS[constraint._operator]

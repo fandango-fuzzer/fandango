@@ -28,9 +28,9 @@ Key entry points:
 
 from __future__ import annotations
 
+import importlib
 import random
-import re._constants as _regex_constants
-import re._parser as _regex_parser
+from typing import Any
 
 from fandango.language.grammar.grammar import Grammar
 from fandango.language.grammar.nodes.alternative import Alternative
@@ -40,6 +40,10 @@ from fandango.language.grammar.nodes.non_terminal import NonTerminalNode
 from fandango.language.grammar.nodes.repetition import Repetition
 from fandango.language.grammar.nodes.terminal import TerminalNode
 from fandango.language.tree_value import TreeValueType
+
+# Python's own modules for regular expressions have no types.
+_regex_constants: Any = importlib.import_module("re._constants")
+_regex_parser: Any = importlib.import_module("re._parser")
 
 # Longest length counted; longer fields keep the uniform choice.
 MAX_COUNTED_LENGTH = 256
@@ -57,10 +61,11 @@ def count_strings(
     if cached is None or cached[0] is not grammar or cached[1] is not node:
         table = _counts(grammar, node, length, as_bytes, {}, frozenset())
         cached = _CACHE[key] = (grammar, node, None if table is None else table[length])
-    return cached[2]
+    count: int | None = cached[2]
+    return count
 
 
-_CACHE: dict[tuple, tuple] = {}
+_CACHE: dict[tuple[Any, ...], tuple[Any, ...]] = {}
 
 
 def weighted_index(weights: list[int]) -> int:
@@ -124,13 +129,14 @@ def _counts(
     node: Node,
     limit: int,
     as_bytes: bool,
-    memo: dict,
-    stack: frozenset,
+    memo: dict[Any, Any],
+    stack: frozenset[Any],
 ) -> list[int] | None:
     """Counts of the derivations of `node` for every length up to `limit`."""
     key = id(node)
     if key in memo:
-        return memo[key]
+        known: list[Any] | None = memo[key]
+        return known
     table: list[int] | None
     if isinstance(node, TerminalNode):
         table = _terminal(node, limit, as_bytes)
@@ -148,7 +154,7 @@ def _counts(
     elif isinstance(node, Alternative):
         table = [0] * (limit + 1)
         for alternative in node.alternatives:
-            part = _counts(grammar, alternative, limit, as_bytes, memo, stack)
+            part: Any = _counts(grammar, alternative, limit, as_bytes, memo, stack)
             if part is None:
                 return None
             table = [x + y for x, y in zip(table, part, strict=False)]

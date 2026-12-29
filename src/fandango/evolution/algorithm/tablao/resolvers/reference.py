@@ -22,6 +22,7 @@ from fandango.evolution.algorithm.tablao.resolvers.base import (
     GenerationContext,
     Resolver,
 )
+from fandango.language.tree import DerivationTree
 
 
 class ReferenceResolver(Resolver):
@@ -36,7 +37,9 @@ class ReferenceResolver(Resolver):
         """Initialize with the classified field (carrying its partner)."""
         self._fc = field_class
 
-    def value(self, ctx: GenerationContext, field: str) -> str | bytes | None:
+    def value(
+        self, ctx: GenerationContext, field: str
+    ) -> str | bytes | DerivationTree | None:
         """Copy the partner's value (raw bytes for a byte field) if resolved; else None."""
         partner = self._fc.partner
         if partner is None:

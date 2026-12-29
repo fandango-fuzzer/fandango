@@ -14,8 +14,10 @@ from __future__ import annotations
 import math
 import random
 from collections.abc import Callable
+from typing import Any, cast
 
 from fandango.constraints.constraint import Constraint
+from fandango.constraints.repetition_bounds import RepetitionBoundsConstraint
 from fandango.evolution.algorithm.tablao.caches import shrink_caches
 from fandango.evolution.algorithm.tablao.classifier import FieldClass, FieldKind
 from fandango.evolution.algorithm.tablao.generators import (
@@ -41,6 +43,8 @@ from fandango.evolution.algorithm.tablao.resolvers.residual import ResidualSolve
 from fandango.evolution.algorithm.tablao.resolvers.select import resolver_for
 from fandango.language.grammar import nodes
 from fandango.language.grammar.grammar import Grammar
+from fandango.language.grammar.nodes.alternative import Alternative
+from fandango.language.grammar.nodes.node import Node
 from fandango.language.grammar.nodes.repetition import Repetition
 from fandango.language.symbols.non_terminal import NonTerminal
 from fandango.language.tree import DerivationTree
@@ -68,7 +72,7 @@ def fuzz_budget(minimum: float = 0.0) -> int:
     return budget
 
 
-def minimal_size(node) -> float:
+def minimal_size(node: Node | None) -> float:
     """The nodes of the smallest derivation of a grammar node (its distance to completion), or
     0 if the grammar does not know it."""
     size = getattr(node, "distance_to_completion", 0.0)
@@ -149,9 +153,9 @@ class Producer:
         self.turn_offset = 0
         # Blocked categories that take turns after the class's own draw (`base_turns`), those
         # the latest draw applied, and per category the outputs whose turn missed a constraint.
-        self.base_turns: tuple[tuple, ...] = ()
-        self._applied: list[tuple] = []
-        self._missed: dict[tuple, int] = {}
+        self.base_turns: tuple[tuple[Any, ...], ...] = ()
+        self._applied: list[tuple[Any, ...]] = []
+        self._missed: dict[tuple[Any, ...], int] = {}
         self.fruitless = 0
         # Per field drawn by rejection: rounds without a value in a row, rounds with one.
         self._rejections: dict[str, list[int]] = {}
@@ -277,10 +281,12 @@ class Producer:
             tree = self._produce()
             if self._requirement(tree):
                 return tree
-        tree.unsolved = True
+        cast(Any, tree).unsolved = True
         return tree
 
-    def _mix(self, skeleton: DerivationTree, mixture: tuple) -> DerivationTree:
+    def _mix(
+        self, skeleton: DerivationTree, mixture: tuple[Any, ...]
+    ) -> DerivationTree:
         """The mixed class of a family category (`inference._requirement`): in a skeleton
         whose members present all take one alternative, one of them, chosen at random, is
         drawn again with another alternative."""
@@ -300,7 +306,8 @@ class Producer:
             return skeleton
         symbol, alternatives, node = random.choice(found)
         index = random.choice([i for i in range(len(alternatives)) if i not in kinds])
-        alternative = self._grammar.rules[symbol].alternatives[index]
+        rule = cast(Alternative, self._grammar.rules[symbol])
+        alternative = rule.alternatives[index]
         occurrence = DerivationTree(symbol)
         alternative.fuzz(
             occurrence, self._grammar, fuzz_budget(minimal_size(alternative))
@@ -322,7 +329,8 @@ class Producer:
                 # The class's optional parts of the occurrence (absent or present) are drawn
                 # again until they hold.
                 checks = getattr(self._requirement, "within", {}).get(symbol, ())
-                alternative = self._grammar.rules[symbol].alternatives[index]
+                rule = cast(Alternative, self._grammar.rules[symbol])
+                alternative = rule.alternatives[index]
                 for _ in range(_PART_TRIES):
                     occurrence = DerivationTree(symbol)
                     alternative.fuzz(
@@ -336,7 +344,8 @@ class Producer:
                 for presence in presences:
                     skeleton = presence.graft(skeleton, self._grammar)
         sizes = [
-            len(self._grammar.rules[symbol].alternatives) for symbol in self.value_turns
+            len(cast(Alternative, self._grammar.rules[symbol]).alternatives)
+            for symbol in self.value_turns
         ]
         values = turn_values(self.turn, sizes, self.turn_offset)
         for symbol, value in zip(self.value_turns, values, strict=False):
@@ -344,9 +353,8 @@ class Producer:
             nodes = skeleton.find_all_nodes(symbol, exclude_read_only=False)
             if nodes:
                 occurrence = DerivationTree(symbol)
-                self._grammar.rules[symbol].alternatives[value].fuzz(
-                    occurrence, self._grammar, fuzz_budget()
-                )
+                rule = cast(Alternative, self._grammar.rules[symbol])
+                rule.alternatives[value].fuzz(occurrence, self._grammar, fuzz_budget())
                 skeleton = skeleton.replace(self._grammar, nodes[0], occurrence)
         # The blocked categories count after the enumerations on the same counter, without the
         # round's offset, so that their joint values come in turn and every class's first input
@@ -374,9 +382,8 @@ class Producer:
             replacements = []
             for node, index in picks:
                 occurrence = DerivationTree(node.symbol)
-                self._grammar.rules[node.symbol].alternatives[index].fuzz(
-                    occurrence, self._grammar, fuzz_budget()
-                )
+                rule = cast(Alternative, self._grammar.rules[node.nonterminal])
+                rule.alternatives[index].fuzz(occurrence, self._grammar, fuzz_budget())
                 replacements.append((node, occurrence))
             skeleton = skeleton.replace_multiple(self._grammar, replacements)
         for mixture in getattr(self._requirement, "mixtures", ()):
@@ -479,7 +486,7 @@ class Producer:
                 solved and all(_holds(c, ctx.tree) for c in self._domain_constraints)
             )
         ):
-            ctx.tree.unsolved = True
+            cast(Any, ctx.tree).unsolved = True
         return ctx.tree
 
     def _settle_counts(self, ctx: GenerationContext, rounds: int = 4) -> bool:
@@ -508,7 +515,7 @@ class Producer:
             index = None
             for constraint in self._repetition_bounds:
                 if index is None:
-                    empties: dict[int, list] = {}
+                    empties: dict[int, list[Any]] = {}
                     for slot in empty_slots(ctx.tree, self._count_slots):
                         empties.setdefault(id(slot[2].bounds_constraint), []).append(
                             slot
@@ -564,7 +571,11 @@ class Producer:
         return changed
 
     def _fit_counts(
-        self, ctx: GenerationContext, constraint, empty: bool, slots: list | None = None
+        self,
+        ctx: GenerationContext,
+        constraint: RepetitionBoundsConstraint,
+        empty: bool,
+        slots: list[Any] | None = None,
     ) -> bool:
         """Meet the computed counts that Fandango's repair leaves as they are.
 
@@ -586,7 +597,9 @@ class Producer:
         # Counts that do not fit: (field read, elements present, node below which it must not lie).
         large: list[tuple[DerivationTree | None, int, DerivationTree]] = []
         if empty:
-            found = slots if slots is not None else empty_slots(tree, self._count_slots)
+            found: Any = (
+                slots if slots is not None else empty_slots(tree, self._count_slots)
+            )
             for holder, at, item in found:
                 if item.bounds_constraint is not constraint or at > len(
                     holder.children
@@ -675,7 +688,7 @@ class Producer:
 
     def _redrawn(
         self,
-        constraint,
+        constraint: RepetitionBoundsConstraint,
         source: DerivationTree,
         present: int,
         holder: DerivationTree,
@@ -845,7 +858,11 @@ def _within(node: DerivationTree, other: DerivationTree) -> bool:
     return False
 
 
-def _count_with(constraint, expr_data, field: DerivationTree):
+def _count_with(
+    constraint: RepetitionBoundsConstraint,
+    expr_data: tuple[Any, ...],
+    field: DerivationTree,
+) -> Any:
     """The count `constraint` computes by `expr_data` when the field it reads is `field`."""
     expr, _, searches = expr_data
     local = constraint.local_variables.copy()
@@ -854,11 +871,11 @@ def _count_with(constraint, expr_data, field: DerivationTree):
     return constraint.eval(expr, constraint.global_variables, local)
 
 
-def repetition_bounds(grammar: Grammar) -> tuple[Constraint, ...]:
+def repetition_bounds(grammar: Grammar) -> tuple[RepetitionBoundsConstraint, ...]:
     """The constraints of the grammar's computed repetition counts, in rule order."""
     from fandango.language.grammar.nodes.repetition import Repetition
 
-    found: dict[int, Constraint] = {}
+    found: dict[int, RepetitionBoundsConstraint] = {}
     for rule in grammar.rules.values():
         stack = [rule]
         while stack:

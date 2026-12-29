@@ -16,8 +16,11 @@ which keeps the resolver sound and general.
 from __future__ import annotations
 
 import random
+import re
+from typing import Literal, cast
 
 from fandango.constraints.comparison import ComparisonConstraint
+from fandango.constraints.constraint import Constraint
 from fandango.constraints.expression import ExpressionConstraint
 from fandango.constraints.failing_tree import Comparison
 from fandango.evolution.algorithm.tablao.classifier import FieldClass
@@ -32,6 +35,8 @@ from fandango.evolution.algorithm.tablao.resolvers.base import (
 )
 from fandango.language.symbols.non_terminal import NonTerminal
 from fandango.language.tree import DerivationTree
+
+_ByteOrder = Literal["big", "little"]
 
 DEFAULT_MAX_TRIES = 64
 # Window for sampling an unbounded numeric side (e.g. `> 5` -> [6, 6 + WINDOW]).
@@ -115,7 +120,7 @@ class DomainResolver(Resolver):
         for constraint in self._fc.constraints:
             shape = _signed_wrapper(_numeric_field_wrapper(constraint, field))
             bound = _numeric_bound(constraint, field) if shape is not None else None
-            if bound is None:
+            if shape is None or bound is None:
                 return None
             order, is_abs = shape
             orders.add(order)
@@ -156,7 +161,9 @@ class DomainResolver(Resolver):
             return None
         value = random.choice(candidates)
         try:
-            encoded = value.to_bytes(len(target.to_bytes()), order, signed=True)
+            encoded = value.to_bytes(
+                len(target.to_bytes()), cast(_ByteOrder, order), signed=True
+            )
         except (OverflowError, AttributeError):
             return None
         return encoded if self._candidate_ok(ctx, field, encoded) else None
@@ -170,11 +177,11 @@ class DomainResolver(Resolver):
         return None
 
     @staticmethod
-    def _encode_bytes(value: str, target, order: str) -> bytes | None:
+    def _encode_bytes(value: str, target: DerivationTree, order: str) -> bytes | None:
         """Serialize a decimal candidate to bytes of the field's current width, or None."""
         try:
             width = len(target.to_bytes())
-            return int(value).to_bytes(width, order)
+            return int(value).to_bytes(width, cast(_ByteOrder, order))
         except (ValueError, OverflowError, AttributeError):
             return None
 
@@ -258,6 +265,7 @@ class DomainResolver(Resolver):
         unrepaired. Mirroring `set_field` here makes the check match the real application.
         """
         symbol = NonTerminal(field)
+        parsed: DerivationTree | None
         if isinstance(value, DerivationTree):
             parsed = value.deepcopy(copy_parent=False)  # the caller keeps the original
         else:
@@ -310,12 +318,12 @@ class DomainResolver(Resolver):
             tally[0] += 1
         return None
 
-    def _satisfies(self, tree) -> bool:
+    def _satisfies(self, tree: DerivationTree) -> bool:
         """Whether all of the field's constraints hold on `tree`."""
         return all(c.check(tree) for c in self._fc.constraints)
 
 
-def _membership_set(constraint, field: str) -> set[int] | None:
+def _membership_set(constraint: Constraint, field: str) -> set[int] | None:
     """Extract the literal set of `f(<field>) in [..]`, or None if not that shape."""
     if not isinstance(constraint, ExpressionConstraint):
         return None
@@ -342,7 +350,7 @@ def _membership_set(constraint, field: str) -> set[int] | None:
         return None
 
 
-def _bytes_membership_set(constraint, field: str) -> set[bytes] | None:
+def _bytes_membership_set(constraint: Constraint, field: str) -> set[bytes] | None:
     """Extract the literal set of `bytes(<field>) in [b'..', ...]`, or None if not that shape.
 
     The mirror of `_membership_set` for binary discriminants: the wrapper must be `bytes(X)`
@@ -380,8 +388,6 @@ def _bytes_membership_set(constraint, field: str) -> set[bytes] | None:
         return None
     return members or None
 
-
-import re
 
 # A binary numeric field stated as `int.from_bytes(bytes(<f>), 'big'/'little')`. Recognized in
 # addition to the decimal `int(X)` wrapper so binary numeric domains (image dimensions) get
@@ -426,7 +432,7 @@ def _is_numeric_wrapper(wrapper: str) -> bool:
     )
 
 
-def _numeric_field_wrapper(constraint, field: str) -> str | None:
+def _numeric_field_wrapper(constraint: Constraint, field: str) -> str | None:
     """The field-side wrapper of a single-field numeric inequality `f(<field>) <op> n`, or None.
 
     Returns the wrapper string (e.g. `int(X)`, `int.from_bytes(bytes(X), 'big')`) when `field`
@@ -461,13 +467,18 @@ def _numeric_field_wrapper(constraint, field: str) -> str | None:
     return None
 
 
-def _numeric_bound(constraint, field: str) -> tuple[int | None, int | None] | None:
+def _numeric_bound(
+    constraint: Constraint, field: str
+) -> tuple[int | None, int | None] | None:
     """Return integer (low, high) bounds from `f(<field>) <op> n`, or None.
 
     `None` for a bound means unbounded on that side. Returns None entirely if the
     constraint is not a single-field numeric inequality over `field`.
     """
-    if _numeric_field_wrapper(constraint, field) is None:
+    if (
+        not isinstance(constraint, ComparisonConstraint)
+        or _numeric_field_wrapper(constraint, field) is None
+    ):
         return None
 
     left = _single_nt_side(constraint._left, constraint._left_searches)

@@ -204,7 +204,9 @@ def test_goals_are_read_off_outputs_of_a_class_whose_rule_tablao_has_changed():
         rule = grammar.rules[NonTerminal("<start>")]
         return any(isinstance(node, CountedRepetition) for node in rule.children())
 
-    classes = fandango.fandango.sampler._classes
+    algorithm = fandango.fandango
+    assert isinstance(algorithm, TablaoAlgorithm)
+    classes = algorithm.sampler._classes
     assert any(counted(class_.producer._grammar) for class_ in classes)
     assert not counted(fandango.grammar)
     # The goals are those of the rule as it was written.
@@ -244,6 +246,7 @@ def test_aim_takes_an_option_or_a_count_no_output_took():
 
     random.seed(3)
     grammar, constraints = parse(AIMED, use_cache=False, use_stdlib=False)
+    assert grammar is not None
     hard = [
         constraint for constraint in constraints if isinstance(constraint, Constraint)
     ]
@@ -299,8 +302,10 @@ def test_aim_that_fails_waits_longer_each_time_and_is_given_up():
         use_cache=False,
         use_stdlib=False,
     )
+    assert grammar is not None
     algorithm = TablaoAlgorithm(grammar, constraints)
     goals, mender = algorithm._goals, algorithm.sampler.mender
+    assert mender is not None
     seed = next(iter(grammar.parse_forest("1p")))
     algorithm._keep_seed(seed, _profile(seed)[0])
     goal = next(
@@ -357,6 +362,7 @@ def test_link_puts_a_part_where_no_output_has_it():
 
     random.seed(5)
     grammar, constraints = parse(NESTED, use_cache=False, use_stdlib=False)
+    assert grammar is not None
     hard = [
         constraint for constraint in constraints if isinstance(constraint, Constraint)
     ]
@@ -396,6 +402,7 @@ def test_what_few_outputs_hold_gets_further_variants():
 
     random.seed(2)
     grammar, constraints = parse(AIMED, use_cache=False, use_stdlib=False)
+    assert grammar is not None
     hard = [
         constraint for constraint in constraints if isinstance(constraint, Constraint)
     ]
@@ -421,7 +428,9 @@ def test_what_few_outputs_hold_gets_further_variants():
         algorithm.sampler._emitted.add(str(tree))
     assert algorithm._thin_target() is None  # the other sources may still find more
     algorithm._made_count = 1000
-    goal, tree = algorithm._thin_target()
+    thin = algorithm._thin_target()
+    assert thin is not None
+    goal, tree = thin
     assert tree is rare and algorithm._holders[goal] == 1 <= _THIN
     made = []
     for _ in range(30):
@@ -457,6 +466,7 @@ def test_aim_at_a_computed_count_sets_the_field_it_is_read_from():
 
     random.seed(7)
     grammar, constraints = parse(COUNTED_ITEMS, use_cache=False, use_stdlib=False)
+    assert grammar is not None
     hard = [
         constraint for constraint in constraints if isinstance(constraint, Constraint)
     ]
@@ -499,6 +509,7 @@ BITS = r"""
 
 def test_options_that_are_single_bits_are_told_apart():
     grammar, _constraints = parse(BITS, use_cache=False, use_stdlib=False)
+    assert grammar is not None
     goals = Goals(grammar)
     zeros, ones = grammar.parse(b"\x00"), grammar.parse(b"\xff")
     assert zeros is not None and ones is not None
@@ -510,6 +521,7 @@ def test_options_that_are_single_bits_are_told_apart():
     # node with the same children, and a bit that is 1 is no child like a bit that is 0.
     assert len(taken[0]) == 1 and len(taken[1]) == 1 and taken[0] != taken[1]
     mixed = grammar.parse(b"\x0f")
+    assert mixed is not None
     assert {goals.describe(goal) for goal in goals.of(mixed) if goal[0] == "a"} == (
         taken[0] | taken[1]
     )

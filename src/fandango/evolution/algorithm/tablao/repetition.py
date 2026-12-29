@@ -26,7 +26,8 @@ Key entry points:
 from __future__ import annotations
 
 import random
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
+from typing import Any
 
 from fandango.errors import FandangoValueError
 from fandango.evolution.algorithm.tablao.counting import _single_character
@@ -48,11 +49,11 @@ _ELEMENT_NODES = 64
 
 
 def _character_like(
-    grammar: Grammar, node: Node, stack: frozenset = frozenset()
+    grammar: Grammar, node: Node, stack: frozenset[Any] = frozenset()
 ) -> bool:
     """Whether every derivation of `node` is a single character or byte."""
     if isinstance(node, TerminalNode):
-        value = node.symbol._value._value
+        value: Any = node.symbol._value._value
         if node.symbol.is_regex:
             return _single_character(value)
         return isinstance(value, (bytes, str)) and len(value) == 1
@@ -94,14 +95,14 @@ class CountedRepetition(Repetition):
 
     def fuzz(
         self,
-        parent,
-        grammar,
-        max_nodes=100,
-        in_message=False,
-        override_current_iteration=None,
-        override_starting_repetition=0,
-        override_iterations_to_perform=None,
-    ):
+        parent: DerivationTree,
+        grammar: Grammar,
+        max_nodes: int = 100,
+        in_message: bool = False,
+        override_current_iteration: int | None = None,
+        override_starting_repetition: int = 0,
+        override_iterations_to_perform: int | None = None,
+    ) -> None:
         if (
             override_current_iteration is not None
             or override_starting_repetition
@@ -117,6 +118,7 @@ class CountedRepetition(Repetition):
                 override_starting_repetition,
                 override_iterations_to_perform,
             )
+        assert self.largest is not None  # only bounded repetitions are counted
         count = random.randint(self.min, self.largest)
         self.iteration += 1
         budget = max(max_nodes, _ELEMENT_NODES)
@@ -143,7 +145,7 @@ def _coupled_inside(
     return any(len(names & inside) >= 2 for names in coupled)
 
 
-def residual_scope(grammar: Grammar, plan) -> frozenset[str]:
+def residual_scope(grammar: Grammar, plan: Any) -> frozenset[str]:
     """The nonterminals that the residual constraints of a class's plan read, and every
     nonterminal that can occur inside them.
 
@@ -204,7 +206,9 @@ def _stratified(
 
 
 def stratify_counts(
-    grammar: Grammar, constraints=(), residual: frozenset[str] = frozenset()
+    grammar: Grammar,
+    constraints: Iterable[Any] = (),
+    residual: frozenset[str] = frozenset(),
 ) -> Grammar:
     """A copy of `grammar` whose bounded repetitions of structured elements draw their counts
     before their elements are built (`CountedRepetition`).
@@ -315,7 +319,9 @@ def repetitions_present(tree: DerivationTree) -> set[str]:
     return present
 
 
-def slot_bound(node: DerivationTree, at: int, item: Repetition, upper: bool = False):
+def slot_bound(
+    node: DerivationTree, at: int, item: Repetition, upper: bool = False
+) -> tuple[Any, DerivationTree | None]:
     """The least (or with `upper` the greatest) count of `item` at child index `at` of `node`
     (`empty_slots`), read from what stands before that place, and the node it was read from."""
     bounds = item.bounds_constraint

@@ -10,13 +10,14 @@ from random import choice, randint
 from typing import Any
 
 import exrex
-from exrex import CATEGORIES, IS_PY36_OR_GREATER, _in
-from exrex import getone as _exrex_getone
+from exrex import CATEGORIES, IS_PY36_OR_GREATER
 
+# exrex has no types.
+_EXREX: Any = exrex
 # The operation codes of parsed patterns, as exrex names them.
-_OPS: Any = exrex.sre_parse
+_OPS: Any = _EXREX.sre_parse
 
-_Step = str | Callable[[dict], str]
+_Step = str | Callable[[dict[Any, Any]], str]
 # Lists are annotated without their element type on purpose: Fandango's test runs check
 # such annotations on a random element, and that draw would change what a seeded run makes.
 
@@ -25,13 +26,13 @@ class _Unsupported(Exception):
     pass
 
 
-def _compile(items: list, limit: int) -> _Step:
+def _compile(items: list[Any], limit: int) -> _Step:
     """What `exrex._randone(items, limit, grouprefs)` returns: a constant, or a function of
     the group references that makes the same draws in the same order."""
     steps = []
     for op, arg in items:
         if op == _OPS.IN:
-            steps.append(_one_of(_in(arg)))
+            steps.append(_one_of(_EXREX._in(arg)))
         elif op == _OPS.LITERAL:
             steps.append(chr(arg))
         elif op == _OPS.CATEGORY:
@@ -70,15 +71,16 @@ def _compile(items: list, limit: int) -> _Step:
     if len(merged) == 1:
         return merged[0]
 
-    def sequence(groups: dict) -> str:
+    def sequence(groups: dict[Any, Any]) -> str:
         return "".join([s if isinstance(s, str) else s(groups) for s in merged])
 
     return sequence
 
 
-def _one_of(chars: list) -> _Step:
-    def one(groups: dict) -> str:
-        return choice(chars)
+def _one_of(chars: list[Any]) -> _Step:
+    def one(groups: dict[Any, Any]) -> str:
+        picked: str = choice(chars)
+        return picked
 
     one.chars = chars  # type: ignore[attr-defined]
     return one
@@ -88,22 +90,22 @@ def _repeat(low: int, high: int, body: _Step) -> _Step:
     chars = getattr(body, "chars", None)
     if chars is not None:
 
-        def repeat(groups: dict) -> str:
+        def repeat(groups: dict[Any, Any]) -> str:
             return "".join([choice(chars) for _ in range(randint(low, high))])
     elif isinstance(body, str):
 
-        def repeat(groups: dict) -> str:
+        def repeat(groups: dict[Any, Any]) -> str:
             return body * randint(low, high)
     else:
 
-        def repeat(groups: dict) -> str:
+        def repeat(groups: dict[Any, Any]) -> str:
             return "".join([body(groups) for _ in range(randint(low, high))])
 
     return repeat
 
 
-def _branch(alternatives: list) -> _Step:
-    def branch(groups: dict) -> str:
+def _branch(alternatives: list[Any]) -> _Step:
+    def branch(groups: dict[Any, Any]) -> str:
         picked = choice(alternatives)
         return picked if isinstance(picked, str) else picked(groups)
 
@@ -111,7 +113,7 @@ def _branch(alternatives: list) -> _Step:
 
 
 def _group(name: object, body: _Step) -> _Step:
-    def group(groups: dict) -> str:
+    def group(groups: dict[Any, Any]) -> str:
         made = body if isinstance(body, str) else body(groups)
         if name:
             groups[name] = made
@@ -121,8 +123,9 @@ def _group(name: object, body: _Step) -> _Step:
 
 
 def _reference(name: object) -> _Step:
-    def reference(groups: dict) -> str:
-        return groups[name]
+    def reference(groups: dict[Any, Any]) -> str:
+        made: str = groups[name]
+        return made
 
     return reference
 
@@ -135,11 +138,12 @@ def getone(pattern: str, limit: int = 20) -> str:
     sampler = _SAMPLERS.get((pattern, limit))
     if sampler is None:
         try:
-            compiled = _compile(exrex.parse(pattern), limit)
+            compiled = _compile(_EXREX.parse(pattern), limit)
         except _Unsupported:
 
             def sampler() -> str:
-                return _exrex_getone(pattern, limit)
+                made: str = _EXREX.getone(pattern, limit)
+                return made
         else:
             if isinstance(compiled, str):
 

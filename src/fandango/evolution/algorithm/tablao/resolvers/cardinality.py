@@ -17,9 +17,10 @@ returns None and the field falls back to the residual solver. It never emits a w
 
 from __future__ import annotations
 
+import importlib
 import itertools
 import random
-import re._parser as _regex_parser
+from typing import Any
 
 from fandango.evolution.algorithm.tablao.classifier import FieldClass
 from fandango.evolution.algorithm.tablao.counting import count_strings, weighted_index
@@ -29,6 +30,7 @@ from fandango.evolution.algorithm.tablao.resolvers.base import (
     GenerationContext,
     Resolver,
 )
+from fandango.language.grammar.grammar import Grammar
 from fandango.language.grammar.nodes.alternative import Alternative
 from fandango.language.grammar.nodes.concatenation import Concatenation
 from fandango.language.grammar.nodes.node import Node
@@ -38,6 +40,9 @@ from fandango.language.grammar.nodes.terminal import TerminalNode
 from fandango.language.symbols.non_terminal import NonTerminal
 from fandango.language.tree import DerivationTree
 from fandango.language.tree_value import TreeValueType
+
+# Python's own parser of regular expressions has no types.
+_regex_parser: Any = importlib.import_module("re._parser")
 
 # Bounded attempts to assemble the exact target length before giving up (residual fallback).
 _MAX_ATTEMPTS = 2000
@@ -49,7 +54,7 @@ _SHAPE_DRAWS = 8
 def _shape(tree: DerivationTree) -> tuple[str, ...]:
     """Which alternative a fuzzed field took: its children's symbols (terminals as `T`)."""
     return tuple(
-        child.symbol.name() if child.symbol.is_non_terminal else "T"
+        child.nonterminal.name() if child.symbol.is_non_terminal else "T"
         for child in tree.children
     )
 
@@ -105,6 +110,7 @@ class CardinalityResolver(Resolver):
 
     def value(self, ctx: GenerationContext, field: str) -> str | bytes | None:
         """Return a value of the constrained length, or None to fall back to residual."""
+        assert self._fc.cardinality is not None  # checked in __init__
         op, n = self._fc.cardinality
         target = _target_length(op, n)
         if target is None:
@@ -116,7 +122,7 @@ class CardinalityResolver(Resolver):
         # repetition (`<rbyte>*` with no children) holds no terminal, and treating it as text
         # re-encoded bytes >= 0x80 as UTF-8 (a 4-byte field became 8 bytes).
         is_bytes = sample.contains_bytes() or ctx.grammar.contains_bytes(start=symbol)
-        empty: str | bytes = b"" if is_bytes else ""
+        empty: Any = b"" if is_bytes else ""
         if self._weighted and op == "==":
             built = _weighted_value(ctx.grammar, symbol, target, is_bytes)
             if built is not None:
@@ -146,7 +152,8 @@ class CardinalityResolver(Resolver):
         if by_shape:
             return random.choice(random.choice(list(by_shape.values())))
         if target == 0:
-            return empty
+            nothing: str | bytes = empty
+            return nothing
 
         parts: list[str | bytes] = []
         total = 0
@@ -159,7 +166,8 @@ class CardinalityResolver(Resolver):
                     parts.append(unit)
                     total += len(unit)
                     if total == target:
-                        return empty.join(parts)
+                        joined: str | bytes = empty.join(parts)
+                        return joined
         return None  # could not hit the exact length; residual solver takes over
 
 
@@ -241,11 +249,11 @@ def _terminal_length(node: TerminalNode, as_bytes: bool) -> int | None:
 
 
 def _fixed_length(
-    grammar,
+    grammar: Grammar,
     node: Node,
     known: dict[str, int],
     as_bytes: bool,
-    stack: frozenset = frozenset(),
+    stack: frozenset[Any] = frozenset(),
 ) -> int | None:
     """The length every derivation of `node` has once the `known` fields have their lengths,
     or None if it varies or is unknown."""
@@ -287,7 +295,7 @@ def _fixed_length(
 
 
 def _weighted_order(
-    grammar, alternatives: list[Node], target: int, as_bytes: bool
+    grammar: Grammar, alternatives: list[Node], target: int, as_bytes: bool
 ) -> list[Node] | None:
     """The alternatives in random order, each next one drawn in proportion to the strings of
     length `target` it derives (`counting.py`); those that derive none come last. None
@@ -304,7 +312,7 @@ def _weighted_order(
 
 
 def _weighted_value(
-    grammar, symbol: NonTerminal, target: int, as_bytes: bool
+    grammar: Grammar, symbol: NonTerminal, target: int, as_bytes: bool
 ) -> str | bytes | None:
     """A value of exactly `target` length built from an alternative of `symbol`'s rule chosen
     in proportion to its strings of that length, or None."""
@@ -325,7 +333,7 @@ def _weighted_value(
 
 
 def _fill(
-    grammar,
+    grammar: Grammar,
     node: Node,
     parent: DerivationTree,
     target: int,
@@ -350,7 +358,7 @@ def _fill(
     if isinstance(node, NonTerminalNode):
         if node.symbol not in grammar.rules or node.symbol in grammar.generators:
             return False
-        child = DerivationTree(node.symbol, [])
+        child: Any = DerivationTree(node.symbol, [])
         if not _fill(
             grammar,
             grammar.rules[node.symbol],
@@ -425,8 +433,12 @@ def _length(tree: DerivationTree, wrapper: str, known: dict[str, int]) -> int:
 
     def measure(node: DerivationTree) -> int:
         symbol = node.symbol
-        if symbol.is_non_terminal and node is not tree and symbol.name() in known:
-            return known[symbol.name()]
+        if (
+            symbol.is_non_terminal
+            and node is not tree
+            and node.nonterminal.name() in known
+        ):
+            return known[node.nonterminal.name()]
         if not node.children:
             return len(bytes(node)) if as_bytes else len(str(node))
         return sum(measure(child) for child in node.children)

@@ -19,6 +19,7 @@ set and the function returns immediately, leaving their decode path unchanged.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from typing import Any
 
 from fandango.evolution.algorithm.tablao.resolvers.base import GenerationContext
 from fandango.language.grammar.grammar import Grammar
@@ -26,7 +27,7 @@ from fandango.language.symbols.non_terminal import NonTerminal
 from fandango.language.tree import DerivationTree, SourceStep
 
 
-def _serialized(children, node) -> str | bytes:
+def _serialized(children: Sequence[Any], node: DerivationTree) -> str | bytes:
     """The serialization of `children` as `node` would hold them."""
     if node.contains_bytes():
         return b"".join(bytes(child) for child in children)

@@ -30,7 +30,9 @@ output. The cost of being wrong-conservative is speed, never validity.
 from __future__ import annotations
 
 import enum
+from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import Any
 
 from fandango.constraints.constraint import Constraint
 from fandango.evolution.algorithm.tablao.dependencies import (
@@ -91,7 +93,7 @@ class FieldClass:
     nested_bounds: tuple[LengthBound, ...] = ()
 
 
-def _merge_collection_kinds(kinds) -> str:
+def _merge_collection_kinds(kinds: Iterable[Any]) -> str:
     """Combine the collection kinds of several constraints on one field.
 
     Distinctness and ordering can be imposed by separate constraints on the same field;

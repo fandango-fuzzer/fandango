@@ -49,7 +49,8 @@ from __future__ import annotations
 import math
 import random
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
+from typing import Any
 
 from fandango.constraints.comparison import ComparisonConstraint
 from fandango.constraints.constraint import Constraint
@@ -62,10 +63,12 @@ from fandango.evolution.algorithm.tablao.resolvers.base import GenerationContext
 from fandango.evolution.algorithm.tablao.resolvers.residual import ResidualSolver
 from fandango.language.grammar.grammar import Grammar
 from fandango.language.grammar.nodes.alternative import Alternative
+from fandango.language.grammar.nodes.node import Node
 from fandango.language.grammar.nodes.non_terminal import NonTerminalNode
 from fandango.language.grammar.nodes.repetition import Repetition
 from fandango.language.grammar.nodes.terminal import TerminalNode
 from fandango.language.search import AnnotatedSearch, RuleSearch
+from fandango.language.symbols import Symbol
 from fandango.language.symbols.non_terminal import NonTerminal
 from fandango.language.symbols.terminal import Terminal
 from fandango.language.tree import DerivationTree, nodes_created
@@ -98,7 +101,7 @@ _REGROW_NODES = 50
 _RECOMPUTED = (FieldKind.FREE, FieldKind.DERIVED, FieldKind.REFERENCE)
 
 
-def _grammar_nodes(grammar: Grammar):
+def _grammar_nodes(grammar: Grammar) -> Iterator[Node]:
     """Every grammar node reachable from the rules (each rule's node graph once)."""
     seen: set[int] = set()
     stack = list(grammar.rules.values())
@@ -127,7 +130,7 @@ def _names_below(grammar: Grammar, root: str) -> frozenset[str]:
 # Every this many incremental measures of the distance, a full one (`_distance`).
 _FULL_EVERY = 16
 
-_CONTAINING: dict[int, dict[str, frozenset[str]]] = {}
+_CONTAINING: dict[int, dict[str, Any]] = {}
 
 
 def _containing_names(grammar: Grammar, field: str) -> frozenset[str]:
@@ -136,17 +139,17 @@ def _containing_names(grammar: Grammar, field: str) -> frozenset[str]:
     if not memo:
         parents: dict[str, set[str]] = {}
         for symbol, rule in grammar.rules.items():
-            stack = [rule]
+            stack: list[Any] = [rule]
             while stack:
                 node = stack.pop()
                 if isinstance(node, NonTerminalNode):
                     parents.setdefault(node.symbol.name(), set()).add(symbol.name())
                 else:
                     stack.extend(node.children())
-        memo["__parents__"] = parents  # type: ignore[assignment]
-    found = memo.get(field)
+        memo["__parents__"] = parents
+    found: frozenset[str] | None = memo.get(field)
     if found is None:
-        parents = memo["__parents__"]  # type: ignore[assignment]
+        parents = memo["__parents__"]
         seen, stack = {field}, [field]
         while stack:
             for parent in parents.get(stack.pop(), ()):
@@ -179,12 +182,12 @@ def _reads_by_name(constraint: Constraint) -> bool:
     return True
 
 
-def _raw(terminal) -> str | bytes | int | None:
+def _raw(terminal: Symbol) -> str | bytes | int | None:
     """The Python value of a terminal symbol."""
     return terminal.value()._value
 
 
-def _single_value(value) -> int | None:
+def _single_value(value: object) -> int | None:
     """The code of a one-byte or one-character terminal value, or None."""
     if isinstance(value, bytes) and len(value) == 1:
         return value[0]
@@ -372,7 +375,9 @@ class LocalSearchSolver(ResidualSolver):
                     for a in rule.alternatives
                 )
             ):
-                self._literals[symbol.name()] = [a.symbol for a in rule.alternatives]
+                self._literals[symbol.name()] = [
+                    a.symbol for a in rule.alternatives if isinstance(a, TerminalNode)
+                ]
 
     def solve(self, ctx: GenerationContext) -> bool:
         """Drive the residual fields to satisfy the constraints; return success.
@@ -460,7 +465,7 @@ class LocalSearchSolver(ResidualSolver):
                 continue
             previous = node.children
             node.set_children(children)
-            moved_roots = node.symbol.name() in self._containers
+            moved_roots = node.nonterminal.name() in self._containers
             if moved_roots:
                 self._locate(tree)
                 self._parts = None  # residual nodes were replaced: measure everything
@@ -550,7 +555,7 @@ class LocalSearchSolver(ResidualSolver):
         """
         # One walk over the tree buckets every symbol the search needs.
         wanted = {NonTerminal(field) for field in self._fields} | set(self._named)
-        found: dict = {symbol: [] for symbol in wanted}
+        found: dict[Any, Any] = {symbol: [] for symbol in wanted}
         stack = [tree]
         while stack:
             node = stack.pop()
@@ -573,7 +578,7 @@ class LocalSearchSolver(ResidualSolver):
                 parent = parent.parent
             return False
 
-        self._scope: dict[NonTerminal, DerivationTree] = {}
+        self._scope = {}
         for symbol in self._named:
             nodes = found[symbol]
             if len(nodes) == 1 and not within(nodes[0]):
@@ -590,7 +595,7 @@ class LocalSearchSolver(ResidualSolver):
         """Derivation-tree nodes in the residual fields (smaller wins a tie in distance)."""
         return sum(node.size() for nodes in self._roots.values() for node in nodes)
 
-    def _scope_for(self, constraint: Constraint) -> dict | None:
+    def _scope_for(self, constraint: Constraint) -> dict[Any, Any] | None:
         return self._scope if id(constraint) in self._by_name else None
 
     def _distance(self, tree: DerivationTree, field: str | None = None) -> float:
@@ -653,7 +658,9 @@ class LocalSearchSolver(ResidualSolver):
 
     # --- moves --------------------------------------------------------------------
 
-    def _sites(self, fields=None) -> list[tuple[DerivationTree, str]]:
+    def _sites(
+        self, fields: Iterable[Any] | None = None
+    ) -> list[tuple[DerivationTree, str]]:
         """The nonterminal nodes inside the residual fields (or those of `fields`) that a
         move may change, each with the residual field it lies in."""
         sites: list[tuple[DerivationTree, str]] = []
@@ -713,13 +720,13 @@ class LocalSearchSolver(ResidualSolver):
 
     def _regrown(self, node: DerivationTree) -> list[DerivationTree] | None:
         try:
-            fresh = self._grammar.fuzz(node.symbol, max_nodes=_REGROW_NODES)
+            fresh = self._grammar.fuzz(node.nonterminal, max_nodes=_REGROW_NODES)
         except Exception:
             return None
         return list(fresh.children)
 
     def _steppable(self, node: DerivationTree) -> bool:
-        name = node.symbol.name()
+        name = node.nonterminal.name()
         if name not in self._patterns and name not in self._literals:
             return False
         children = node.children
@@ -735,8 +742,8 @@ class LocalSearchSolver(ResidualSolver):
     def _stepped(self, node: DerivationTree, delta: int) -> list[DerivationTree] | None:
         """The node's terminal moved by `delta` (clipped to its range), within its pattern or
         literal list; None if it cannot move."""
-        leaf = node.children[0].symbol
-        name = node.symbol.name()
+        leaf = node.children[0].terminal
+        name = node.nonterminal.name()
         if name in self._literals:
             options = self._literals[name]
             try:
@@ -749,6 +756,7 @@ class LocalSearchSolver(ResidualSolver):
             return [DerivationTree(options[target])]
         value = _raw(leaf)
         code = _single_value(value)
+        assert code is not None  # `_steppable`
         limit = 0xFF if isinstance(value, bytes) else 0x10FFFF
         target = min(limit, max(0, code + delta))
         if target == code:
@@ -760,9 +768,11 @@ class LocalSearchSolver(ResidualSolver):
             return None
         return [DerivationTree(Terminal(moved))]
 
-    def _repetition_groups(self, node: DerivationTree) -> dict[tuple, list[int]]:
+    def _repetition_groups(
+        self, node: DerivationTree
+    ) -> dict[tuple[Any, ...], list[int]]:
         """The repetitions among a node's children: (id, iteration) -> element indexes."""
-        groups: dict[tuple, list[int]] = {}
+        groups: dict[tuple[Any, ...], list[int]] = {}
         for child in node.children:
             if child.origin_repetitions:
                 rep_id, iteration, index = child.origin_repetitions[0]
@@ -771,7 +781,7 @@ class LocalSearchSolver(ResidualSolver):
                     if index not in indexes:
                         indexes.append(index)
         if not groups:
-            rule = self._grammar.rules.get(node.symbol)
+            rule = self._grammar.rules.get(node.nonterminal)
             if isinstance(rule, Repetition) and not node.children:
                 groups[(rule.id, 0)] = []
         return groups

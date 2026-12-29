@@ -24,6 +24,8 @@ expression are all read from the constraint; no grammar or value set is hardcode
 
 from __future__ import annotations
 
+from typing import Any
+
 from fandango.constraints.comparison import ComparisonConstraint
 from fandango.evolution.algorithm.tablao.classifier import FieldClass
 from fandango.evolution.algorithm.tablao.dependencies import (
@@ -36,6 +38,7 @@ from fandango.evolution.algorithm.tablao.resolvers.base import (
 )
 from fandango.evolution.algorithm.tablao.resolvers.derived import _SourceValue
 from fandango.language.symbols.non_terminal import NonTerminal
+from fandango.language.tree import DerivationTree
 
 
 class ElementDeriveResolver(CollectionResolver):
@@ -107,7 +110,7 @@ class ElementDeriveResolver(CollectionResolver):
     @staticmethod
     def _split_body(
         body: ComparisonConstraint, field: str
-    ) -> tuple[dict, str | None, dict]:
+    ) -> tuple[dict[Any, Any], str | None, dict[Any, Any]]:
         """Return the target side's searches, and the other side's (expression, searches).
 
         Identifies which side of the body is the single invertible nonterminal matching
@@ -131,9 +134,9 @@ class ElementDeriveResolver(CollectionResolver):
     def _derive(
         body: ComparisonConstraint,
         other_expr: str,
-        other_searches: dict,
-        tree,
-        scope: dict,
+        other_searches: dict[Any, Any],
+        tree: DerivationTree,
+        scope: dict[Any, Any],
     ) -> str | bytes | None:
         """Evaluate the non-target side for one element, returning the target's value.
 
@@ -154,7 +157,9 @@ class ElementDeriveResolver(CollectionResolver):
         return str(value)
 
     @staticmethod
-    def _scoped_node(target_searches: dict, tree, scope: dict):
+    def _scoped_node(
+        target_searches: dict[Any, Any], tree: DerivationTree, scope: dict[Any, Any]
+    ) -> Any:
         """Return the live target node for the element currently in `scope`, or None."""
         for search in target_searches.values():
             found = search.find(tree, scope=scope)
@@ -163,7 +168,7 @@ class ElementDeriveResolver(CollectionResolver):
         return None
 
 
-def _node_value(node) -> str | bytes:
+def _node_value(node: Any) -> str | bytes:
     """Read an element source node as bytes if byte-typed, else as its string.
 
     A byte field (e.g. binary `<sb_data>`) must be bound as

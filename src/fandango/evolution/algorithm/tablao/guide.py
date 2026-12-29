@@ -178,7 +178,8 @@ class Guide:
             and kept[0] is self._goals
             and kept[1] == len(grammar.rules)
         ):
-            return kept[2]
+            places: dict[int, _Place] = kept[2]
+            return places
         found: dict[int, _Place] = {}
         for symbol, rule in grammar.rules.items():
             name = symbol.name()
@@ -415,9 +416,9 @@ def guided(guide: Guide | None) -> Iterator[None]:
     before = _guide
     if _open == 0:
         _choose, _repeat, _derive = Alternative.fuzz, Repetition.fuzz, Grammar.fuzz
-        Alternative.fuzz = _steered  # type: ignore[method-assign,assignment]
-        Repetition.fuzz = _counted  # type: ignore[method-assign,assignment]
-        Grammar.fuzz = _begun  # type: ignore[method-assign,assignment]
+        Alternative.fuzz = _steered  # type: ignore[method-assign]
+        Repetition.fuzz = _counted  # type: ignore[method-assign]
+        Grammar.fuzz = _begun  # type: ignore[method-assign]
     _open += 1
     _guide = guide
     try:

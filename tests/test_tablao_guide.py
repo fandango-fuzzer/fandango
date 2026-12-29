@@ -48,6 +48,7 @@ COUNTS = """
 
 def _guide(text):
     grammar, _constraints = parse(text, use_cache=False, use_stdlib=False)
+    assert grammar is not None
     goals = Goals(grammar)
     guide = Guide(goals, grammar)
     reached: set = set()
@@ -203,6 +204,7 @@ def test_algorithm_steers_the_derivations_of_its_sources():
         use_cache=False,
         use_stdlib=False,
     )
+    assert grammar is not None
     random.seed(7)
     algorithm = TablaoAlgorithm(
         grammar, constraints, tablao_options={"portfolio": True}

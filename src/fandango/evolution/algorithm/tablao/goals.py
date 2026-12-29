@@ -106,7 +106,7 @@ class Goals:
                 ]
                 numbers = {id(node): number for number, node in enumerate(terminals)}
                 self._busy[name] = (_shape(rules[name], places, numbers), terminals)
-        self._kept: dict[tuple, frozenset[Goal]] = {}
+        self._kept: dict[tuple[Any, ...], frozenset[Goal]] = {}
         self._steps = 0
         # The latest tree read, with what it takes: an output is asked about twice.
         self._latest: tuple[DerivationTree, set[Goal]] | None = None
@@ -231,7 +231,7 @@ class Goals:
 
     def _sequence(
         self,
-        shapes: tuple,
+        shapes: tuple[Any, ...],
         index: int,
         name: str,
         terminals: list[Node],

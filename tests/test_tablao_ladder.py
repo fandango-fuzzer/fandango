@@ -30,6 +30,7 @@ LADDER = r"""
 
 def _grammar():
     grammar, _constraints = parse(LADDER, use_cache=False, use_stdlib=False)
+    assert grammar is not None
     return grammar
 
 
@@ -69,6 +70,7 @@ def test_tree_is_the_parsers(symbol, value):
         for name, instance, _index in child.origin_repetitions
     }
     again = built(grammar, value, symbol)
+    assert again is not None
     assert not numbers & {
         (name, instance)
         for child in again.children
@@ -101,7 +103,8 @@ def test_each_repetition_takes_as_many_chunks_as_fit():
     one the usual counts ask for: n // 4 chunks of four, then n % 4 single bytes."""
     grammar = _grammar()
     tree = built(grammar, b"0123456789", "<open>")
-    assert [child.symbol.name() for child in tree.children] == [
+    assert tree is not None
+    assert [child.nonterminal.name() for child in tree.children] == [
         "<c4>",
         "<c4>",
         "<c1>",
@@ -125,7 +128,7 @@ def test_direct_way_is_open_inside_its_blocks_only():
             assert Grammar.parse is inside
         assert Grammar.parse is inside  # the outer block is still open
         tree = grammar.parse(b"0123456789", "<open>")
-        assert [child.symbol.name() for child in tree.children] == [
+        assert [child.nonterminal.name() for child in tree.children] == [
             "<c4>",
             "<c4>",
             "<c1>",
@@ -161,9 +164,11 @@ def test_output_with_a_leaf_off_its_lookaround_is_refused():
     can miss the expression it was drawn from (a PHP identifier that is a reserved word).
     No constraint says so and the output has no derivation: it does not go out."""
     grammar, constraints = parse(NEGATED, use_cache=False, use_stdlib=False)
+    assert grammar is not None
     assert set(lookarounds(grammar)) == {NonTerminal("<word>")}
     algorithm = TablaoAlgorithm(grammar, constraints)
     tree = grammar.parse("ab cd")
+    assert tree is not None
     assert algorithm._passes(tree)
     word = tree.children[0]
     assert word.symbol == NonTerminal("<word>")
