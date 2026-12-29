@@ -204,7 +204,9 @@ def test_algorithm_steers_the_derivations_of_its_sources():
         use_stdlib=False,
     )
     random.seed(7)
-    algorithm = TablaoAlgorithm(grammar, constraints)
+    algorithm = TablaoAlgorithm(
+        grammar, constraints, tablao_options={"portfolio": True}
+    )
     guide = algorithm._guide
     assert guide is not None
     outputs = algorithm.generate()

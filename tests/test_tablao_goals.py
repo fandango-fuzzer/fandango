@@ -399,7 +399,9 @@ def test_what_few_outputs_hold_gets_further_variants():
     hard = [
         constraint for constraint in constraints if isinstance(constraint, Constraint)
     ]
-    algorithm = TablaoAlgorithm(grammar, constraints)
+    algorithm = TablaoAlgorithm(
+        grammar, constraints, tablao_options={"portfolio": True}
+    )
     goals = algorithm._goals
     common = next(iter(grammar.parse_forest("1p1q")))
     rare = next(iter(grammar.parse_forest("1p3r12;")))

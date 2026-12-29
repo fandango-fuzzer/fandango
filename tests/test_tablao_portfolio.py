@@ -626,7 +626,9 @@ where int(str(<total>)) == len(str(<start>)) - 2
 def test_copies_are_repaired_where_a_length_covers_them():
     random.seed(6)
     grammar, constraints, hard = _spec(TOTAL)
-    algorithm = TablaoAlgorithm(grammar, constraints)
+    algorithm = TablaoAlgorithm(
+        grammar, constraints, tablao_options={"portfolio": True}
+    )
     count = 0
     for tree in algorithm.generate():
         text = str(tree)
@@ -1002,6 +1004,7 @@ def test_first_tries_of_a_class_without_trials_are_as_short_as_a_trial(monkeypat
 
 def test_algorithm_asks_for_no_trials_beside_its_other_sources(monkeypatch):
     grammar, constraints, _ = _spec(PAIRS)
+    monkeypatch.setenv("TABLAO_EXTRAS", "1")
     monkeypatch.delenv("TABLAO_TRIALS", raising=False)
     monkeypatch.delenv("TABLAO_ALONE", raising=False)
     mixed = TablaoAlgorithm(grammar, constraints)
@@ -1016,7 +1019,9 @@ def test_algorithm_asks_for_no_trials_beside_its_other_sources(monkeypatch):
 def test_sampler_step_gets_a_share_of_the_seconds_run():
     random.seed(1)
     grammar, constraints, _ = _spec(PAIRS)
-    algorithm = TablaoAlgorithm(grammar, constraints)
+    algorithm = TablaoAlgorithm(
+        grammar, constraints, tablao_options={"portfolio": True}
+    )
     step = algorithm._sampler.step
     given = []
 
@@ -1082,6 +1087,7 @@ def test_occurrences_are_worked_out_once_per_grammar():
 
 def test_ablations_leave_out_one_piece_each(monkeypatch):
     grammar, constraints, hard = _spec(PAIRS)
+    monkeypatch.setenv("TABLAO_EXTRAS", "1")
     for name in (
         "TABLAO_ALONE",
         "TABLAO_NO_GRAFT",
