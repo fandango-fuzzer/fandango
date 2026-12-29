@@ -31,6 +31,7 @@ import copy
 import itertools
 import re
 from collections.abc import Mapping
+from typing import Any, cast
 
 from fandango.constraints.constraint import Constraint
 from fandango.constraints.soft import SoftValue
@@ -66,11 +67,11 @@ def _subject(node: ast.expr) -> str | None:
     return None
 
 
-def _enumerated(node: ast.expr) -> list | None:
+def _enumerated(node: ast.expr) -> list[Any] | None:
     """The literal values `node` restricts its one field to if it is a membership or an `or`
     of equalities and memberships, else None."""
     if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
-        parts = [_enumerated(value) for value in node.values]
+        parts: list[Any] = [_enumerated(value) for value in node.values]
         return None if any(p is None for p in parts) else [v for p in parts for v in p]
     if not (
         isinstance(node, ast.Compare)
@@ -86,11 +87,13 @@ def _enumerated(node: ast.expr) -> list | None:
         and isinstance(right, (ast.List, ast.Tuple, ast.Set))
         and all(isinstance(e, ast.Constant) for e in right.elts)
     ):
-        return [e.value for e in right.elts]
+        return [e.value for e in right.elts if isinstance(e, ast.Constant)]
     return None
 
 
-def _lookup_keys(node: ast.expr, variables: dict) -> tuple[str, list] | None:
+def _lookup_keys(
+    node: ast.expr, variables: dict[Any, Any]
+) -> tuple[str, list[Any]] | None:
     """(placeholder, keys) of the first constant dictionary that `node` indexes with a field,
     or None."""
     for sub in ast.walk(node):
@@ -105,11 +108,11 @@ def _lookup_keys(node: ast.expr, variables: dict) -> tuple[str, list] | None:
             except ValueError:
                 table = None
         if isinstance(table, dict) and table:
-            return _subject(sub.slice), list(table)
+            return cast(str, _subject(sub.slice)), list(table)
     return None
 
 
-def _field_values(constraint: Constraint) -> tuple[NonTerminal, list, bool] | None:
+def _field_values(constraint: Constraint) -> tuple[NonTerminal, list[Any], bool] | None:
     """(field, values, whole) if `constraint` restricts one field to literal values; `whole`
     is whether the restriction is all it says (a membership, not a lookup)."""
     try:
@@ -155,14 +158,19 @@ def _literal(node: Node) -> bytes | str | None:
     return value.to_string() if value.is_type(TreeValueType.STRING) else None
 
 
-def _derives(grammar: Grammar, symbol: NonTerminal, value) -> bool:
+def _derives(grammar: Grammar, symbol: NonTerminal, value: Any) -> bool:
     try:
         return grammar.parse(value, start=symbol.name()) is not None
     except Exception:
         return False
 
 
-def _inline_literal_helpers(grammar: Grammar, rules, constraints, lifted: list[str]):
+def _inline_literal_helpers(
+    grammar: Grammar,
+    rules: dict[Any, Any] | None,
+    constraints: list[Any],
+    lifted: list[str],
+) -> dict[Any, Any] | None:
     """Choices between helpers that each derive one literal, as choices between the literals.
 
     `<encoding> ::= <pcm> | <float>` with `<pcm> ::= b'\\x01\\x00'` and `<float> ::= b'\\x03\\x00'`
@@ -179,7 +187,7 @@ def _inline_literal_helpers(grammar: Grammar, rules, constraints, lifted: list[s
     )
     source = rules if rules is not None else grammar.rules
 
-    def value_of(node: Node):
+    def value_of(node: Node) -> Node | None:
         if _literal(node) is not None:
             return node
         if not isinstance(node, NonTerminalNode) or node.symbol in grammar.generators:
@@ -194,7 +202,7 @@ def _inline_literal_helpers(grammar: Grammar, rules, constraints, lifted: list[s
             _literal(a) is not None for a in rule.alternatives
         ):
             continue
-        values = [value_of(a) for a in rule.alternatives]
+        values: list[Any] = [value_of(a) for a in rule.alternatives]
         texts = [_literal(v) for v in values if v is not None]
         if None in values or len(set(texts)) != len(texts):
             continue
@@ -206,7 +214,7 @@ def _inline_literal_helpers(grammar: Grammar, rules, constraints, lifted: list[s
                 # A copy: grammars share their nodes, and the rule as written has no note.
                 helper = copy.copy(alternative)
                 helper.literal = value  # type: ignore[attr-defined]
-                value.helper = helper  # type: ignore[union-attr]
+                value.helper = helper
         rules[symbol] = Alternative(list(values), rule._grammar_settings, id=rule.id)
         lifted.append(symbol.name())
     return rules
@@ -240,7 +248,9 @@ def lift(
         if None not in texts:
             # Already a literal choice: keep its alternatives, in their order, that the
             # constraint allows.
-            allowed = [a for a, t in zip(alternatives, texts, strict=False) if t in values]
+            allowed = [
+                a for a, t in zip(alternatives, texts, strict=False) if t in values
+            ]
             replaced = len(allowed) < len(alternatives)
         else:
             allowed = [
@@ -261,7 +271,9 @@ def lift(
         rules[symbol] = (
             allowed[0]
             if len(allowed) == 1
-            else Alternative(allowed, settings, id=getattr(current, "id", None))
+            else Alternative(
+                allowed, settings, id=cast(Any, getattr(current, "id", None))
+            )
         )
         lifted.append(symbol.name())
     rules = _inline_literal_helpers(grammar, rules, constraints, lifted)
@@ -322,7 +334,7 @@ def _copied(node: Node, memo: dict[int, Node], first: int) -> Node:
     return copied
 
 
-def _with_rules(grammar: Grammar, rules) -> Grammar:
+def _with_rules(grammar: Grammar, rules: dict[Any, Any]) -> Grammar:
     """A grammar like `grammar` with `rules`."""
     changed = Grammar(
         grammar.grammar_settings,
@@ -347,7 +359,7 @@ def with_helpers(grammar: Grammar) -> Grammar:
     whose evaluation fails: 57 of 10,000 outputs went out with two rules unchecked. With the
     helpers back, what a producer draws or parses is a derivation of the grammar as written,
     and inference still reads each helper as its literal (`inference._is_literal`)."""
-    known = grammar.__dict__.get("_with_helpers")
+    known: Grammar | None = grammar.__dict__.get("_with_helpers")
     if known is not None:
         return known
     rules = None

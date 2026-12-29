@@ -48,12 +48,12 @@ from __future__ import annotations
 
 import ast
 import functools
+import importlib
 import itertools
 import math
 import operator
 import random
-import re._parser as _regex_parser
-from typing import Any
+from typing import Any, cast
 
 from fandango.constraints.comparison import ComparisonConstraint
 from fandango.constraints.constraint import Constraint
@@ -72,6 +72,9 @@ from fandango.language.search import RuleSearch
 from fandango.language.symbols.non_terminal import NonTerminal
 from fandango.language.tree import DerivationTree
 from fandango.language.tree_value import TreeValueType
+
+# Python's own parser of regular expressions has no types.
+_regex_parser: Any = importlib.import_module("re._parser")
 
 _LITERAL_TYPES = (bool, int, float, str, bytes, type(None))
 # A field with at most this many literal values is folded case by case (`literal_values`), and
@@ -119,7 +122,7 @@ def _min_occurrences(grammar: Grammar, start: NonTerminal) -> dict[NonTerminal, 
         return dict(kept[start])
     memo: dict[NonTerminal, dict[NonTerminal, float]] = {}
 
-    def node_profile(node: Node, stack: frozenset) -> dict[NonTerminal, float]:
+    def node_profile(node: Node, stack: frozenset[Any]) -> dict[NonTerminal, float]:
         if isinstance(node, NonTerminalNode):
             profile = {node.symbol: 1.0}
             for inner, count in symbol_profile(node.symbol, stack).items():
@@ -143,14 +146,14 @@ def _min_occurrences(grammar: Grammar, start: NonTerminal) -> dict[NonTerminal, 
                 for symbol, count in node_profile(node.node, stack).items()
                 if node.min > 0
             }
-        profile: dict[NonTerminal, float] = {}
+        profile = {}
         for child in node.children():
             for symbol, count in node_profile(child, stack).items():
                 profile[symbol] = profile.get(symbol, 0.0) + count
         return profile
 
     def symbol_profile(
-        symbol: NonTerminal, stack: frozenset
+        symbol: NonTerminal, stack: frozenset[Any]
     ) -> dict[NonTerminal, float]:
         if symbol not in grammar.rules or symbol in stack:
             return {}  # recursion: a lower bound of zero further occurrences is sound
@@ -175,11 +178,12 @@ def _min_occurrences(grammar: Grammar, start: NonTerminal) -> dict[NonTerminal, 
 def regex_width(pattern: bytes | str) -> tuple[int, int]:
     """The least and most characters a regular expression matches (`getwidth`), kept per
     pattern: an ICC inference read the same patterns 24,000 times, a third of its time."""
-    return _regex_parser.parse(pattern).getwidth()
+    width: tuple[int, int] = _regex_parser.parse(pattern).getwidth()
+    return width
 
 
 def _node_byte_length(
-    grammar: Grammar, node: Node, memo: dict, stack: frozenset
+    grammar: Grammar, node: Node, memo: dict[Any, Any], stack: frozenset[Any]
 ) -> int | None:
     """The byte length every derivation of `node` has, or None if it varies or is unknown."""
     if isinstance(node, TerminalNode):
@@ -218,7 +222,7 @@ def _node_byte_length(
 
 
 def _symbol_byte_length(
-    grammar: Grammar, symbol: NonTerminal, memo: dict, stack: frozenset
+    grammar: Grammar, symbol: NonTerminal, memo: dict[Any, Any], stack: frozenset[Any]
 ) -> int | None:
     if symbol not in grammar.rules or symbol in stack or symbol in grammar.generators:
         return None  # unknown, recursive, or computed by a `:=` generator
@@ -226,14 +230,15 @@ def _symbol_byte_length(
         memo[symbol] = _node_byte_length(
             grammar, grammar.rules[symbol], memo, stack | {symbol}
         )
-    return memo[symbol]
+    length: int | None = memo[symbol]
+    return length
 
 
 def fixed_lengths(
     grammar: Grammar, singletons: set[NonTerminal]
 ) -> dict[NonTerminal, int]:
     """Singleton fields of a byte grammar whose every derivation has one byte length."""
-    memo: dict = {}
+    memo: dict[Any, Any] = {}
     lengths = {
         s: _symbol_byte_length(grammar, s, memo, frozenset()) for s in singletons
     }
@@ -241,8 +246,8 @@ def fixed_lengths(
 
 
 def _node_literals(
-    grammar: Grammar, node: Node, memo: dict, stack: frozenset, most: int
-) -> frozenset | None:
+    grammar: Grammar, node: Node, memo: dict[Any, Any], stack: frozenset[Any], most: int
+) -> frozenset[Any] | None:
     """The strings `node` derives if they are at most `most` literals, else None."""
     if isinstance(node, TerminalNode):
         value = node.symbol._value
@@ -269,9 +274,10 @@ def _node_literals(
             memo[symbol] = _node_literals(
                 grammar, grammar.rules[symbol], memo, stack | {symbol}, most
             )
-        return memo[symbol]
+        literals: frozenset[Any] | None = memo[symbol]
+        return literals
     if isinstance(node, Alternative):
-        values: set = set()
+        values: set[Any] = set()
         for alternative in node.alternatives:
             inner = _node_literals(grammar, alternative, memo, stack, most)
             if inner is None or len(values | inner) > most:
@@ -307,13 +313,13 @@ def _join(prefix: bytes | str, value: bytes | str) -> bytes | str | None:
 
 def literal_values(
     grammar: Grammar, singletons: set[NonTerminal], most: int
-) -> dict[NonTerminal, list]:
+) -> dict[NonTerminal, list[Any]]:
     """Singleton fields that derive at most `most` literal strings (a directory's attribute
     field of four constants), with those strings. A subexpression that reads such a
     field folds when it takes one value on every one of them (`_Folder`), as in the case
     analysis of category-partition testing: an opaque helper (`is_directory(...)`) is then
     decided inside the class although it cannot be read."""
-    memo: dict = {}
+    memo: dict[Any, Any] = {}
     found = {}
     for symbol in singletons:
         if symbol not in grammar.rules or symbol in grammar.generators:
@@ -510,7 +516,7 @@ def _length_pin(
 
 
 def _byte_length(
-    side: str | ast.expr, searches: dict, lengths: dict[NonTerminal, int]
+    side: str | ast.expr, searches: dict[Any, Any], lengths: dict[NonTerminal, int]
 ) -> int | None:
     """The byte length every value of a comparison side has, if it is a concatenation of byte
     literals, `bytes(<x>)` of fixed-length fields and `.to_bytes(n, ...)` calls; else None."""
@@ -569,7 +575,7 @@ class _Folder(ast.NodeTransformer):
         fixed: set[str],
         env: dict[str, Any],
         lengths: dict[str, int] | None = None,
-        cases: dict[str, list] | None = None,
+        cases: dict[str, list[Any]] | None = None,
     ) -> None:
         self._placeholders = placeholders
         self._fixed = fixed
@@ -586,10 +592,12 @@ class _Folder(ast.NodeTransformer):
         if combinations > _MAX_CASES:
             return _UNFOLDED
         code = compile(ast.Expression(body=node), "<fold>", "eval")
-        values = []
+        values: list[Any] = []
         for combination in itertools.product(*(self._cases[name] for name in names)):
             try:
-                value = eval(code, {**self._env, **dict(zip(names, combination, strict=False))})  # noqa: S307
+                value = eval(
+                    code, {**self._env, **dict(zip(names, combination, strict=False))}
+                )  # noqa: S307
             except Exception:
                 return _UNFOLDED
             if not _literal(value) or (
@@ -655,7 +663,7 @@ class _Folder(ast.NodeTransformer):
             and not (_names(node) & self._placeholders)
             and any(id(n) in self._made for n in ast.walk(node))
         ):  # all its fields folded away (`768 == 768`)
-            value = self._evaluate(node)
+            value = self._evaluate(cast(ast.expr, node))
             if value is not _UNFOLDED:
                 return self._constant(value, node)
         return node
@@ -700,13 +708,13 @@ _UNFOLDED = object()
 
 def _fold_source(
     source: str,
-    searches: dict,
+    searches: dict[Any, Any],
     fixed: dict[NonTerminal, Any],
     constraint: Constraint,
     condition: bool = False,
     lengths: dict[NonTerminal, int] | None = None,
-    cases: dict[NonTerminal, list] | None = None,
-) -> tuple[str | ast.expr, dict, Any]:
+    cases: dict[NonTerminal, list[Any]] | None = None,
+) -> tuple[str | ast.expr, dict[Any, Any], Any]:
     """Fold one expression (`condition`: read only for its truth value).
 
     Returns (source, remaining searches, value): the source unchanged if nothing folded, the
@@ -744,7 +752,8 @@ def _fold_source(
         return source, searches, _UNFOLDED
     env = {**constraint.global_variables, **constraint.local_variables, **bindings}
     tree = ast.parse(source, mode="eval")
-    body = _Folder(set(searches), set(bindings), env, sized, options).visit(tree.body)
+    folder = _Folder(set(searches), set(bindings), env, sized, options)
+    body = cast(ast.expr, folder.visit(tree.body))
     if (
         isinstance(body, ast.expr)
         and not isinstance(body, ast.Constant)
@@ -890,7 +899,7 @@ def fold_constraint(
     constraint: Constraint,
     fixed: dict[NonTerminal, Any],
     lengths: dict[NonTerminal, int] | None = None,
-    cases: dict[NonTerminal, list] | None = None,
+    cases: dict[NonTerminal, list[Any]] | None = None,
     ranges: dict[NonTerminal, tuple[int, int | float]] | None = None,
     children: dict[NonTerminal, int] | None = None,
     present: set[NonTerminal] | None = None,
@@ -918,6 +927,8 @@ def fold_constraint(
         local_variables=constraint.local_variables,
         global_variables=constraint.global_variables,
     )
+    left: str | ast.expr
+    right: str | ast.expr
     if isinstance(constraint, ExpressionConstraint):
         body, searches, value = _fold_source(
             constraint.expression,
@@ -1014,7 +1025,7 @@ def fold_constraint(
     return constraint
 
 
-def _length_field(side: str | ast.expr, searches: dict) -> NonTerminal | None:
+def _length_field(side: str | ast.expr, searches: dict[Any, Any]) -> NonTerminal | None:
     """The field `<x>` if `side` is `len(bytes(<x>))` over a plain search."""
     node = ast.parse(side, mode="eval").body if isinstance(side, str) else side
     if (
@@ -1040,7 +1051,7 @@ def _decided_by_range(
     operator_: Comparison,
     left: str | ast.expr,
     right: str | ast.expr,
-    searches: dict,
+    searches: dict[Any, Any],
     ranges: dict[NonTerminal, tuple[int, int | float]] | None,
 ) -> bool | None:
     """The truth value of `len(bytes(<x>)) op c` (either side) if it is the same for every
@@ -1071,14 +1082,16 @@ def _decided_by_range(
             compare(bound, n) if flipped else compare(n, bound) for n in (low, high)
         }
         if len(results) == 1:
-            return results.pop()
+            decided: bool = results.pop()
+            return decided
     return None
 
 
 def _node_byte_range(
-    grammar: Grammar, node: Node, memo: dict, stack: frozenset
+    grammar: Grammar, node: Node, memo: dict[Any, Any], stack: frozenset[Any]
 ) -> tuple[int, int | float] | None:
     """The least and most bytes a derivation of `node` has (None if it is not bytes)."""
+    high: int | float
     if isinstance(node, TerminalNode):
         value = node.symbol._value
         if not value.is_type(TreeValueType.BYTES):
@@ -1101,7 +1114,8 @@ def _node_byte_range(
             memo[symbol] = _node_byte_range(
                 grammar, grammar.rules[symbol], memo, stack | {symbol}
             )
-        return memo[symbol]
+        known: tuple[int, int | float] | None = memo[symbol]
+        return known
     if isinstance(node, Alternative):
         found = [_node_byte_range(grammar, a, memo, stack) for a in node.alternatives]
         if not found or None in found:
@@ -1127,9 +1141,9 @@ def _node_byte_range(
 
 def byte_ranges(
     grammar: Grammar, singletons: set[NonTerminal]
-) -> dict[NonTerminal, tuple]:
+) -> dict[NonTerminal, tuple[Any, ...]]:
     """The least and most bytes of each singleton field of a byte grammar."""
-    memo: dict = {}
+    memo: dict[Any, Any] = {}
     found = {}
     for symbol in singletons:
         if symbol in grammar.rules:
@@ -1220,7 +1234,7 @@ def _reads(constraint: Constraint) -> set[NonTerminal] | None:
         return None
     if not searches or any(type(search) is not RuleSearch for search in searches):
         return None
-    return {search.symbol for search in searches}
+    return {search.symbol for search in searches if isinstance(search, RuleSearch)}
 
 
 def _without_absent(
@@ -1311,7 +1325,7 @@ def fold_mode(
     # `bytes(<pixel>) == b'\x00'`, which then decides `len(bytes(<pixel>)) == 1`).
     pinned: set[NonTerminal] = set()
     while True:
-        pins = [(c, _pin(c, singletons)) for c in constraints]
+        pins: list[Any] = [(c, _pin(c, singletons)) for c in constraints]
         pins = [(c, pin) for c, pin in pins if pin is not None and pin[0] not in fixed]
         if {pin[0] for _c, pin in pins} <= pinned:
             break

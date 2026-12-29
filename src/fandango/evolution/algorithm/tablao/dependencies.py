@@ -33,7 +33,9 @@ place.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import dataclasses
+from dataclasses import dataclass
+from typing import Any
 
 from fandango.constraints.comparison import ComparisonConstraint
 from fandango.constraints.constraint import Constraint
@@ -97,8 +99,8 @@ class LengthBound:
     op: str
     const: int | None
     expression: str
-    constraint: Constraint = field(compare=False, hash=False, repr=False)
-    searches: dict = field(compare=False, hash=False, repr=False)
+    constraint: Constraint = dataclasses.field(compare=False, hash=False, repr=False)
+    searches: dict[Any, Any] = dataclasses.field(compare=False, hash=False, repr=False)
     sources: frozenset[str] = frozenset()
 
 
@@ -289,7 +291,9 @@ class DependencyGraph:
         return frozenset(nodes - removed)
 
 
-def _single_nt_side(expression: str, searches: dict) -> tuple[str, str] | None:
+def _single_nt_side(
+    expression: str, searches: dict[Any, Any]
+) -> tuple[str, str] | None:
     """Return `(nonterminal_name, wrapper)` if a side is a single nonterminal.
 
     The wrapper is the side expression with the placeholder replaced by the marker `X`
@@ -438,7 +442,7 @@ def _element_derive(constraint: Constraint) -> tuple[str, frozenset[str]] | None
         return None
 
     target = left[0] if left_inv else right[0]  # type: ignore[index]
-    bound = getattr(constraint, "bound", None)
+    bound: Any = getattr(constraint, "bound", None)
     bound_name = bound.name() if hasattr(bound, "name") else str(bound)
     if target == bound_name:
         # `forall <i> in <x>: bytes(<i>) == fix(<i>, ...)` rewrites the bound element as a
@@ -504,9 +508,9 @@ def _analyze(constraint: Constraint) -> ConstraintDeps:
         right_inv = right is not None and right[1] in _INVERTIBLE_WRAPPERS
 
         targets: set[str] = set()
-        if left_inv:
+        if left is not None and left_inv:
             targets.add(left[0])
-        if right_inv:
+        if right is not None and right_inv:
             targets.add(right[0])
 
         if targets:

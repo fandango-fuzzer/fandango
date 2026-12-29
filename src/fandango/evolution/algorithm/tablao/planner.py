@@ -298,6 +298,7 @@ def _dependency_order(
     for inner in sorted(nesting or {}):
         if inner not in fields:
             continue
+        assert nesting is not None  # it names `inner`
         for outer in sorted(nesting[inner]):
             if (
                 outer in fields
