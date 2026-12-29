@@ -95,7 +95,7 @@ _RETIRE_WINDOW = 32
 # Below this recent feature-gain rate a class is feature-saturated: candidates are no longer
 # searched for feature gains, only for an unseen serialization.
 _SATURATED = 0.1
-# Longest nonterminal path counted as a feature (as in the evaluation's k-path metric).
+# Longest nonterminal path counted as a feature.
 _KPATH = 3
 # Extra draws a class makes when all its candidates belong to earlier classes.
 _EXCLUDED_RETRIES = 8
@@ -146,8 +146,7 @@ def tree_features(tree: DerivationTree, k: int = _KPATH) -> set[str]:
     A production is `A -> x y` over child nonterminal names and terminal values, so two trees
     that differ only in a byte value have different features; an empty expansion is `A -> ε`
     (an empty container is a distinct structure). A k-path is a chain of up to `k` nested
-    nonterminals. These are the grammar-coverage notions the evaluation's diversity metrics
-    also count.
+    nonterminals.
     """
     features: set[str] = set()
     # Trails and terminal labels repeat within a tree; each is formatted once.
@@ -665,8 +664,7 @@ class PartitionSampler:
         self._weights = (
             None if use_turns else natural_weights(grammar, classes, grouped)
         )
-        # Index of the class that produced the latest output (for the evaluation's
-        # inferred-against-declared tables); it plays no part in generation.
+        # Index of the class that produced the latest output; it plays no part in generation.
         self.last_class: int | None = None
         # Whether only classes that wait for a turn of the first rounds have turns (`waits`;
         # set by the caller).
@@ -3764,7 +3762,7 @@ _ROUND_LEAST = 4.0
 # Inputs each class gives before copies and the other sources, and the seconds of the run after
 # which one is enough. The second input of a class takes other values where the class leaves
 # them free, a copy of the first mostly does not: with one round the first 60 inputs held 29
-# of the evaluation's classes on TGA and 39 on BMP, with two 37 and 44, and a third added none.
+# of the classes a labeler found on TGA and 39 on BMP, with two 37 and 44, and a third added none.
 # CBOR's first 100 cover 86% of the alternatives with two rounds and 94% with one.
 _ROUNDS = 2
 _ROUNDS_SECONDS = 30.0

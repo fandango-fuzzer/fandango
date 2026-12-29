@@ -198,7 +198,7 @@ class InputClass:
 
 @dataclass
 class InferenceReport:
-    """What inference found, for logs and the paper's partition tables."""
+    """What inference found, for logs and tables of the partition."""
 
     constraint_modes: int = 0
     split_symbols: list[str] = field(default_factory=list)

@@ -19,9 +19,8 @@ profile has counts 1. The distance is the mean over the keys of both profiles, i
 Inputs of different sizes thus differ on every position one of them lacks, and inputs of
 equal structure differ by how far apart their values are.
 
-This is not the byte 4-gram distance the evaluation reports (`harness/metrics.py`): it reads
-the tree, not the serialization, compares values numerically and position by position, and
-ignores the n-grams that cross field boundaries.
+The distance reads the tree, not the serialization: it compares values numerically and
+position by position.
 
 Key entry points:
     value_profile(tree)          -> dict
