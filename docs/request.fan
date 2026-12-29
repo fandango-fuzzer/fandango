@@ -1,7 +1,7 @@
 # The first line of an HTTP request
 <start>   ::= <method> " /" <path> " " <version>
 <method>  ::= "GET" | "HEAD" | "POST" | "PUT" | "DELETE"
-<path>    ::= <name> | <name> "/" <path>
+<path>    ::= <name> ("/" <name>){0,2}
 <name>    ::= <ascii_lowercase_letter>{1,8}
 <version> ::= "HTTP/1.0" | "HTTP/1.1"
 

@@ -107,7 +107,7 @@ Use the genetic algorithm if
 * you [test protocols](sec:protocols). `fandango talk` always uses the genetic algorithm.
 
 Tablao infers the classes before it produces its first input.
-This takes about a second for small specs, and longer for large ones.
+This takes less than a second for small specs, and some seconds for large ones.
 Options that control the evolution, such as `--mutation-rate`, have no effect on Tablao.
 
 
