@@ -39,8 +39,14 @@ from fandango.evolution.algorithm.tablao.resolvers.base import (
     GenerationContext,
     Resolver,
 )
+from fandango.evolution.algorithm.tablao.resolvers.cardinality import LengthResolver
+from fandango.evolution.algorithm.tablao.resolvers.construct import Constructor, Tally
+from fandango.evolution.algorithm.tablao.resolvers.derived import DerivedResolver
 from fandango.evolution.algorithm.tablao.resolvers.domain import DomainResolver
-from fandango.evolution.algorithm.tablao.resolvers.local import LocalSearchSolver
+from fandango.evolution.algorithm.tablao.resolvers.local import (
+    LocalSearchSolver,
+    _expired,
+)
 from fandango.evolution.algorithm.tablao.resolvers.residual import ResidualSolver
 from fandango.evolution.algorithm.tablao.resolvers.select import resolver_for
 from fandango.language.grammar import nodes
@@ -164,6 +170,8 @@ class Producer:
         self.fruitless = 0
         # Per field drawn by rejection: rounds without a value in a row, rounds with one.
         self._rejections: dict[str, list[int]] = {}
+        # What changes the fields that state a length no value has (`_make_room`).
+        self._rooms: dict[str, tuple[Constructor, Tally]] = {}
         self._grammar = grammar
         self._plan = plan
         self._start = NonTerminal(start_symbol)
@@ -265,8 +273,6 @@ class Producer:
         if isinstance(solver, LocalSearchSolver) and not solver.moves:
             # Fresh draws in the place of the search's moves (`LocalSearchSolver.moves`):
             # each is repaired as a first draw is, and the first that holds is taken.
-            from fandango.evolution.algorithm.tablao.resolvers.local import _expired
-
             draws = 1
             while (
                 getattr(tree, "unsolved", False) and draws < _REDRAWS and not _expired()
@@ -424,7 +430,7 @@ class Producer:
             skeleton,
             live_sources=self._plan.live_sources,
         )
-        failed = False
+        failed = aligned = False
         for field in self._plan.order:
             field_class = self._plan.field_classes[field]
             if (
@@ -448,8 +454,12 @@ class Producer:
                 failed = failed or not repaired
                 continue
             resolver = self._resolver_for(field_class)
+            if isinstance(resolver, (DerivedResolver, LengthResolver)):
+                aligned = resolver.align(ctx, field) or aligned
             if isinstance(resolver, CollectionResolver):
                 resolver.apply(ctx, field)
+                if isinstance(resolver, LengthResolver) and resolver.unfit:
+                    aligned = self._make_room(ctx, field_class) or aligned
                 continue
             try:
                 value = resolver.value(ctx, field)
@@ -470,6 +480,9 @@ class Producer:
                     # returns b'' while the stream it reads is still invalid): the tree misses
                     # that constraint, and the residual search may still repair it.
                     failed = True
+        if aligned:
+            # The fields computed from the sources that changed.
+            self._resolve_post_generator(ctx)
         refresh_generators(
             self._grammar,
             ctx,
@@ -510,6 +523,51 @@ class Producer:
         ):
             cast(Any, ctx.tree).unsolved = True
         return ctx.tree
+
+    def _make_room(self, ctx: GenerationContext, field_class: FieldClass) -> bool:
+        """Change the fields that state the length of a field which cannot have it (one byte
+        states 200, and the data takes 30 bytes at most); True if one was changed."""
+        field = field_class.field
+        classes = self._plan.field_classes
+        sources = {
+            source
+            for bound in field_class.length_bounds
+            for source in bound.sources
+            if source in classes
+            and classes[source].kind in (FieldKind.FREE, FieldKind.DOMAIN)
+        }
+        if not sources:
+            return False
+        room = self._rooms.get(field)
+        if room is None:
+            constraints = tuple(
+                {
+                    id(c): c
+                    for c in (
+                        *(bound.constraint for bound in field_class.length_bounds),
+                        *(c for s in sorted(sources) for c in classes[s].constraints),
+                    )
+                }.values()
+            )
+            room = self._rooms[field] = (
+                Constructor(
+                    constraints,
+                    lambda name: name == field or name in sources,
+                    lambda _name: constraints,
+                ),
+                {},
+            )
+        constructor, tally = room
+        before = ctx.tree
+        constructor.construct(ctx, _expired, tally)
+        if ctx.tree is before:
+            return False
+        for source in sources:
+            ctx.forget(source)
+            value = ctx.value_of(source)
+            if value is not None:
+                ctx.record(source, value)
+        return True
 
     def _repair(
         self, ctx: GenerationContext, field: str, moves: bool = True

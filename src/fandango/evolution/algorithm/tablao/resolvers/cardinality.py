@@ -17,6 +17,7 @@ returns None and the field falls back to the residual solver. It never emits a w
 
 from __future__ import annotations
 
+import functools
 import importlib
 import itertools
 import random
@@ -29,7 +30,10 @@ from fandango.evolution.algorithm.tablao.resolvers.base import (
     CollectionResolver,
     GenerationContext,
     Resolver,
+    _unaligned,
+    align_sources,
 )
+from fandango.language.grammar import regex_sampler
 from fandango.language.grammar.grammar import Grammar
 from fandango.language.grammar.nodes.alternative import Alternative
 from fandango.language.grammar.nodes.concatenation import Concatenation
@@ -38,6 +42,7 @@ from fandango.language.grammar.nodes.non_terminal import NonTerminalNode
 from fandango.language.grammar.nodes.repetition import Repetition
 from fandango.language.grammar.nodes.terminal import TerminalNode
 from fandango.language.symbols.non_terminal import NonTerminal
+from fandango.language.symbols.terminal import Terminal
 from fandango.language.tree import DerivationTree
 from fandango.language.tree_value import TreeValueType
 
@@ -49,6 +54,9 @@ _MAX_ATTEMPTS = 2000
 # Extra draws after the first fitting candidate, when the field's rule is an alternative, to see
 # which alternatives can fit before choosing among them (see `CardinalityResolver.value`).
 _SHAPE_DRAWS = 8
+
+# Widths of regular expressions from here on mean "without an upper bound".
+_UNBOUNDED = 2**31
 
 
 def _shape(tree: DerivationTree) -> tuple[str, ...]:
@@ -234,18 +242,124 @@ def _known_lengths(
     return {name: n for name, n in known.items() if name not in conflicting}
 
 
-def _terminal_length(node: TerminalNode, as_bytes: bool) -> int | None:
+def _ascii(pattern: Any) -> bool:
+    """Whether a parsed regular expression names only characters of one byte in UTF-8."""
+    for op, arg in pattern:
+        name = str(op)
+        if name == "LITERAL":
+            if arg >= 128:
+                return False
+        elif name == "IN":
+            for kind, value in arg:
+                if str(kind) == "LITERAL" and value < 128:
+                    continue
+                if str(kind) == "RANGE" and value[1] < 128:
+                    continue
+                return False
+        elif name in ("MAX_REPEAT", "MIN_REPEAT"):
+            if not _ascii(arg[2]):
+                return False
+        elif name == "SUBPATTERN":
+            if not _ascii(arg[-1]):
+                return False
+        elif name == "BRANCH":
+            if not all(_ascii(branch) for branch in arg[1]):
+                return False
+        elif name != "AT":
+            return False
+    return True
+
+
+def _pattern(node: TerminalNode, as_bytes: bool) -> Any:
+    """The parsed regular expression of a terminal, or None if the lengths of its strings
+    in the unit asked for (bytes or characters) are not those of its matches."""
     value = node.symbol._value
-    if not value.is_type(TreeValueType.BYTES if as_bytes else TreeValueType.STRING):
+    if value.is_type(TreeValueType.BYTES):
+        return _parsed(value.to_bytes().decode("latin-1"), False)
+    if not value.is_type(TreeValueType.STRING):
         return None
-    text = value.to_bytes() if as_bytes else value.to_string()
-    if not node.symbol.is_regex:
-        return len(text)
+    return _parsed(value.to_string(), as_bytes)
+
+
+@functools.lru_cache(maxsize=1024)
+def _parsed(expression: str, ascii_only: bool) -> Any:
+    """A parsed regular expression, or None if it does not parse, or if `ascii_only` and it
+    names other characters. The result is shared: do not change it."""
     try:
-        low, high = _regex_parser.parse(text).getwidth()
+        parsed = _regex_parser.parse(expression)
     except Exception:
         return None
-    return low if low == high else None
+    return parsed if not ascii_only or _ascii(parsed) else None
+
+
+def _terminal_length(node: TerminalNode, as_bytes: bool) -> int | None:
+    """Eight times the length of a terminal's strings, 1 for a bit; None if it varies."""
+    value = node.symbol._value
+    if value.is_type(TreeValueType.TRAILING_BITS_ONLY):
+        return len(value.to_bits())
+    if not node.symbol.is_regex:
+        if value.is_type(TreeValueType.STRING) and not as_bytes:
+            return 8 * len(value.to_string())
+        return 8 * len(value.to_bytes())
+    pattern = _pattern(node, as_bytes)
+    if pattern is None:
+        return None
+    low, high = pattern.getwidth()
+    return 8 * low if low == high else None
+
+
+def _sized(node: TerminalNode, length: int, as_bytes: bool) -> Terminal | None:
+    """A string of `length` that a regular expression matches, if its parts of varying length
+    are repetitions of a part of fixed length (`[A-Z][a-z]{0,40}`); None otherwise.
+
+    Drawn from the expression as it stands, a repetition takes at most 20 rounds
+    (`regex_sampler.getone`), so some lengths never come.
+    """
+    pattern = _pattern(node, as_bytes)
+    if pattern is None:
+        return None
+    items: list[Any] = list(pattern)
+    widths = [_width([item]) for item in items]
+    spare = length - sum(low for low, _high in widths)
+    if spare < 0:
+        return None
+    order = [i for i, (low, high) in enumerate(widths) if low != high]
+    random.shuffle(order)
+    for at, i in enumerate(order):
+        op, arg = items[i]
+        if str(op) not in ("MAX_REPEAT", "MIN_REPEAT"):
+            return None
+        low, high, body = arg
+        width, widest = _width(body)
+        if width != widest or not width:
+            return None
+        # What the parts after this one can still take bounds this one's rounds from below.
+        later = sum(widths[k][1] - widths[k][0] for k in order[at + 1 :])
+        most = min(spare // width, high - low)
+        least = max(0, -((later - spare) // width))
+        if least > most:
+            return None
+        rounds = random.randint(least, most)
+        spare -= rounds * width
+        items[i] = (op, (low + rounds, low + rounds, body))
+    if spare:
+        return None
+    try:
+        made = regex_sampler.sample(items)
+    except Exception:
+        return None
+    if made is None:
+        return None
+    text: str | bytes = made
+    if node.symbol._value.is_type(TreeValueType.BYTES):
+        text = made.encode("latin-1")
+    return Terminal(text)
+
+
+def _width(items: Any) -> tuple[int, int]:
+    """The least and the greatest width of the matches of parsed items."""
+    low, high = _regex_parser.SubPattern(_regex_parser.State(), list(items)).getwidth()
+    return int(low), int(high)
 
 
 def _fixed_length(
@@ -255,14 +369,15 @@ def _fixed_length(
     as_bytes: bool,
     stack: frozenset[Any] = frozenset(),
 ) -> int | None:
-    """The length every derivation of `node` has once the `known` fields have their lengths,
-    or None if it varies or is unknown."""
+    """Eight times the length every derivation of `node` has once the `known` fields have
+    their lengths (a single bit has no length of its own), or None if it varies or is
+    unknown."""
     if isinstance(node, TerminalNode):
         return _terminal_length(node, as_bytes)
     if isinstance(node, NonTerminalNode):
         name = node.symbol.name()
         if name in known:
-            return known[name]
+            return 8 * known[name]
         if (
             node.symbol not in grammar.rules
             or node.symbol in stack
@@ -324,7 +439,7 @@ def _weighted_value(
         return None
     holder = DerivationTree(symbol, [])
     for alternative in order:
-        if _fill(grammar, alternative, holder, target, {}, as_bytes, weighted=True):
+        if _fill(grammar, alternative, holder, 8 * target, {}, as_bytes, weighted=True):
             value: str | bytes = bytes(holder) if as_bytes else str(holder)
             if len(value) == target:
                 return value
@@ -342,7 +457,8 @@ def _fill(
     weighted: bool = False,
 ) -> bool:
     """Fuzz `node` into `parent` so that what it adds has length `target` once the `known`
-    fields have their lengths; False (with `parent` possibly extended) if it cannot.
+    fields have their lengths; False (with `parent` possibly extended) if it cannot. `target`
+    is eight times the length, as in `_fixed_length`.
 
     Alternatives are tried in random order (with `weighted`, in proportion to the strings of
     the target length they derive), a repetition of fixed-length elements gets the element
@@ -354,6 +470,16 @@ def _fill(
         if fixed != target:
             return False
         node.fuzz(parent, grammar, _BUILD_NODES)
+        return True
+    if isinstance(node, TerminalNode):
+        made = (
+            _sized(node, target // 8, as_bytes)
+            if node.symbol.is_regex and target % 8 == 0
+            else None
+        )
+        if made is None:
+            return False
+        parent.add_child(DerivationTree(made))
         return True
     if isinstance(node, NonTerminalNode):
         if node.symbol not in grammar.rules or node.symbol in grammar.generators:
@@ -374,8 +500,8 @@ def _fill(
     if isinstance(node, Alternative):
         alternatives = list(node.alternatives)
         order = (
-            _weighted_order(grammar, alternatives, target, as_bytes)
-            if weighted
+            _weighted_order(grammar, alternatives, target // 8, as_bytes)
+            if weighted and target % 8 == 0
             else None
         )
         if order is None:
@@ -425,6 +551,58 @@ def _fill(
     return False
 
 
+def length_range(
+    grammar: Grammar, symbol: NonTerminal, as_bytes: bool
+) -> tuple[int, int | None]:
+    """Bounds on the length of a `symbol` in bytes (or characters); None if there is no upper
+    one, as in a rule that derives itself. Bits are rounded outwards to whole bytes."""
+
+    def measure(
+        node: Node, above: frozenset[NonTerminal]
+    ) -> tuple[int, int | None]:  # in eighths
+        if isinstance(node, TerminalNode):
+            fixed = _terminal_length(node, as_bytes)
+            if fixed is not None:
+                return fixed, fixed
+            pattern = _pattern(node, as_bytes)
+            if pattern is None:
+                return 0, None
+            low, high = pattern.getwidth()
+            return 8 * low, 8 * high if high < _UNBOUNDED else None
+        if isinstance(node, NonTerminalNode):
+            if node.symbol in above or node.symbol not in grammar.rules:
+                return 0, None
+            return measure(grammar.rules[node.symbol], above | {node.symbol})
+        parts = [measure(child, above) for child in node.children()]
+        highs = [high for _low, high in parts if high is not None]
+        bounded = len(highs) == len(parts)
+        if isinstance(node, Alternative):
+            return min(low for low, _high in parts), max(highs) if bounded else None
+        if isinstance(node, Repetition):
+            low = node.min * parts[0][0]
+            return low, node._max * highs[0] if bounded and node._max else None
+        if isinstance(node, Concatenation):
+            return sum(low for low, _high in parts), sum(highs) if bounded else None
+        return 0, None
+
+    rule = grammar.rules.get(symbol)
+    if rule is None:
+        return 0, None
+    low, high = measure(rule, frozenset({symbol}))
+    return low // 8, None if high is None else -(-high // 8)
+
+
+def built_to_length(
+    grammar: Grammar, symbol: NonTerminal, length: int, as_bytes: bool
+) -> DerivationTree | None:
+    """A fresh `symbol` whose bytes (or characters) are `length` many, or None."""
+    made = DerivationTree(symbol, [])
+    rule = grammar.rules.get(symbol)
+    if rule is None or not _fill(grammar, rule, made, 8 * length, {}, as_bytes):
+        return None
+    return made
+
+
 def _length(tree: DerivationTree, wrapper: str, known: dict[str, int]) -> int:
     """The length a bound measures, counting each `known` field at its known length."""
     if wrapper == "len(X)":
@@ -432,18 +610,21 @@ def _length(tree: DerivationTree, wrapper: str, known: dict[str, int]) -> int:
     as_bytes = wrapper == "len(bytes(X))"
 
     def measure(node: DerivationTree) -> int:
+        """Eight times the length of `node`: a single bit has no length of its own."""
         symbol = node.symbol
         if (
             symbol.is_non_terminal
             and node is not tree
             and node.nonterminal.name() in known
         ):
-            return known[node.nonterminal.name()]
+            return 8 * known[node.nonterminal.name()]
         if not node.children:
-            return len(bytes(node)) if as_bytes else len(str(node))
+            if _unaligned(node):
+                return len(node.to_bits())
+            return 8 * (len(bytes(node)) if as_bytes else len(str(node)))
         return sum(measure(child) for child in node.children)
 
-    return measure(tree)
+    return measure(tree) // 8
 
 
 def _target(bounds: list[tuple[LengthBound, int]], wrapper: str) -> int | None:
@@ -492,7 +673,8 @@ class LengthResolver(CollectionResolver):
     they are filled next. `len(<x>)` counts the children of `<x>`, as Fandango defines it.
 
     An occurrence that cannot be fitted is left as fuzzed, so the output fails its check
-    instead of holding a wrong length unnoticed.
+    instead of holding a wrong length unnoticed, and `unfit` is set: the producer then looks
+    for other values of the fields that state the length (`Producer._make_room`).
     """
 
     def __init__(self, field_class: FieldClass, *, weighted: bool = False) -> None:
@@ -507,6 +689,18 @@ class LengthResolver(CollectionResolver):
             raise ValueError("LengthResolver requires length bounds")
         self._fc = field_class
         self._weighted = weighted
+        self.unfit = False
+
+    def align(self, ctx: GenerationContext, field: str) -> bool:
+        """`align_sources` for each length that `field` must equal."""
+        aligned = [
+            align_sources(
+                ctx, bound.constraint, field, bound.expression, dict(bound.searches)
+            )
+            for bound in self._fc.length_bounds
+            if bound.op == "==" and bound.const is None
+        ]
+        return any(aligned)
 
     def apply(self, ctx: GenerationContext, field: str) -> None:
         """Fit every occurrence of `field` in `ctx.tree` to its bounds."""
@@ -566,6 +760,8 @@ class LengthResolver(CollectionResolver):
                         break
             if built is not None:
                 replacements.append((node, built))
+            else:
+                self.unfit = True
         ctx.apply_replacements(replacements)
         if len(nodes) == 1 and not self._fc.nested_bounds:
             current = ctx.value_of(field)
@@ -604,7 +800,7 @@ class LengthResolver(CollectionResolver):
             ctx.grammar,
             rule,
             candidate,
-            target,
+            8 * target,
             known,
             wrapper == "len(bytes(X))",
             weighted,

@@ -60,6 +60,7 @@ from fandango.evolution.algorithm.tablao.distance import constraint_distance, sq
 from fandango.evolution.algorithm.tablao.plan import GenerationPlan
 from fandango.evolution.algorithm.tablao.reach import graph
 from fandango.evolution.algorithm.tablao.resolvers.base import GenerationContext
+from fandango.evolution.algorithm.tablao.resolvers.construct import Constructor, Tally
 from fandango.evolution.algorithm.tablao.resolvers.residual import ResidualSolver
 from fandango.language.grammar.grammar import Grammar
 from fandango.language.grammar.nodes.alternative import Alternative
@@ -228,6 +229,8 @@ class SearchMode:
         self.moves = True
         self.solved_by = {True: 0, False: 0}
         self.failed = 0
+        # How the direct moves did, by what a draw holds (`construct.py`).
+        self.tally: Tally = {}
         # Whether fresh draws had their rounds and gave way to moves again.
         self.returned = False
 
@@ -299,6 +302,7 @@ class LocalSearchSolver(ResidualSolver):
         }
         constraints = tuple(c for c in constraints if id(c) not in recomputed)
         super().__init__(grammar, plan.residual_fields, constraints)
+        self._plan = plan
         self._max_steps = max_steps
         self._restart_after = max(1, restart_after)
         # Called with the context after every restart: the producer settles the computed
@@ -321,6 +325,9 @@ class LocalSearchSolver(ResidualSolver):
                     seen.add(id(constraint))
                     guards.append(constraint)
         self._objective: tuple[Constraint, ...] = tuple(constraints) + tuple(guards)
+        self._constructor = Constructor(
+            self._objective, self._may_change, self._affected
+        )
         # Incremental distance: each objective constraint's last distance, and per field the
         # constraints a move inside it can change (`_affected`).
         self._grammar_for_names = grammar
@@ -394,16 +401,26 @@ class LocalSearchSolver(ResidualSolver):
         self._suggestion_repair(ctx)
         if self._satisfied(ctx.tree):
             return True
+        if self._constructor.construct(ctx, _expired, self.mode.tally):
+            return True
         if not self._fields or not self.moves:
             return False
+        most = self.mode.steps(self._max_steps) if self._adaptive else self._max_steps
+        if self._constructor.steps is not None:
+            most = min(most, self._constructor.steps)
         try:
-            solved = self._search(ctx)
+            solved = self._search(ctx, most)
         finally:
             # Fitness caches hold every tree the search visited.
             for constraint in self._objective:
                 constraint.cache.clear()
         self.note(solved)
         return solved
+
+    def _may_change(self, field: str) -> bool:
+        """Whether a direct move may set `field`: one the search changes, or one that only
+        other fields' constraints read, whose dependents are computed again afterwards."""
+        return self._plan.kind_of(field) in (FieldKind.RESIDUAL, FieldKind.FREE)
 
     @property
     def moves(self) -> bool:
@@ -417,7 +434,7 @@ class LocalSearchSolver(ResidualSolver):
 
     # --- search -------------------------------------------------------------------
 
-    def _search(self, ctx: GenerationContext) -> bool:
+    def _search(self, ctx: GenerationContext, most: int) -> bool:
         """The local search proper; every evaluation of the distance counts as a step."""
         self._steps = 0
         tree = ctx.tree
@@ -426,7 +443,6 @@ class LocalSearchSolver(ResidualSolver):
         if current is not None and current[0] == 0.0 and self._satisfied(tree):
             return True
         budget = nodes_created() + self._max_nodes
-        most = self.mode.steps(self._max_steps) if self._adaptive else self._max_steps
         stale = 0
         while (
             self._steps < most

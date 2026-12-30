@@ -263,3 +263,59 @@ class CollectionResolver(Resolver):
 def _unaligned(node: DerivationTree) -> bool:
     """True for a subtree of bits that do not fill whole bytes (no string or byte form)."""
     return node.contains_bits() and len(node.to_bits()) % 8 != 0
+
+
+def align_sources(
+    ctx: GenerationContext,
+    constraint: Any,
+    field: str,
+    expression: str,
+    searches: dict[Any, Any],
+) -> bool:
+    """Make every occurrence of the fields that `expression` reads give it one value; True
+    if one was changed.
+
+    A constraint without a quantifier compares every occurrence of `field` with every
+    occurrence of the fields its other side reads (MP3's `<id3_fsize> ==
+    len(bytes(<id3_fcontent>))...` over three frames or more), so an equality holds only if
+    all of them give the same value. One that gives another value than the first occurrence
+    becomes a copy of the first.
+    """
+    found = {
+        placeholder: [match.evaluate() for match in search.find(ctx.tree)]
+        for placeholder, search in searches.items()
+    }
+    if not any(len(nodes) > 1 for nodes in found.values()) or not all(
+        nodes and all(isinstance(node, DerivationTree) for node in nodes)
+        for nodes in found.values()
+    ):
+        return False
+    first = {placeholder: nodes[0] for placeholder, nodes in found.items()}
+    target = NonTerminal(field)
+    replacements: list[tuple[DerivationTree, DerivationTree]] = []
+    try:
+        for placeholder, nodes in found.items():
+            model = nodes[0]
+            if len(nodes) < 2 or model.find_all_nodes(target):
+                continue  # one that holds the field itself is not copied
+            values = [
+                constraint.eval(
+                    expression,
+                    constraint.global_variables,
+                    {**constraint.local_variables, **first, placeholder: node},
+                )
+                for node in nodes
+            ]
+            replacements += [
+                (node, model.deepcopy(copy_parent=False))
+                for node, value in zip(nodes, values, strict=True)
+                if value != values[0]
+                and node.symbol == model.symbol
+                and not node.read_only
+            ]
+        if not replacements or constraint.check(ctx.tree):
+            return False
+    except Exception:
+        return False  # an expression these values break
+    ctx.apply_replacements(replacements)
+    return True

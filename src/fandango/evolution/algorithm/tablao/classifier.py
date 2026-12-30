@@ -195,19 +195,22 @@ class FieldClassifier:
         # siblings (`forall <s> in <coll>: str(<s>.<this>) == EXPR(<s>.<src>)`). Detected
         # ahead of UNIQUENESS (which also carries a collection_kind) and DERIVED (this is a
         # per-occurrence derivation, not a single scalar value). The element resolver fills
-        # each occurrence; its sibling sources stay FREE.
+        # each occurrence; its sibling sources stay FREE. A field read by another constraint
+        # too (a TAR member's size, which the member's checksum covers) stays one.
+        constraining = [(role, dep) for role, dep in roles if role is not _Role.SOURCE]
         element_deps = [
             dep
-            for _role, dep in roles
+            for _role, dep in constraining
             if dep.collection_kind == "element_derive" and dep.collection_field == field
         ]
-        if element_deps and len(roles) == len(element_deps):
-            dep = element_deps[0]
+        if element_deps and len(constraining) == len(element_deps):
             return FieldClass(
                 field=field,
                 kind=FieldKind.ELEMENT_DERIVE,
-                constraints=(dep.constraint,),
-                sources=dep.sources_for(field),
+                constraints=tuple(dep.constraint for dep in element_deps),
+                sources=frozenset(
+                    source for dep in element_deps for source in dep.sources_for(field)
+                ),
             )
 
         # UNIQUENESS: a single repeated field constrained to distinct/sorted elements.
@@ -235,7 +238,6 @@ class FieldClassifier:
         # length <rdlen>) does not constrain this field's own length.
         # A bound may also be an expression over other fields filled first (`len(bytes(<row>))
         # == f(<width>)`); those fields are read, so their role is SOURCE.
-        constraining = [(role, dep) for role, dep in roles if role is not _Role.SOURCE]
         cardinality_deps = [
             dep
             for _role, dep in constraining

@@ -31,6 +31,7 @@ from fandango.evolution.algorithm.tablao.dependencies import (
 from fandango.evolution.algorithm.tablao.resolvers.base import (
     GenerationContext,
     Resolver,
+    align_sources,
 )
 from fandango.language.tree import DerivationTree
 
@@ -77,7 +78,13 @@ class _SourceValue:
         return int(str(self))
 
     def __len__(self) -> int:
-        return len(self._v)
+        # The length of a tree is the number of its children, not that of its value.
+        node = self._node() if self._node is not None else None
+        return len(self._v if node is None else node)
+
+    def __getitem__(self, item: Any) -> Any:
+        node = self._node() if self._node is not None else None
+        return (self._v if node is None else node)[item]
 
 
 class DerivedResolver(Resolver):
@@ -144,6 +151,16 @@ class DerivedResolver(Resolver):
         if isinstance(value, (bytes, bytearray)):
             return bytes(value)
         return str(value)
+
+    def align(self, ctx: GenerationContext, field: str) -> bool:
+        """`align_sources` for the field's constraint."""
+        constraint = self._fc.constraints[0]
+        if not isinstance(constraint, ComparisonConstraint):
+            return False
+        expression, searches = self._other_side(constraint, field)
+        return expression is not None and align_sources(
+            ctx, constraint, field, expression, searches
+        )
 
     @staticmethod
     def _other_side(

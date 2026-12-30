@@ -14,8 +14,8 @@ non-target side against each element, and assign the result to that element's ta
 This replaces the residual hill-climb (which re-fuzzes one occurrence at a time and rarely
 frames every block correctly) with a single constructive pass.
 
-`ElementDeriveResolver` reuses `DerivedResolver`'s evaluation machinery (`_SourceValue`,
-`_INVERTIBLE_WRAPPERS`) but binds the sources *per element*, with the quantifier's bound
+`ElementDeriveResolver` recognizes the target side as `DerivedResolver` does
+(`_INVERTIBLE_WRAPPERS`) but binds the sources *per element*, with the quantifier's bound
 variable in scope, and rewrites that element's target node directly.
 
 Generality: the target field, the bound variable, the collection search, and the deriving
@@ -27,6 +27,7 @@ from __future__ import annotations
 from typing import Any
 
 from fandango.constraints.comparison import ComparisonConstraint
+from fandango.constraints.constraint import Constraint
 from fandango.evolution.algorithm.tablao.classifier import FieldClass
 from fandango.evolution.algorithm.tablao.dependencies import (
     _INVERTIBLE_WRAPPERS,
@@ -35,9 +36,7 @@ from fandango.evolution.algorithm.tablao.dependencies import (
 from fandango.evolution.algorithm.tablao.resolvers.base import (
     CollectionResolver,
     GenerationContext,
-    _unaligned,
 )
-from fandango.evolution.algorithm.tablao.resolvers.derived import _SourceValue
 from fandango.language.symbols.non_terminal import NonTerminal
 from fandango.language.tree import DerivationTree
 
@@ -63,15 +62,15 @@ class ElementDeriveResolver(CollectionResolver):
         elements are quantified once and no replacement copies the whole tree.
 
         Args:
-            field_class: The ELEMENT_DERIVE classification, carrying the `forall` constraint
-                as its single relevant constraint.
+            field_class: The ELEMENT_DERIVE classification, carrying the `forall` constraints
+                that derive the field, one for each kind of element that holds it.
 
         Raises:
             ValueError: If the classification carries no constraint.
         """
         if not field_class.constraints:
             raise ValueError("ElementDeriveResolver requires the forall constraint")
-        self._forall = field_class.constraints[0]
+        self._foralls = field_class.constraints
 
     def apply(self, ctx: GenerationContext, field: str) -> None:
         """Fill every occurrence of `field` by deriving it from that element's siblings.
@@ -80,9 +79,16 @@ class ElementDeriveResolver(CollectionResolver):
         value cannot be parsed into the target symbol, is left unchanged, so a malformed body
         never raises.
         """
-        body = getattr(self._forall, "statement", None)
-        search = getattr(self._forall, "search", None)
-        bound = getattr(self._forall, "bound", None)
+        for forall in self._foralls:
+            self._apply_one(forall, ctx, field)
+
+    def _apply_one(
+        self, forall: Constraint, ctx: GenerationContext, field: str
+    ) -> None:
+        """Fill the occurrences of `field` in the elements that `forall` ranges over."""
+        body = getattr(forall, "statement", None)
+        search = getattr(forall, "search", None)
+        bound = getattr(forall, "bound", None)
         if (
             not isinstance(body, ComparisonConstraint)
             or search is None
@@ -150,11 +156,9 @@ class ElementDeriveResolver(CollectionResolver):
             found = search.find(tree, scope=scope)
             if not found:
                 return None
-            node = found[0].evaluate()
-            # Bits that do not fill whole bytes have no string or byte form: the node itself.
-            local_vars[placeholder] = (
-                node if _unaligned(node) else _SourceValue(_node_value(node))
-            )
+            # The node itself, as the constraint binds it: `len(<c>.<vendor>)` counts the
+            # children of the vendor, not its bytes.
+            local_vars[placeholder] = found[0].evaluate()
 
         value = body.eval(other_expr, body.global_variables, local_vars)
         if isinstance(value, (bytes, bytearray)):
@@ -171,13 +175,3 @@ class ElementDeriveResolver(CollectionResolver):
             if found:
                 return found[0].evaluate()
         return None
-
-
-def _node_value(node: Any) -> str | bytes:
-    """Read an element source node as bytes if byte-typed, else as its string.
-
-    A byte field (e.g. binary `<sb_data>`) must be bound as
-    `bytes` so `len(bytes(...))` / `bytes(...)` in the deriving expression behave as in a real
-    constraint evaluation, rather than re-encoding high bytes through UTF-8.
-    """
-    return bytes(node) if node.contains_bytes() else str(node)

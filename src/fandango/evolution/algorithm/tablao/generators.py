@@ -21,6 +21,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import Any
 
+from fandango.evolution.algorithm.tablao.ladder import known
 from fandango.evolution.algorithm.tablao.resolvers.base import GenerationContext
 from fandango.language.grammar.grammar import Grammar
 from fandango.language.symbols.non_terminal import NonTerminal
@@ -53,6 +54,10 @@ def _replace_output(
     and one of passes), and constraints a search had just met fail.
     """
     path = node.get_choices_path()
+    # The sources are at hand: deriving them would take a parse, or fail for a generator
+    # without an inverse (`<gif_out> ::= <gif_file> := consistent(<gif>)`).
+    replacement.sources = node.sources
+    known(grammar, replacement)
     tree = tree.replace(grammar, node, replacement)
     placed = tree
     for step in path:

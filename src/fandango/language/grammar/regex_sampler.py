@@ -156,3 +156,13 @@ def getone(pattern: str, limit: int = 20) -> str:
 
         _SAMPLERS[(pattern, limit)] = sampler
     return sampler()
+
+
+def sample(items: list[Any]) -> str | None:
+    """A random string that matches the parsed items of a pattern, whose repetitions take any
+    count they allow; None if the sampler does not know an operation in them."""
+    try:
+        compiled = _compile(items, 1 << 32)
+    except _Unsupported:
+        return None
+    return compiled if isinstance(compiled, str) else compiled({})

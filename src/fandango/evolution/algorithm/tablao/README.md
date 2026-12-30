@@ -67,6 +67,11 @@ generates inputs class by class. It has three parts.
   the budget is added by pairwise selection: every pair of its choices with an earlier category's
   choices occurs in some class. The choices a structure selects no class for share one rest class,
   so every input stays in some class; a category without room for the rest classes stays unsplit.
+  Within a structure, a mode is dropped if it folds to all the constraints of an earlier one:
+  its class would be empty. Where the modes alone exceed the budget (AR's padding rules give
+  64), a choice is still split if its alternatives lack the fields that tell the modes apart,
+  and two alternatives count as ambiguous only if a valid input of one can be read as a valid
+  input of the other.
   Last, a membership in a few literal values that folding leaves plain in a structure (BMP's
   colour masks) splits into one mode per value there, while the budget holds them.
 - **Trials.** Each final class gets a few constructive trials and is dropped if none satisfies
@@ -84,8 +89,13 @@ its sources. The producer (`producer.py`) fuzzes a skeleton from the class's gra
 the fields in order with the resolvers of `resolvers/`: values drawn from a domain, values
 derived from other fields (lengths, checksums, offsets), copied references, fitted lengths,
 per-element derivations and uniqueness. Constraints none of them can construct are residual
-and met by local search on the residual subtrees (`resolvers/local.py`, guided by the branch
-distances of `distance.py`); derived fields are recomputed afterwards. A bounded repetition
+and met by direct moves first (`resolvers/construct.py`: a field built at a length, or set to
+a value, under which a broken arithmetic constraint holds), then by local search on the
+residual subtrees (`resolvers/local.py`, guided by the branch distances of `distance.py`);
+derived fields are recomputed afterwards. Direct moves also change the fields that state a
+length no value of another field has. A constraint without `forall` compares every occurrence
+of one field with every occurrence of the others, so where an equality needs it, the later
+occurrences of its sources become copies of the first (`align_sources`). A bounded repetition
 of structured elements draws its count uniformly from its bounds unless a residual constraint
 reads it (`repetition.py`), and a field of constrained length picks an alternative in
 proportion to the strings of that length it derives (`counting.py`).
@@ -175,6 +185,7 @@ sampler.inference  # what inference found (categories split, classes dropped, ov
 | `inference.py`, `lift.py`, `analyzer.py`, `decompose.py`, `fold.py` | the partition |
 | `planner.py`, `plan.py`, `classifier.py`, `dependencies.py` | generation plans |
 | `producer.py`, `generators.py`, `resolvers/` | construction |
+| `resolvers/construct.py` | direct moves for arithmetic constraints |
 | `distance.py`, `resolvers/local.py` | local search |
 | `repetition.py`, `counting.py`, `diversity.py` | counts, weights and value distance |
 
