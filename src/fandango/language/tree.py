@@ -5,7 +5,13 @@ from collections.abc import Callable, Generator, Iterable, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Optional, TypeVar, cast
 
-from fandango.language.symbols import NonTerminal, Slice, Symbol, Terminal
+from fandango.language.symbols import (
+    NonTerminal,
+    Slice,
+    Symbol,
+    SymbolType,
+    Terminal,
+)
 from fandango.language.tree_value import (
     BYTES_TO_STRING_ENCODING,
     DIRECT_ACCESS_METHODS_BASE_TO_FIRST_ARG_TYPE,
@@ -13,6 +19,7 @@ from fandango.language.tree_value import (
     STRING_TO_BYTES_ENCODING,
     TreeValue,
     TreeValueType,
+    append_parts,
 )
 
 if TYPE_CHECKING:
@@ -111,6 +118,16 @@ def forward_to_tree_value_methods(
     return decorator
 
 
+# Count of constructed nodes, used by Tablao's node budget. A module-level cell rather than
+# a class attribute, which would invalidate CPython's attribute caches on every construction.
+_NODES_CREATED = [0]
+
+
+def nodes_created() -> int:
+    """How many `DerivationTree` nodes this process has constructed."""
+    return _NODES_CREATED[0]
+
+
 @forward_to_tree_value_methods(DIRECT_ACCESS_METHODS_BASE_TO_FIRST_ARG_TYPE)
 @forward_to_tree_value_methods(DIRECT_ACCESS_METHODS_BASE_TO_UNDERLYING_TYPE)
 class DerivationTree:
@@ -144,6 +161,7 @@ class DerivationTree:
             f"Received symbol of type {type(symbol)}"
         )
 
+        _NODES_CREATED[0] += 1
         self.hash_cache: Optional[int] = None
         self._parent: Optional[DerivationTree] = None
         self._sender = sender
@@ -373,12 +391,21 @@ class DerivationTree:
             symbol = NonTerminal(symbol)
         else:
             assert isinstance(symbol, NonTerminal)
+        # Every node of the tree is visited at every search, so each visit is kept short:
+        # a symbol is told by its name first, and by `==` only where the name is the same.
+        kind, name = type(symbol), symbol._value._value
         queue = deque([self])
+        take, add = queue.popleft, queue.extend
         while queue:
-            current = queue.popleft()
-            if current.symbol.is_non_terminal and current.symbol == symbol:
-                yield current
-            queue.extend([*current._children, *current._sources])
+            current = take()
+            found = current._symbol
+            if found is symbol or (type(found) is kind and found._value._value == name):
+                if found.is_non_terminal and found == symbol:
+                    yield current
+            if current._children:
+                add(current._children)
+            if current._sources:
+                add(current._sources)
 
     def find_all_trees(self, symbol: NonTerminal | str) -> list["DerivationTree"]:
         warnings.warn(
@@ -401,22 +428,47 @@ class DerivationTree:
         Subtrees are returned in post-order, children before their parent.
         """
         trees = []
-        # (node, is_below_visited): False = expand the node's children next,
-        # True = its children are done, check the node itself.
-        pending: list[tuple[DerivationTree, bool]] = [(self, False)]
+        # Post-order is the reverse of a pre-order that takes the children from the right:
+        # a node is checked when it is taken, and what it has below is put on the stack
+        # from the left, so that the rightmost is taken next.
+        non_terminal = SymbolType.NON_TERMINAL
+        pending: list[DerivationTree] = [self]
+        take, put = pending.pop, pending.append
         while pending:
-            node, is_below_visited = pending.pop()
-            if is_below_visited:
-                if node._is_repetition_origin(node_id):
+            node = take()
+            for origin in node.origin_repetitions:
+                if origin[0] == node_id:
                     trees.append(node)
-                continue
-            pending.append((node, True))
-            pending.extend(
-                (child, False)
-                for child in reversed([*node._children, *node._sources])
-                if child.symbol.is_non_terminal
-            )
+                    break
+            for child in node._children:
+                if child._symbol._type is non_terminal:
+                    put(child)
+            for source in node._sources:
+                if source._symbol._type is non_terminal:
+                    put(source)
+        trees.reverse()
         return trees
+
+    def repetition_origins(self) -> set[str]:
+        """
+        Return the ids of the repetitions that a subtree, or this tree, stems from: the `node_id`s
+        that `find_by_origin` finds a tree for, in one walk for all of them.
+        """
+        origins: set[str] = set()
+        non_terminal = SymbolType.NON_TERMINAL
+        pending: list[DerivationTree] = [self]
+        take, put = pending.pop, pending.append
+        while pending:
+            node = take()
+            for origin in node.origin_repetitions:
+                origins.add(origin[0])
+            for child in node._children:
+                if child._symbol._type is non_terminal:
+                    put(child)
+            for source in node._sources:
+                if source._symbol._type is non_terminal:
+                    put(source)
+        return origins
 
     def _is_repetition_origin(self, node_id: str) -> bool:
         """
@@ -549,15 +601,7 @@ class DerivationTree:
             return res
 
         # Create a new instance without copying the parent
-        copied = DerivationTree(
-            self.symbol,
-            [],
-            sender=self.sender,
-            recipient=self.recipient,
-            sources=[],
-            read_only=self.read_only,
-            origin_repetitions=list(self.origin_repetitions),
-        )
+        copied = self._bare_copy()
         memo[id(self)] = copied
 
         # Deepcopy the children.
@@ -568,33 +612,45 @@ class DerivationTree:
                 node = todo.pop()
                 for child in node._children:
                     if id(child) not in memo:
-                        memo[id(child)] = DerivationTree(
-                            child.symbol,
-                            [],
-                            sender=child.sender,
-                            recipient=child.recipient,
-                            sources=[],
-                            read_only=child.read_only,
-                            origin_repetitions=list(child.origin_repetitions),
-                        )
+                        memo[id(child)] = child._bare_copy()
                         todo.append(child)
                         copied_nodes.append(child)
             for node in copied_nodes:
                 node_copy = memo[id(node)]
-                assert isinstance(node_copy, DerivationTree)
                 kids = [memo[id(c)] for c in node._children]
                 node_copy._children = kids
                 for kid in kids:
                     kid._parent = node_copy
-                if node is not self:
-                    node_copy.sources = copy.deepcopy(node.sources, memo)
+                if node is not self and node._sources:
+                    node_copy.sources = copy.deepcopy(node._sources, memo)
 
         # Set the parent to None or update if necessary
-        if copy_parent:
-            copied._parent = copy.deepcopy(self.parent, memo)
-        if copy_params:
-            copied.sources = copy.deepcopy(self.sources, memo)
+        if copy_parent and self._parent is not None:
+            copied._parent = copy.deepcopy(self._parent, memo)
+        if copy_params and self._sources:
+            copied.sources = copy.deepcopy(self._sources, memo)
 
+        return copied
+
+    def _bare_copy(self) -> "DerivationTree":
+        """
+        A copy of this node alone: without children, sources or parent, as `__deepcopy__`
+        builds every node before it links them. It sets the fields directly instead of
+        calling the constructor, whose checks this node has passed; copying a tree is most
+        of what replacing a subtree costs.
+        """
+        copied = DerivationTree.__new__(DerivationTree)
+        _NODES_CREATED[0] += 1
+        copied.hash_cache = None
+        copied._parent = None
+        copied._sender = self._sender
+        copied._recipient = self._recipient
+        copied._symbol = self._symbol
+        copied._children = []
+        copied._sources = []
+        copied.origin_repetitions = list(self.origin_repetitions)
+        copied.read_only = self.read_only
+        copied._size = None
         return copied
 
     def should_be_serialized_to_bytes(self) -> bool:
@@ -1051,17 +1107,29 @@ class DerivationTree:
         if isinstance(symbol, str):
             symbol = NonTerminal(symbol)
         nodes = []
+        kind, name = type(symbol), symbol._value._value
+        non_terminal = SymbolType.NON_TERMINAL
         # Pre-order, children before sources, as the recursion this replaces
         pending: list[DerivationTree] = [self]
+        take = pending.pop
         while pending:
-            node = pending.pop()
-            if not node.symbol.is_non_terminal:
+            node = take()
+            found = node._symbol
+            if found._type is not non_terminal:
                 continue
-            if node.symbol == symbol and not (exclude_read_only and node.read_only):
+            if (
+                (
+                    found is symbol
+                    or (type(found) is kind and found._value._value == name)
+                )
+                and found == symbol
+                and not (exclude_read_only and node.read_only)
+            ):
                 nodes.append(node)
             if node._sources:
                 pending.extend(reversed(node._sources))
-            pending.extend(reversed(node._children))
+            if node._children:
+                pending.extend(reversed(node._children))
         return nodes
 
     @property
@@ -1127,25 +1195,68 @@ class DerivationTree:
         if self.symbol.is_terminal:
             return self.symbol.value()
 
-        # The values are appended in the order recursion would append them, as append can change
-        # the left value. (iterator over the remaining children, value of the children so far): the ancestors left
-        # off at a non-terminal child.
-        suspended: list[tuple[Iterator[DerivationTree], TreeValue]] = []
-        children, aggregate = iter(self._children), TreeValue.empty()
+        # Each node's value is its children's appended in order, as `TreeValue.append` appends
+        # them, but kept in parts until the node is done (`append_parts`): the chunks to join,
+        # their kind, and the trailing bits. A child whose chunks can follow its parent's as
+        # they are hands them over, so a value is joined once and not at every level.
+        # `suspended` holds the ancestors left off at a non-terminal child.
+        suspended: list[
+            tuple[Iterator[DerivationTree], Optional[type], list[Any], list[int]]
+        ] = []
+        children = iter(self._children)
+        kind: Optional[type] = None
+        chunks: list[Any] = []
+        bits: list[int] = []
+        terminal = SymbolType.TERMINAL
         while True:
             for child in children:
-                if child.symbol.is_terminal:
-                    aggregate = aggregate.append(child.symbol.value())
-                else:
-                    suspended.append((children, aggregate))
-                    children, aggregate = iter(child._children), TreeValue.empty()
+                symbol = child._symbol
+                if symbol._type is not terminal:
+                    suspended.append((children, kind, chunks, bits))
+                    children, kind, chunks, bits = iter(child._children), None, [], []
                     break
+                leaf = symbol._value
+                value = leaf._value
+                value_kind = type(value)
+                if (
+                    (
+                        value_kind is kind
+                        or (kind is None and value_kind in (str, bytes))
+                    )
+                    and not leaf._trailing_bits
+                    and not bits
+                ):
+                    chunks.append(value)
+                    kind = value_kind
+                else:
+                    kind, bits = append_parts(
+                        kind, chunks, bits, value, leaf._trailing_bits
+                    )
             else:  # all children done
                 if not suspended:
-                    return aggregate
-                child_value = aggregate
-                children, aggregate = suspended.pop()
-                aggregate = aggregate.append(child_value)
+                    return TreeValue(
+                        None if kind is None else kind().join(chunks),
+                        trailing_bits=bits,
+                        allow_empty=True,
+                    )
+                child_kind, child_chunks, child_bits = kind, chunks, bits
+                children, kind, chunks, bits = suspended.pop()
+                if (
+                    child_kind is not None
+                    and (kind is child_kind or kind is None)
+                    and not child_bits
+                    and not bits
+                ):
+                    chunks.extend(child_chunks)
+                    kind = child_kind
+                else:
+                    kind, bits = append_parts(
+                        kind,
+                        chunks,
+                        bits,
+                        None if child_kind is None else child_kind().join(child_chunks),
+                        child_bits,
+                    )
 
     def to_value(self) -> str:
         value = self.value()

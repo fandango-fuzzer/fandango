@@ -6,6 +6,7 @@ import random
 import subprocess
 import sys
 from collections.abc import Generator
+from typing import Any, cast
 
 import pytest
 
@@ -13,7 +14,9 @@ from fandango import Fandango
 from fandango.constraints.repetition_bounds import RepetitionBoundsConstraint
 from fandango.language.parse.parse import parse
 from fandango.language.symbols.non_terminal import NonTerminal
+from fandango.language.symbols.terminal import Terminal
 from fandango.language.tree import DerivationTree
+from fandango.language.tree_value import TreeValue
 
 
 @pytest.mark.parametrize("constructor", [lambda e: e, lambda e: NonTerminal(e)])
@@ -151,3 +154,90 @@ def test_repaired_repetitions_keep_enclosing_repetitions():
                 assert kinds == ["plus", "repetition"], str(tree)
             else:
                 assert kinds == ["plus"], str(tree)
+
+
+TWO_COUNTS = """<start> ::= <a> | <b> | <a> ";" <b>
+<a> ::= "a" <n> <x>{int(<n>)}
+<b> ::= "b" <n> <y>{int(<n>)}
+<n> ::= "0" | "1" | "2" | "3"
+<x> ::= "x"
+<y> ::= "y"
+"""
+
+
+def test_repetition_origins_are_the_ids_find_by_origin_finds_trees_for():
+    fandango = Fandango(TWO_COUNTS, use_stdlib=False, use_cache=False)
+    fandango.init_population()
+    evaluator = cast(Any, fandango.fandango).evaluator
+    constraints = evaluator._repetition_bounds_constraints
+    assert len(constraints) == 2
+    seen, failed = set(), 0
+    for text in ("a2xx", "a0", "b1y", "b3yyy", "a1x;b2yy", "a3xxx;b0", "a0;b0"):
+        for broken in (False, True):
+            tree = fandango.grammar.parse(text)
+            assert tree is not None, text
+            if broken:  # another count than the elements there are
+                count = next(tree.find_subtrees("<n>"))
+                digit = "1" if str(count) == "3" else "3"
+                count.set_children([DerivationTree(Terminal(digit))])
+            origins = tree.repetition_origins()
+            for constraint in constraints:
+                found = tree.find_by_origin(constraint.repetition_id)
+                assert bool(found) == (constraint.repetition_id in origins), text
+            seen.add(frozenset(origins))
+            # The evaluator asks only the bounds of the repetitions present, to the same end.
+            plain = evaluator._evaluate_constraints(tree, constraints)
+            quick = evaluator.evaluate_repetition_bounds_constraints(tree)
+            assert quick[0] == plain[0], text
+            assert [id(f.tree) for f in quick[1]] == [id(f.tree) for f in plain[1]]
+            assert [type(s) for s in quick[2].suggestions] == [
+                type(s) for s in plain[2].suggestions
+            ]
+            failed += quick[0] < 1
+    assert len(seen) >= 3  # none, one and both of the repetitions have elements
+    assert failed >= 4
+
+
+def test_value_is_the_values_of_the_children_appended_in_order():
+    """A tree's value is built in parts and joined once; it is what appending the values
+    of the children one by one gives, for strings, bytes and bits in any mix, and it fails
+    where that fails (bits that do not fill a byte before a string or bytes, a string
+    that has no encoding)."""
+
+    def appended(tree: DerivationTree) -> TreeValue:
+        if tree.symbol.is_terminal:
+            return tree.symbol.value()
+        value = TreeValue.empty()
+        for child in tree.children:
+            value = value.append(appended(child))
+        return value
+
+    def outcome(function, tree):
+        try:
+            value = function(tree)
+        except Exception as error:  # noqa: BLE001
+            return type(error), str(error)
+        return type(value._value), value._value, value._trailing_bits
+
+    rng = random.Random(1)
+    strings = [Terminal(text) for text in ("a", "bc", "", "é", "\udc80", "0")]
+    blobs = [Terminal(blob) for blob in (b"a", b"\x00\xff", b"", b"hello")]
+    bits = [Terminal(0), Terminal(1)]
+
+    def build(depth: int) -> DerivationTree:
+        leaves = rng.choice([strings, blobs, bits, strings + blobs + bits])
+        children = [
+            build(depth - 1)
+            if depth > 0 and rng.random() < 0.35
+            else DerivationTree(rng.choice(leaves))
+            for _ in range(rng.choice([0, 1, 1, 2, 3, 5, 9, 17]))
+        ]
+        return DerivationTree(NonTerminal(f"<n{depth}>"), children)
+
+    failed = 0
+    for _ in range(3000):
+        tree = build(rng.randrange(1, 5))
+        expected = outcome(appended, tree)
+        assert outcome(DerivationTree.value, tree) == expected
+        failed += len(expected) == 2
+    assert 100 < failed < 2900  # both the values and the failures are covered

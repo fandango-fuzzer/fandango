@@ -8,7 +8,7 @@ from typing import IO, Any, Optional, cast
 
 from fandango.constraints.constraint import Constraint
 from fandango.constraints.soft import SoftValue
-from fandango.errors import FandangoFailedError, FandangoParseError
+from fandango.errors import FandangoFailedError, FandangoParseError, FandangoValueError
 from fandango.evolution.algorithm import (
     DefaultAlgorithm,
     GeneticAlgorithm,
@@ -22,6 +22,29 @@ from fandango.language.tree import DerivationTree
 from fandango.logger import LOGGER, set_raise_on_logged_exceptions
 
 DEFAULT_MAX_GENERATIONS = 500
+
+# Names accepted by the `--algorithm` flag / `algorithm` setting.
+ALGORITHM_NAMES = ("simple", "tablao")
+
+
+def get_algorithm_class(name: str) -> type[GeneticAlgorithm]:
+    """Resolve an algorithm name to its class.
+
+    The partition sampler is imported lazily: it imports from the top-level `fandango`
+    package, so importing it eagerly here would create a circular import during `fandango`
+    initialization.
+    """
+    if name == "simple":
+        return DefaultAlgorithm
+    if name == "tablao":
+        from fandango.evolution.algorithm.tablao.sampler import (
+            TablaoAlgorithm,
+        )
+
+        return TablaoAlgorithm
+    raise FandangoValueError(
+        f"Unknown algorithm {name!r}; choose from {list(ALGORITHM_NAMES)}"
+    )
 
 
 class FandangoBase(ABC):
@@ -278,12 +301,18 @@ class Fandango(FandangoBase):
                 )
                 constraints += cast(list[Constraint | SoftValue], extra_constraints)
 
+        algorithm = settings.pop("algorithm", "simple")
         match self._last_fuzzing_mode:
             case FuzzingMode.COMPLETE:
-                self.fandango = DefaultAlgorithm(
+                algorithm_class = get_algorithm_class(algorithm)
+                self.fandango = algorithm_class(
                     self.grammar, constraints, start_symbol=start_symbol, **settings
                 )
             case FuzzingMode.IO:
+                if algorithm != "simple":
+                    LOGGER.warning(
+                        f"Fandango IO only supports the 'simple' algorithm for now, ignoring {algorithm!r}"
+                    )
                 self.fandango = ProtocolAlgorithm(
                     packet_algorithm=SimpleGeneticAlgorithm(
                         grammar=self.grammar,
@@ -388,10 +417,10 @@ class Fandango(FandangoBase):
         assert self.fandango is not None
         if desired_solutions is None or found >= desired_solutions:
             return
-        assert isinstance(self.fandango, SimpleGeneticAlgorithm)
         warnings_are_errors = settings.get("warnings_are_errors", False)
         if (
-            self.fandango.average_population_fitness
+            isinstance(self.fandango, SimpleGeneticAlgorithm)
+            and self.fandango.average_population_fitness
             < self.fandango.evaluator.expected_fitness
         ):
             LOGGER.error("Population did not converge to a perfect population")
@@ -415,7 +444,8 @@ class Fandango(FandangoBase):
         """
         if desired_solutions is None or found >= desired_solutions:
             return []
-        assert isinstance(self.fandango, SimpleGeneticAlgorithm)
+        if not isinstance(self.fandango, SimpleGeneticAlgorithm):
+            return []  # no population to choose from
         return self.fandango.population[: desired_solutions - found]
 
     def fuzz(
@@ -455,6 +485,8 @@ class Fandango(FandangoBase):
             )
         )
         self.init_population(extra_constraints=extra_constraints, mode=mode, **settings)
+        assert self.fandango is not None
+        self.fandango.desired_solutions = desired_solutions
         raw_generator = self.generate_solutions(max_generations, mode)
 
         solutions = []

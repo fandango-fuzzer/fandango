@@ -61,6 +61,61 @@ def _bytes_to_str(value: bytes, encoding: str) -> str:
         ) from e
 
 
+def append_parts(
+    kind: Optional[type],
+    chunks: list[Any],
+    bits: list[int],
+    value: Optional[str | bytes],
+    trailing_bits: list[int],
+    str_to_bytes_encoding: str = STRING_TO_BYTES_ENCODING,
+) -> tuple[Optional[type], list[int]]:
+    """
+    Append a value to one that is kept in parts, as `TreeValue.append` appends two values.
+
+    The value so far is the concatenation of `chunks`, which are strings if `kind` is str, bytes
+    if it is bytes, and none if it is None, followed by the trailing `bits`. A tree's value is
+    built this way: appending value by value copies what a node holds so far at each of its
+    children and makes a TreeValue for each.
+
+    :param kind: The type of the chunks so far: str, bytes, or None if there are none.
+    :param chunks: The chunks so far; the appended value is added to them in place.
+    :param bits: The trailing bits so far; may be changed in place.
+    :param value: The value to append, without its trailing bits.
+    :param trailing_bits: The trailing bits of the value to append; left as they are.
+    :param str_to_bytes_encoding: The encoding to use when converting strings to bytes.
+    :throws FandangoConversionError: If one of the values has to be converted and the conversion fails.
+    :return: The kind and the trailing bits of the result.
+    """
+    if kind is None and not bits:
+        if value is None:
+            return None, list(trailing_bits)
+        chunks.append(value)
+        return (str if isinstance(value, str) else bytes), list(trailing_bits)
+
+    if value is None:
+        bits.extend(trailing_bits)
+        return kind, bits
+
+    if bits:
+        if len(bits) % 8 != 0:
+            raise FandangoConversionError(
+                f"Trailing bits are not a multiple of 8, currently have {len(bits)} bits"
+            )
+        if kind is str:
+            chunks[:] = [_str_to_bytes("".join(chunks), encoding=str_to_bytes_encoding)]
+        chunks.append(trailing_bits_to_int(bits).to_bytes(len(bits) // 8))
+        kind = bytes
+
+    if isinstance(value, str):
+        if kind is bytes:
+            value = _str_to_bytes(value, encoding=str_to_bytes_encoding)
+    elif kind is str:
+        chunks[:] = [_str_to_bytes("".join(chunks), encoding=str_to_bytes_encoding)]
+        kind = bytes
+    chunks.append(value)
+    return kind, list(trailing_bits)
+
+
 def _get_exclusive_base_type_method_is_implemented_for(name: str) -> Optional[type]:
     """
     If the method, whose name is passed, is implemented on only one of int, str, bytes, return that type.

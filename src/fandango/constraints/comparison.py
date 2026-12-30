@@ -146,7 +146,7 @@ class ComparisonConstraint(Constraint):
         if tree_hash in self.cache:
             return copy(self.cache[tree_hash])
         # Initialize the fitness values
-        fitness_values = []
+        fitness_values: list[float] = []
         failing_trees: list[FailingTree] = []
         has_combinations = False
         suggestions = []
@@ -191,12 +191,14 @@ class ComparisonConstraint(Constraint):
                 left = self.eval(self._left, self.global_variables, local_vars)
             except Exception as e:
                 print_exception(e, f"Evaluation failed: {self._left}")
+                self._fail(combination, fitness_values, failing_trees)
                 continue
 
             try:
                 right = self.eval(self._right, self.global_variables, local_vars)
             except Exception as e:
                 print_exception(e, f"Evaluation failed: {self._right}")
+                self._fail(combination, fitness_values, failing_trees)
                 continue
 
             if not hasattr(self, "types_checked") or not self._types_checked:
@@ -228,6 +230,21 @@ class ComparisonConstraint(Constraint):
         # Cache the fitness
         self.cache[tree_hash] = fitness
         return fitness
+
+    def _fail(
+        self,
+        combination: tuple[tuple[str, AnnotatedContainer[str]], ...],
+        fitness_values: list[float],
+        failing_trees: list[FailingTree],
+    ) -> None:
+        """
+        Count a combination for which a side of the comparison raises as not satisfied.
+        """
+        fitness_values.append(0.0)
+        for _, container in combination:
+            failing_trees.extend(
+                FailingTree(node, self) for node in container.get_trees()
+            )
 
     def check_type_compatibility(self, left: Any, right: Any) -> bool:
         """

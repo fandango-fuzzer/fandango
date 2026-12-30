@@ -7,6 +7,7 @@ import exrex
 
 import fandango.language.grammar.nodes as nodes
 from fandango.errors import FandangoValueError
+from fandango.language.grammar import regex_sampler
 from fandango.language.grammar.has_settings import HasSettings
 from fandango.language.grammar.nodes.node import Node, NodeType
 from fandango.language.symbols import Symbol, Terminal
@@ -66,9 +67,7 @@ class TerminalNode(Node):
                             f"Failed to generate a non-matching regex: {pattern}, falling back to matching regex"
                         )
 
-                    res = exrex.getone(pattern)  # type: ignore [no-untyped-call] # exrex doesn't provide types
-                    assert isinstance(res, str)
-                    return res
+                    return regex_sampler.getone(pattern)
 
                 instance: str | bytes
                 if self.symbol.is_type(TreeValueType.BYTES):

@@ -1,6 +1,7 @@
 import argparse
 import itertools
 import os
+import shutil
 import sys
 import tempfile
 from collections.abc import Callable
@@ -13,6 +14,7 @@ import fandango
 from fandango import DerivationTree, Fandango
 from fandango.api import DEFAULT_MAX_GENERATIONS
 from fandango.cli.fanbase_files import fanbase_files
+from fandango.cli.news import NEWS, format_news
 from fandango.cli.output import (
     open_file,
     output_population,
@@ -203,6 +205,9 @@ def fuzz_command(args: argparse.Namespace) -> None:
         )
     )
     fandango.init_population(mode=FuzzingMode.COMPLETE, **settings)
+    assert fandango.fandango is not None
+    # How many outputs are asked for: Tablao spends no place on a repeat it can fill.
+    fandango.fandango.desired_solutions = desired_solutions
     solutions = fandango.generate_solutions(max_generations, FuzzingMode.COMPLETE)
 
     found = 0
@@ -469,6 +474,13 @@ def nop_command(args: argparse.Namespace) -> None:
     pass
 
 
+def news_command(args: argparse.Namespace) -> None:
+    """Show what is new in Fandango."""
+    width = min(shutil.get_terminal_size().columns, 80)
+    print(format_news(NEWS if args.all else NEWS[:1], width=width))
+    check_for_fandango_update(check_now=True)
+
+
 def copyright_command(args: argparse.Namespace) -> None:
     print("Copyright (c) 2024-2026 CISPA Helmholtz Center for Information Security.")
     print("All rights reserved.")
@@ -502,6 +514,7 @@ COMMANDS: dict[str, Callable[[argparse.Namespace], None]] = {
     "clear-cache": clear_command,
     "cd": cd_command,
     "help": help_command,
+    "news": news_command,
     "copyright": copyright_command,
     "version": version_command,
     "exit": exit_command,

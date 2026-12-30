@@ -1,4 +1,6 @@
+import contextlib
 import os
+from typing import Any
 
 import pytest
 
@@ -26,6 +28,24 @@ def pytest_configure(config: pytest.Config):
     # This needs to happen after the environment variable is set.
     import fandango  # noqa: F401 # by definition an unused import
 
+    _let_beartype_forget_functions()
+
+
+def _let_beartype_forget_functions() -> None:
+    """beartype 0.23 caches whether a function is nested, and so keeps every nested function
+    it checks, with all that the function refers to. For Tablao's these are whole trees and
+    grammars: 2.7 million objects by the end of a run, which made a garbage collection take
+    seconds on a slow machine, in whatever test it fell. The answer is cheap without a cache.
+    """
+    with contextlib.suppress(ImportError, AttributeError):
+        from beartype._check.forward import fwdresolve
+        from beartype._util.func import utilfunctest
+
+        uncached = utilfunctest.is_func_nested.__wrapped__  # type: ignore[attr-defined]
+        modules: list[Any] = [utilfunctest, fwdresolve]
+        for module in modules:
+            module.is_func_nested = uncached
+
 
 def pytest_collection_modifyitems(items: list[pytest.Item]):
     # ensure long-running tests are run first to balance loading across cores
@@ -47,3 +67,12 @@ def pytest_collection_modifyitems(items: list[pytest.Item]):
             else len(priority)
         )
     )
+
+
+@pytest.fixture(autouse=True)
+def initial_max_repetitions(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The genetic algorithm raises this limit for the whole process, so without a reset a
+    # test's result depends on the tests that ran before it.
+    from fandango.language.grammar import nodes
+
+    monkeypatch.setattr(nodes, "MAX_REPETITIONS", 20)

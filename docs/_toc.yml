@@ -28,6 +28,7 @@ parts:
     - file: Paths
     - file: Converters
     - file: Diversity
+    - file: Algorithms
     - file: ISO8601
   - caption: Generating Binary Inputs
     chapters:

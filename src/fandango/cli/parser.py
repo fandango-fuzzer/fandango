@@ -105,6 +105,10 @@ def get_parser(in_command_line: bool = True) -> argparse.ArgumentParser:
         parser=commands.add_parser("help", help="Show this help and exit.")
     )
 
+    _populate_news_parser(
+        parser=commands.add_parser("news", help="Show what is new in Fandango.")
+    )
+
     commands.add_parser("copyright", help="Show copyright.")
 
     commands.add_parser("version", help="Show version.")
@@ -181,6 +185,14 @@ def _get_algorithm_parser() -> argparse.ArgumentParser:
     algorithm_parser = argparse.ArgumentParser(add_help=False)
     algorithm_group = algorithm_parser.add_argument_group("Generation settings")
 
+    algorithm_group.add_argument(
+        "--algorithm",
+        choices=["simple", "tablao"],
+        default=None,
+        help="Generation algorithm: 'simple' (Fandango's genetic algorithm, the default) or "
+        "'tablao' (language-based partition testing: inputs built class by class from a partition "
+        "inferred from the specification).",
+    )
     algorithm_group.add_argument(
         "-N",
         "--max-generations",
@@ -654,6 +666,15 @@ def _populate_cd_parser(parser: argparse.ArgumentParser) -> None:
         nargs="?",
         default=None,
         help="The directory to change into.",
+    )
+
+
+def _populate_news_parser(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "-a",
+        "--all",
+        action="store_true",
+        help="Also show the news of earlier releases.",
     )
 
 

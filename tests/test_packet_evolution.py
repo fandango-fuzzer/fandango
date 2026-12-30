@@ -34,6 +34,7 @@ from .utils import RESOURCES_ROOT
 START = NonTerminal("<start>")
 EXCHANGE = NonTerminal("<exchange>")
 NOTE = NonTerminal("<note>")
+NOTE_RULE = "<note> ::= 'A\\n' | 'B\\n' | 'C\\n'\n"
 
 
 def note_tree(sender: str, recipient: str, text: str) -> DerivationTree:
@@ -383,8 +384,10 @@ def test_paths_through_a_bound_variable_stay_inside_what_the_quantifier_finds():
         assert scopes.analyse_scope(reply, constraint) == reply_scope, constraint_text
 
 
-def evaluator_with(constraint_text: str) -> IoEvaluator:
+def evaluator_with(constraint_text: str, note_rule: str = NOTE_RULE) -> IoEvaluator:
     grammar_text = (RESOURCES_ROOT / "echo_io_constrained.fan").read_text()
+    assert NOTE_RULE in grammar_text
+    grammar_text = grammar_text.replace(NOTE_RULE, note_rule)
     note_constraint = 'where str(<note>) == "A\\n"\n'
     assert note_constraint in grammar_text
     fandango = Fandango(
@@ -475,3 +478,32 @@ def test_forall_that_also_reads_outside_its_variable_checks_every_instance():
     )
     assert fitness < 1.0
     assert EXCHANGE in failing
+
+
+def test_packet_with_computed_repetition_counts_is_evaluated():
+    evaluator = evaluator_with(
+        "len(str(<note>)) > 0",
+        "<note> ::= <n> <x>{int(<n>)} <y>{int(<n>)} '\\n'\n"
+        "<n> ::= '0' | '1' | '2'\n"
+        "<x> ::= 'x'\n"
+        "<y> ::= 'y'\n",
+    )
+    history = DerivationTree(START, [])
+
+    def packet(text: str) -> DerivationTree:
+        note = evaluator._grammar.parse(text, NOTE)
+        assert note is not None
+        note.sender, note.recipient = "Fuzzer", "Extern"
+        return note
+
+    # Without an iteration, no repetition is in the tree
+    for text in ("0\n", "1xy\n", "2xxyy\n"):
+        assert evaluate_mounted(evaluator, history, NEW_EXCHANGE, packet(text)) == (
+            1.0,
+            [],
+        )
+    broken = packet("2xxyy\n")
+    broken.set_children([c for i, c in enumerate(broken.children) if i != 2])
+    assert str(broken) == "2xyy\n"
+    fitness, failing = evaluate_mounted(evaluator, history, NEW_EXCHANGE, broken)
+    assert fitness < 1.0 and failing

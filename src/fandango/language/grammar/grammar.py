@@ -1,6 +1,8 @@
 import itertools
+import os
 import warnings
-from collections import defaultdict
+import weakref
+from collections import OrderedDict, defaultdict
 from collections.abc import Generator, Iterator, Sequence
 from typing import Any, Optional, cast
 
@@ -26,6 +28,25 @@ from fandango.language.tree import DerivationTree, TreeTuple
 from fandango.language.tree_value import TreeValueType
 from fandango.logger import LOGGER
 
+# Grammars whose compiled parser is kept, most recently used last. A program that derives
+# many grammars (Tablao keeps one per input class: hundreds on PDF) would otherwise keep a
+# parser of hundreds of megabytes for each; a dropped parser is compiled again on next use.
+_MAX_PARSERS = int(os.environ.get("FANDANGO_MAX_PARSERS", 32))
+_PARSERS: "OrderedDict[int, weakref.ref[Grammar]]" = OrderedDict()
+
+
+def _remember_parser(grammar: "Grammar") -> None:
+    key = id(grammar)
+    if key in _PARSERS and _PARSERS[key]() is grammar:
+        _PARSERS.move_to_end(key)
+        return
+    _PARSERS[key] = weakref.ref(grammar)
+    while len(_PARSERS) > _MAX_PARSERS:
+        _, ref = _PARSERS.popitem(last=False)
+        old = ref()
+        if old is not None:
+            old._parser_instance = None
+
 
 class Grammar(NodeVisitor[list[Node], list[Node]]):
     """Represent a grammar."""
@@ -44,7 +65,20 @@ class Grammar(NodeVisitor[list[Node], list[Node]]):
         self.fuzzing_mode = fuzzing_mode
         self._local_variables = local_variables or {}
         self._global_variables = global_variables or {}
-        self._parser = Parser(self.rules)
+        self._parser_instance: Optional[Parser] = None
+
+    @property
+    def _parser(self) -> Parser:
+        # Built on first use: compiling the parser of a large grammar takes about a second
+        # and hundreds of megabytes, and most derived grammars are only fuzzed.
+        if self._parser_instance is None:
+            self._parser_instance = Parser(self.rules)
+        _remember_parser(self)
+        return self._parser_instance
+
+    @_parser.setter
+    def _parser(self, parser: Optional[Parser]) -> None:
+        self._parser_instance = parser
 
     @property
     def grammar_settings(self) -> Sequence[HasSettings]:
@@ -291,7 +325,7 @@ class Grammar(NodeVisitor[list[Node], list[Node]]):
             if symbol not in generators and symbol in self.generators:
                 del self.generators[symbol]
 
-        self._parser = Parser(self.rules)
+        self._parser = None  # rebuilt on next use
         self._local_variables.update(local_variables)
         self._global_variables.update(global_variables)
         if prime:
@@ -620,7 +654,7 @@ class Grammar(NodeVisitor[list[Node], list[Node]]):
         return self.generators.get(symbol, None)
 
     def update_parser(self) -> None:
-        self._parser = Parser(self.rules)
+        self._parser = None  # rebuilt on next use
 
     def prime(self) -> None:
         LOGGER.debug("Priming grammar")
@@ -752,7 +786,7 @@ class Grammar(NodeVisitor[list[Node], list[Node]]):
         """
         return self.contains_type(TreeValueType.TRAILING_BITS_ONLY, start=start)
 
-    def contains_bytes(self, *, start: str = "<start>") -> bool:
+    def contains_bytes(self, *, start: str | NonTerminal = "<start>") -> bool:
         """
         Return true iff the grammar can produce a bytes element.
         * `start`: a start symbol other than `<start>`.

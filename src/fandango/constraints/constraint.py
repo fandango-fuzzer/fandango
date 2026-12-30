@@ -1,6 +1,8 @@
+import functools
 import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Collection
+from types import CodeType
 from typing import TYPE_CHECKING, Any, Optional
 
 from cachetools import LRUCache
@@ -14,6 +16,12 @@ from fandango.utils import cache_size
 
 if TYPE_CHECKING:
     from fandango.constraints.constraint_visitor import ConstraintVisitor
+
+
+@functools.lru_cache(maxsize=4096)
+def _compiled(expression: str) -> CodeType:
+    """The code of an expression, which is evaluated once per combination of its fields."""
+    return compile(expression.strip(), "<string>", "eval")
 
 
 class Constraint(GeneticBase, ABC):
@@ -74,7 +82,7 @@ class Constraint(GeneticBase, ABC):
         """
         Evaluate the tree in the context of local and global variables.
         """
-        return eval(expression, global_variables, local_variables)
+        return eval(_compiled(expression), global_variables, local_variables)
 
     @abstractmethod
     def format_as_spec(self) -> str:

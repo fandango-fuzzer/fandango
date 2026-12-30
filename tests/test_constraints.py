@@ -501,3 +501,29 @@ def test_chained_comparison_check():
     grammar, parsed = parse_digits_constraint("0 < int(<start>) <= 100")
     for value, expected in {"0": False, "1": True, "100": True, "101": False}.items():
         assert parsed.check(grammar.parse(value)) == expected, value
+
+
+@pytest.mark.parametrize("comparison", ["broken(<d>) == 1", "1 == broken(<d>)"])
+def test_comparison_that_raises_is_not_satisfied(comparison, monkeypatch):
+    """Otherwise, parsing accepts every input the function cannot handle."""
+    monkeypatch.setattr("fandango.logger._RAISE_ON_LOGGED_EXCEPTIONS", False)
+    grammar, constraints = parse(
+        '<start> ::= <d>{2}\n<d> ::= "0" | "1"\n'
+        "def broken(d):\n"
+        "    if str(d) == '0':\n"
+        "        raise ValueError('no zero')\n"
+        "    return int(d)\n"
+        f"where {comparison}\n",
+        use_stdlib=False,
+        use_cache=False,
+    )
+    assert grammar is not None
+    (constraint,) = constraints
+    valid = grammar.parse("11")
+    assert valid is not None and constraint.check(valid)
+    for word in ("01", "10", "00"):
+        tree = grammar.parse(word)
+        assert tree is not None and isinstance(constraint, Constraint)
+        fitness = constraint.fitness(tree)
+        assert not fitness.success
+        assert fitness.failing_trees
