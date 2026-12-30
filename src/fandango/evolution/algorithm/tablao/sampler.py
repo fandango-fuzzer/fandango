@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import collections
 import contextlib
-import copy
 import itertools
 import math
 import os
@@ -2233,12 +2232,6 @@ class TablaoAlgorithm(GeneticAlgorithm):
         from fandango.evolution.algorithm.simple import SimpleGeneticAlgorithm
 
         grammar, constraints = self._sampler_args[:2]
-        # Its own copy of the constraints, so its population does not evict the sampler's
-        # entries from the constraints' fitness caches.
-        try:
-            constraints = copy.deepcopy(constraints)
-        except Exception:
-            pass  # some hold what cannot be copied: share them
         shrink_caches(constraints)
 
         def population(seeds: list[DerivationTree] | None) -> tuple[Any, float]:
