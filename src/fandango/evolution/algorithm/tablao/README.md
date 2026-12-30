@@ -68,10 +68,10 @@ generates inputs class by class. It has three parts.
   choices occurs in some class. The choices a structure selects no class for share one rest class,
   so every input stays in some class; a category without room for the rest classes stays unsplit.
   Within a structure, a mode is dropped if it folds to all the constraints of an earlier one:
-  its class would be empty. Where the modes alone exceed the budget (AR's padding rules give
-  64), a choice is still split if its alternatives lack the fields that tell the modes apart,
-  and two alternatives count as ambiguous only if a valid input of one can be read as a valid
-  input of the other.
+  its class would be empty. A choice whose alternatives lack the fields that tell the modes
+  apart (the kinds of an AR archive, each with a padding rule of its own) is counted with the
+  modes of each alternative. If only that count fits the budget, two alternatives are ambiguous
+  only if a valid input of one can be read as a valid input of the other.
   Last, a membership in a few literal values that folding leaves plain in a structure (BMP's
   colour masks) splits into one mode per value there, while the budget holds them.
 - **Trials.** Each final class gets a few constructive trials and is dropped if none satisfies
@@ -90,9 +90,11 @@ the fields in order with the resolvers of `resolvers/`: values drawn from a doma
 derived from other fields (lengths, checksums, offsets), copied references, fitted lengths,
 per-element derivations and uniqueness. Constraints none of them can construct are residual
 and met by direct moves first (`resolvers/construct.py`: a field built at a length, or set to
-a value, under which a broken arithmetic constraint holds), then by local search on the
+a value, under which a broken arithmetic constraint holds, inside a `forall` for one
+occurrence at a time), then by local search on the
 residual subtrees (`resolvers/local.py`, guided by the branch distances of `distance.py`);
-derived fields are recomputed afterwards. Direct moves also change the fields that state a
+derived fields are recomputed afterwards. The search gets few steps in a class where neither
+ever solved a draw. Direct moves also change the fields that state a
 length no value of another field has. A constraint without `forall` compares every occurrence
 of one field with every occurrence of the others, so where an equality needs it, the later
 occurrences of its sources become copies of the first (`align_sources`). A bounded repetition

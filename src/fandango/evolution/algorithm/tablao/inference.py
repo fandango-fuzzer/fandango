@@ -3489,10 +3489,16 @@ def infer_partition(
             * weight(structures[p][2])
             for p in targets
         )
-        if total > max_classes and not is_repeated:
-            # The modes alone exceed the budget. A split can still lower their number, where
-            # its alternatives lack fields that tell them apart.
-            bound = total + sum(
+        # The modes of the alternatives may be fewer than those of the whole structure, where
+        # an alternative lacks the fields that tell some of them apart (the kinds of an AR
+        # archive, each with a padding rule of its own).
+        separates = False
+        if (
+            not is_repeated
+            and bound > max_classes
+            and any(weight(structures[p][2]) > 1 for p in targets)
+        ):
+            finer = total + sum(
                 sum(
                     len(_distinct(a, _graph(specialize(g, symbol, i)).names(start)))
                     for i in range(len(cast(Alternative, g.rules[symbol]).alternatives))
@@ -3500,6 +3506,9 @@ def infer_partition(
                 - weight(a)
                 for _c, g, a in (structures[p] for p in targets)
             )
+            separates = finer <= max_classes
+            if separates or total > max_classes:
+                bound = finer
         if bound > max_classes * _PRUNE_SLACK and not (
             sum(
                 len(cast(Alternative, structures[p][1].rules[symbol]).alternatives)
@@ -3557,12 +3566,10 @@ def infer_partition(
             if (
                 not distinct_literals
                 and _ambiguous(specialized, symbol)
-                # Only where the modes alone exceed the budget and this split lowers their
-                # number is it worth asking for more than the grammar.
+                # Only where the split fits the budget because it separates the modes is it
+                # worth asking for more than the grammar.
                 and (
-                    is_repeated
-                    or total <= max_classes
-                    or bound > max_classes
+                    not separates
                     or _ambiguous_inputs(
                         specialized, start, constraints, alive, local_search
                     )

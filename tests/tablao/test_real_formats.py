@@ -7,10 +7,12 @@ from typing import cast
 import pytest
 
 from fandango.evolution.algorithm.tablao.inference import _base, infer_partition
+from fandango.evolution.algorithm.tablao.resolvers.base import GenerationContext
 from fandango.evolution.algorithm.tablao.resolvers.cardinality import (
     built_to_length,
     length_range,
 )
+from fandango.evolution.algorithm.tablao.resolvers.construct import Constructor, Tally
 from fandango.evolution.algorithm.tablao.sampler import PartitionSampler
 from fandango.language.grammar.nodes.alternative import Alternative
 from fandango.language.symbols.non_terminal import NonTerminal
@@ -175,3 +177,109 @@ def test_a_field_is_built_at_a_length_beyond_twenty_rounds(length: int):
     assert made is not None and len(bytes(made)) == length
     assert grammar.parse(bytes(made), start=symbol) is not None
     assert built_to_length(grammar, symbol, 42, as_bytes=True) is None
+
+
+def test_members_are_repaired_one_at_a_time_without_a_search():
+    # AR: the size, its padding and the data's parity are tied within each member.
+    grammar, constraints = parse(
+        "<start> ::= <m>{1,5}\n<m> ::= <size> <data> <pad>\n<size> ::= <digits> <spaces>\n"
+        "<digits> ::= rb'[0-9]{1,3}'\n<spaces> ::= rb' {7,9}'\n"
+        "<data> ::= rb'[a-z]{0,24}'\n<pad> ::= b'' | b'.'\n"
+        "where forall <x> in <m>: int(str(<x>.<size>)) == len(str(<x>.<data>))\n"
+        "where forall <x> in <size>: "
+        "len(str(<x>.<digits>)) + len(str(<x>.<spaces>)) == 10\n"
+        "where forall <x> in <m>: "
+        "((len(str(<x>.<data>)) % 2 == 0 and len(str(<x>.<pad>)) == 0) or "
+        "(len(str(<x>.<data>)) % 2 == 1 and len(str(<x>.<pad>)) == 1))\n",
+        use_stdlib=False,
+        use_cache=False,
+    )
+    rules = tuple(constraints)
+    moves = Constructor(rules, lambda _field: True, lambda _field: rules)
+    random.seed(0)
+    solved, members = 0, []
+    for _ in range(20):
+        ctx = GenerationContext(grammar, grammar.fuzz("<start>"))
+        if moves.construct(ctx, lambda: False, {}):
+            assert all(c.check(ctx.tree) for c in constraints)
+            solved += 1
+            members += ctx.nodes_of("<m>")
+    assert solved >= 15 and len(members) > solved
+    assert len({int(bytes(m)[:10]) for m in members}) > 10
+
+
+def test_a_number_is_set_for_an_inequality_too():
+    grammar, constraints = parse(
+        "<start> ::= <n>{1,4}\n<n> ::= rb'[0-9]{3}'\n"
+        "where forall <x> in <n>: int(str(<x>)) < 200\n",
+        use_stdlib=False,
+        use_cache=False,
+    )
+    rules = tuple(constraints)
+    moves = Constructor(rules, lambda _field: True, lambda _field: rules)
+    random.seed(0)
+    numbers = set()
+    for _ in range(20):
+        ctx = GenerationContext(grammar, grammar.fuzz("<start>"))
+        assert moves.construct(ctx, lambda: False, {})
+        numbers |= {int(bytes(n)) for n in ctx.nodes_of("<n>")}
+    assert max(numbers) < 200 and len(numbers) > 10
+
+
+def test_the_search_is_bounded_only_where_no_draw_succeeds():
+    # A length that is odd and even at once: no move meets both rules.
+    grammar, constraints = parse(
+        "<start> ::= <a>\n<a> ::= rb'[a-z]{0,9}'\n"
+        "where len(str(<a>)) % 2 == 0\nwhere len(str(<a>)) % 2 == 1\n",
+        use_stdlib=False,
+        use_cache=False,
+    )
+    rules = tuple(constraints)
+    random.seed(0)
+
+    def steps(found_at: int | None) -> list[int | None]:
+        moves = Constructor(rules, lambda _field: True, lambda _field: rules)
+        bounds = []
+        tally: Tally = {}
+        for draw in range(18):
+            ctx = GenerationContext(grammar, grammar.fuzz("<start>"))
+            assert not moves.construct(ctx, lambda: False, tally)
+            bounds.append(moves.steps)
+            if draw == found_at:
+                moves.found()
+        return bounds
+
+    bounds = steps(None)
+    assert [i for i, bound in enumerate(bounds) if bound is None] == [8, 16]
+    assert bounds[0] is not None and bounds[3] is not None and bounds[3] < bounds[0]
+    assert steps(1)[2:] == [None] * 16
+
+
+def test_kinds_are_told_apart_by_what_a_valid_input_allows():
+    # AR: read without its constraints, an archive in an archive is some members of a plain
+    # one. The sizes rule that out, and only the nested kind has padding rules.
+    parts = range(4)
+    spec = (
+        "<start> ::= <plain> | <nested> | <other>\n<plain> ::= <member>{1,8}\n"
+        "<member> ::= <n> <data>\n<n> ::= rb'[0-9]'\n<data> ::= rb'[a-z.]{0,9}'\n"
+        "<other> ::= b'-' <data>\n<size> ::= rb'[0-9]'\n<inner> ::= rb'0z[a-z]{0,6}'\n"
+        "<nested> ::= <size> <inner>" + "".join(f" <part{i}>" for i in parts) + "\n"
+        "where forall <m> in <member>: int(str(<m>.<n>)) == len(str(<m>.<data>))\n"
+        "where int(str(<size>)) == len(str(<inner>)) + 1\n"
+    )
+    for i in parts:
+        spec += f"<part{i}> ::= b'0' <d{i}> <p{i}>\n<d{i}> ::= rb'[a-z]{{0,9}}'\n"
+        spec += f"<p{i}> ::= b'' | b'.'\n"
+        spec += (
+            f"where ((len(str(<d{i}>)) % 2 == 0 and len(str(<p{i}>)) == 0) or "
+            f"(len(str(<d{i}>)) % 2 == 1 and len(str(<p{i}>)) == 1))\n"
+        )
+    grammar, constraints = parse(spec, use_stdlib=False, use_cache=False)
+    random.seed(0)
+    classes, report = infer_partition(grammar, constraints)
+    assert report.constraint_modes == 16
+    assert "<start>" in report.split_symbols and len(classes) <= 32
+    kinds = {
+        cast(NonTerminal, t.children[0].symbol).name() for t in _outputs(spec, count=6)
+    }
+    assert kinds == {"<plain>", "<nested>", "<other>"}

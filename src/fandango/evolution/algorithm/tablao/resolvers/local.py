@@ -414,6 +414,8 @@ class LocalSearchSolver(ResidualSolver):
             # Fitness caches hold every tree the search visited.
             for constraint in self._objective:
                 constraint.cache.clear()
+        if solved:
+            self._constructor.found()
         self.note(solved)
         return solved
 
