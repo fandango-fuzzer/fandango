@@ -32,6 +32,7 @@ import re
 import time
 from collections.abc import Callable, Generator, Iterator, Sequence
 from typing import Any, cast
+from weakref import WeakKeyDictionary
 
 from fandango.constraints.constraint import Constraint
 from fandango.constraints.forall import ForallConstraint
@@ -4636,14 +4637,14 @@ _PURE_CALLS = frozenset(
 )
 # Attributes through which a statement reads where a node stands.
 _PLACE_ATTRIBUTES = frozenset({"parent", "children", "sources", "get_root", "get_path"})
-_READS_PLACE: dict[int, bool] = {}
+_READS_PLACE: WeakKeyDictionary[ForallConstraint, bool] = WeakKeyDictionary()
 
 
 def _reads_place(constraint: ForallConstraint) -> bool:
     """Whether the statement of a quantified constraint can depend on where the bound node
     stands: it calls a function of the specification (which may read the node's parent or
     siblings), reads such an attribute itself, or cannot be read here."""
-    known = _READS_PLACE.get(id(constraint))
+    known = _READS_PLACE.get(constraint)
     if known is None:
         import ast
 
@@ -4660,7 +4661,7 @@ def _reads_place(constraint: ForallConstraint) -> bool:
             )
         except Exception:
             known = True
-        _READS_PLACE[id(constraint)] = known
+        _READS_PLACE[constraint] = known
     return known
 
 

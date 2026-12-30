@@ -10,6 +10,7 @@ fields derived from the searched ones recomputed afterwards. Outputs are reprodu
 
 from __future__ import annotations
 
+import copy
 import math
 import random
 from typing import Any
@@ -27,7 +28,11 @@ from fandango.evolution.algorithm.tablao.distance import (
 from fandango.evolution.algorithm.tablao.inference import infer_partition
 from fandango.evolution.algorithm.tablao.planner import Planner
 from fandango.evolution.algorithm.tablao.producer import Producer
-from fandango.evolution.algorithm.tablao.resolvers.local import LocalSearchSolver
+from fandango.evolution.algorithm.tablao.resolvers.local import (
+    LocalSearchSolver,
+    _containing_names,
+)
+from fandango.evolution.algorithm.tablao.sampler import _reads_place
 
 from .fixtures import parse
 
@@ -79,6 +84,30 @@ def _valid_share(
     producer = Producer(grammar, plan, local_search=local_search)
     trees = [producer.produce_one() for _ in range(count)]
     return sum(all(c.check(t) for c in hard) for t in trees) / count
+
+
+def test_nothing_is_remembered_of_a_grammar_that_is_gone():
+    # Python gives a new object the address of one that is gone.
+    specs = [
+        parse(
+            f"<start> ::= <a> <b>\n<a> ::= {a}\n<b> ::= {b}\n<x> ::= '1' | '2'\n"
+            "def helper(x): return len(x)\n"
+            f"where forall <e> in <x>: {call}(str(<e>)) == 1\n",
+            use_stdlib=False,
+            use_cache=False,
+        )
+        for a, b, call in (("<x>", "'-'", "len"), ("'-'", "<x>", "helper"))
+    ]
+    addresses = set()
+    for turn in range(40):
+        grammar, (constraint,) = specs[turn % 2]
+        grammar, constraint = copy.copy(grammar), copy.copy(constraint)
+        addresses |= {id(grammar), id(constraint)}
+        holder = ("<a>", "<b>")[turn % 2]
+        assert _containing_names(grammar, "<x>") == {"<x>", holder, "<start>"}
+        assert _reads_place(constraint) is bool(turn % 2)
+        del grammar, constraint
+    assert len(addresses) < 80
 
 
 def test_values_whose_comparison_raises_are_unrelated():

@@ -51,6 +51,7 @@ import random
 import time
 from collections.abc import Callable, Iterable, Iterator
 from typing import Any
+from weakref import WeakKeyDictionary
 
 from fandango.constraints.comparison import ComparisonConstraint
 from fandango.constraints.constraint import Constraint
@@ -131,12 +132,13 @@ def _names_below(grammar: Grammar, root: str) -> frozenset[str]:
 # Every this many incremental measures of the distance, a full one (`_distance`).
 _FULL_EVERY = 16
 
-_CONTAINING: dict[int, dict[str, Any]] = {}
+# Per grammar, and gone with it: an address (`id`) is used again for a later grammar.
+_CONTAINING: WeakKeyDictionary[Grammar, dict[str, Any]] = WeakKeyDictionary()
 
 
 def _containing_names(grammar: Grammar, field: str) -> frozenset[str]:
     """Names of the nonterminals whose subtrees can contain `field`, and `field`."""
-    memo = _CONTAINING.setdefault(id(grammar), {})
+    memo = _CONTAINING.setdefault(grammar, {})
     if not memo:
         parents: dict[str, set[str]] = {}
         for symbol, rule in grammar.rules.items():
