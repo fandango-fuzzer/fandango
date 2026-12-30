@@ -84,9 +84,14 @@ def test_overlapping_modes_are_detected_and_assigned_canonically():
         + _DIGIT
         + "where int(<d>) < 6 or int(<d>) > 3\n"
     )
-    random.seed(0)
-    classes, report = infer_partition(grammar, constraints)
-    assert report.overlaps and classes[1].excluded == (classes[0].mode,)
+    # Four trials of each mode can miss the overlap (4 and 5) by chance.
+    overlaps = 0
+    for seed in range(8):
+        random.seed(seed)
+        classes, report = infer_partition(grammar, constraints)
+        assert classes[1].excluded == (classes[0].mode,)
+        overlaps += bool(report.overlaps)
+    assert overlaps
     random.seed(1)
     gen = PartitionSampler(grammar, constraints)
     outputs = [int(str(tree)) for tree in gen.generate(20)]

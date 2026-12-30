@@ -75,6 +75,7 @@ outputs are reported.
 
 from __future__ import annotations
 
+import itertools
 import math
 import random
 import time
@@ -87,7 +88,11 @@ from fandango.constraints.soft import SoftValue
 from fandango.errors import FandangoFailedError
 from fandango.evolution.algorithm.tablao.analyzer import ConstraintAnalyzer, Mode
 from fandango.evolution.algorithm.tablao.decompose import MAX_ENUMERATION
-from fandango.evolution.algorithm.tablao.fold import _min_occurrences, fold_mode
+from fandango.evolution.algorithm.tablao.fold import (
+    _min_occurrences,
+    _reads,
+    fold_mode,
+)
 from fandango.evolution.algorithm.tablao.lift import copied_node, copied_rules, lift
 from fandango.evolution.algorithm.tablao.plan import GenerationPlan
 from fandango.evolution.algorithm.tablao.planner import Planner
@@ -140,6 +145,8 @@ _PARSE_SAMPLES = 4
 # per value on PNG-sized specs. The check reads short values only and stops after a budget.
 _PARSE_MAX_LEN = 256
 _PARSE_BUDGET = 20.0
+# Readings of a sample under another alternative that are checked (`_ambiguous_inputs`).
+_READINGS = 16
 # The product of alternatives bounds a split's class count before folding prunes the infeasible
 # ones. A split whose bound is within this factor of the budget is tried, and its exact count
 # after pruning decides; TGA's pixel depth doubles a 16-class partition to 32 only once its
@@ -300,11 +307,61 @@ def _largest_category(grammar: Grammar, start: NonTerminal, use_repeated: bool) 
     return max(sizes, default=0)
 
 
-def _satisfies(mode: Mode, tree: DerivationTree) -> bool:
-    try:
-        return all(c.check(tree) for c in mode.constraints if isinstance(c, Constraint))
-    except Exception:
-        return False
+def _distinct(
+    alive: list[tuple[int, Mode, Mode]], names: frozenset[str]
+) -> list[tuple[int, Mode, Mode]]:
+    """The (index, mode, folded mode) triples without those that add no input to a structure
+    whose inputs hold only fields among `names`.
+
+    An input belongs to the first mode it satisfies. A mode that folds to all the constraints
+    of an earlier one, or more, holds only on inputs of that one, so its class is empty. A
+    constraint that reads a field the structure lacks holds on all its inputs: AR's padding
+    rules give 64 modes, of which an archive without padded members tells none apart.
+    """
+    found: list[tuple[int, Mode, Mode]] = []
+    kept: list[frozenset[str]] = []
+    texts: dict[int, str | None] = {}
+
+    def text(constraint: Any) -> str | None:
+        if id(constraint) not in texts:
+            read = _reads(constraint) if isinstance(constraint, Constraint) else None
+            texts[id(constraint)] = (
+                constraint.format_as_spec()
+                if read is None or {s.name() for s in read} <= names
+                else None
+            )
+        return texts[id(constraint)]
+
+    for index, mode, folded in alive:
+        reads = frozenset(t for c in folded.constraints if (t := text(c)) is not None)
+        if not any(earlier <= reads for earlier in kept):
+            kept.append(reads)
+            found.append((index, mode, folded))
+    return found
+
+
+def _satisfies(
+    mode: Mode,
+    tree: DerivationTree,
+    known: dict[tuple[int, int], bool] | None = None,
+) -> bool:
+    """Whether `tree` satisfies the constraints of `mode`. The modes of a specification share
+    most of their constraints: `known` keeps, by identity, what each gave on each tree, and is
+    to be dropped before the modes or the trees are."""
+    for c in mode.constraints:
+        if not isinstance(c, Constraint):
+            continue
+        holds = known.get((id(c), id(tree))) if known is not None else None
+        if holds is None:
+            try:
+                holds = bool(c.check(tree))
+            except Exception:
+                holds = False
+            if known is not None:
+                known[id(c), id(tree)] = holds
+        if not holds:
+            return False
+    return True
 
 
 def _node_profile(
@@ -600,7 +657,10 @@ def _base(grammar: Grammar, alternatives: list[Node]) -> int | None:
     texts = [_literal_text(alternatives[i]) for i in candidates]
     if None in texts:
         return None
-    values = sorted(zip(texts, candidates, strict=False))
+    if len({type(text) for text in texts}) > 1:
+        # A choice between literals of text and of bytes (`"\x00" | b"\xff"`).
+        texts = [t.encode("utf-8") if isinstance(t, str) else t for t in texts]
+    values = sorted(cast(Any, zip(texts, candidates, strict=False)))
     return values[0][1] if values[0][0] != values[1][0] else None
 
 
@@ -2578,17 +2638,84 @@ def _ambiguous(grammars: list[Grammar], symbol: NonTerminal) -> bool:
     # 1.8 of the 7 seconds of PHP's inference.
     for other, whole in enumerate(grammars):
         other_grammar = _below(whole, symbol)
-        for position, values in enumerate(samples):
-            if other == position:
+        # The shortest first: one value decides, and under a rule of opaque parts (a PNG's
+        # chunks, each `rb'[\x00-\xff]+'` with a generator) one of 250 bytes took 25 seconds.
+        for value in sorted(
+            (
+                value
+                for position, values in enumerate(samples)
+                if other != position
+                for value in values
+            ),
+            key=len,
+        ):
+            if time.monotonic() > deadline:
+                return False
+            try:
+                if other_grammar.parse(value, start=symbol) is not None:
+                    return True
+            except Exception:
                 continue
-            for value in values:
-                if time.monotonic() > deadline:
-                    return False
+    return False
+
+
+def _ambiguous_inputs(
+    grammars: list[Grammar],
+    start: NonTerminal,
+    constraints: Iterable[Constraint | SoftValue],
+    folded: Callable[[Grammar], list[tuple[int, Mode, Mode]]],
+    local_search: bool,
+) -> bool:
+    """`_ambiguous` for whole inputs that satisfy the constraints: whether one of an
+    alternative can be read under another so that they still hold.
+
+    The grammar of AR reads an archive in an archive as two members of a plain one, and the
+    members' sizes rule that reading out. An alternative for which a few draws find no valid
+    input counts as distinct.
+    """
+    deadline = time.monotonic() + _PARSE_BUDGET
+    hard = [c for c in constraints if isinstance(c, Constraint)]
+
+    def valid(tree: DerivationTree) -> bool:
+        try:
+            return all(c.check(tree) for c in hard)
+        except Exception:
+            return False
+
+    samples: list[list[Any]] = []
+    for grammar in grammars:
+        values: list[Any] = []
+        alive = folded(grammar)[:_PARSE_SAMPLES] if _completes(grammar, start) else []
+        for plan in Planner(grammar).create_plans([f for _i, _m, f in alive]):
+            producer = Producer(
+                grammar,
+                plan,
+                start_symbol=start.name(),
+                search_steps=_PROBE_SEARCH_STEPS,
+                local_search=local_search,
+            )
+            for _ in range(_PARSE_SAMPLES):
                 try:
-                    if other_grammar.parse(value, start=symbol) is not None:
-                        return True
+                    tree = producer.produce_one()
                 except Exception:
                     continue
+                if valid(tree):
+                    values.append(_serialize(tree))
+                    break
+        samples.append(values)
+    for other, grammar in enumerate(grammars):
+        for value in sorted(
+            (v for i, values in enumerate(samples) if i != other for v in values),
+            key=len,
+        ):
+            if time.monotonic() > deadline:
+                return False
+            try:
+                readings = grammar.parse_forest(value, start=start)
+                if any(valid(t) for t in itertools.islice(readings, _READINGS)):
+                    return True
+            except Exception:
+                continue
     return False
 
 
@@ -2911,7 +3038,10 @@ def infer_partition(
             for index, mode in enumerate(modes)
         ]
         report.candidates_tried += len(folded)
-        return [(index, mode, f) for index, mode, f in folded if f is not None]
+        return _distinct(
+            [(i, mode, f) for i, mode, f in folded if f is not None],
+            _graph(g).names(start),
+        )
 
     def weight(modes_alive: Alive) -> int:
         return len(modes_alive)
@@ -3359,6 +3489,17 @@ def infer_partition(
             * weight(structures[p][2])
             for p in targets
         )
+        if total > max_classes and not is_repeated:
+            # The modes alone exceed the budget. A split can still lower their number, where
+            # its alternatives lack fields that tell them apart.
+            bound = total + sum(
+                sum(
+                    len(_distinct(a, _graph(specialize(g, symbol, i)).names(start)))
+                    for i in range(len(cast(Alternative, g.rules[symbol]).alternatives))
+                )
+                - weight(a)
+                for _c, g, a in (structures[p] for p in targets)
+            )
         if bound > max_classes * _PRUNE_SLACK and not (
             sum(
                 len(cast(Alternative, structures[p][1].rules[symbol]).alternatives)
@@ -3413,7 +3554,20 @@ def infer_partition(
             specialized = [specialize(g, symbol, i) for i in range(len(alternatives))]
             texts = [_literal_text(a) for a in alternatives]
             distinct_literals = None not in texts and len(set(texts)) == len(texts)
-            if not distinct_literals and _ambiguous(specialized, symbol):
+            if (
+                not distinct_literals
+                and _ambiguous(specialized, symbol)
+                # Only where the modes alone exceed the budget and this split lowers their
+                # number is it worth asking for more than the grammar.
+                and (
+                    is_repeated
+                    or total <= max_classes
+                    or bound > max_classes
+                    or _ambiguous_inputs(
+                        specialized, start, constraints, alive, local_search
+                    )
+                )
+            ):
                 ambiguous = True
                 break
             replacements = []
@@ -3696,6 +3850,7 @@ def infer_partition(
     for choices, g, modes_alive in structures:
         plans = Planner(g).create_plans([f for _i, _m, f in modes_alive])
         accepted: list[tuple[int, Mode, list[DerivationTree], int]] = []
+        known: dict[tuple[int, int], bool] = {}  # see `_satisfies`
         requirements = tuple(
             (
                 name,
@@ -3859,8 +4014,8 @@ def infer_partition(
             # same structure (first match), so the classes partition the structure's inputs
             # whether or not the modes overlap. Overlaps seen on the trial outputs are reported.
             for earlier_index, earlier_mode, earlier_valid, _position in accepted:
-                forward = sum(_satisfies(earlier_mode, tree) for tree in valid)
-                backward = sum(_satisfies(mode, tree) for tree in earlier_valid)
+                forward = sum(_satisfies(earlier_mode, tree, known) for tree in valid)
+                backward = sum(_satisfies(mode, tree, known) for tree in earlier_valid)
                 if forward or backward:
                     pair = f"{_label(choices, earlier_index, len(modes))}~{label}"
                     report.overlaps[pair] = forward + backward
