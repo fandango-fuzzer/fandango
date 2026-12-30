@@ -1,6 +1,7 @@
 """Grafts, the place of repeats, and moves against fresh draws in the Tablao algorithm."""
 
 import gc
+import itertools
 import math
 import random
 import sys
@@ -630,7 +631,11 @@ where int(str(<total>)) == len(str(<start>)) - 2
 """
 
 
-def test_copies_are_repaired_where_a_length_covers_them():
+def test_copies_are_repaired_where_a_length_covers_them(monkeypatch):
+    # A move is chosen by the seconds it takes. With the machine's clock, about one run in a
+    # hundred took other moves; every reading of this one is 0.1 ms after the last.
+    ticks = itertools.count()
+    monkeypatch.setattr(time, "monotonic", lambda: next(ticks) / 10_000)
     random.seed(6)
     grammar, constraints, hard = _spec(TOTAL)
     algorithm = TablaoAlgorithm(

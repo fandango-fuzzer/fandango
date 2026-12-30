@@ -47,3 +47,12 @@ def pytest_collection_modifyitems(items: list[pytest.Item]):
             else len(priority)
         )
     )
+
+
+@pytest.fixture(autouse=True)
+def initial_max_repetitions(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The genetic algorithm raises this limit for the whole process, so without a reset a
+    # test's result depends on the tests that ran before it.
+    from fandango.language.grammar import nodes
+
+    monkeypatch.setattr(nodes, "MAX_REPETITIONS", 20)
