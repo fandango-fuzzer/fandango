@@ -33,7 +33,7 @@ from fandango.evolution.algorithm.tablao.repetition import (
     repetitions_present,
     slot_bound,
 )
-from fandango.evolution.algorithm.tablao.reread import reread, underivable
+from fandango.evolution.algorithm.tablao.reread import reread
 from fandango.evolution.algorithm.tablao.resolvers.base import (
     CollectionResolver,
     GenerationContext,
@@ -532,15 +532,15 @@ class Producer:
                     return True
             except Exception:
                 return False
-            tree = reread(self._grammar, nodes[0], value)
-            if (
-                tree is None
-                and moves
-                and self._whole is not None
-                and underivable(self._grammar, nodes[0], value)
-                and reread(self._whole, nodes[0], value) is not None
-            ):
-                return None
+            tree, certain = reread(self._grammar, nodes[0], value)
+            if tree is None and certain:
+                if not moves or self._whole is None:
+                    return False
+                elsewhere, certain = reread(self._whole, nodes[0], value)
+                if elsewhere is not None:
+                    return None
+                if certain:
+                    return False
             try:
                 ctx.set_field(field, value if tree is None else tree)
             except ValueError:

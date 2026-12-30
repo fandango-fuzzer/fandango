@@ -7,7 +7,7 @@ import pytest
 
 from fandango import Fandango
 from fandango.evolution.algorithm.tablao import producer
-from fandango.evolution.algorithm.tablao.reread import reread, underivable
+from fandango.evolution.algorithm.tablao.reread import reread
 
 _RECORD = r"""
 <start> ::= b"R" <kind> <chunk>{1,3} <end>?
@@ -54,8 +54,8 @@ def _shape(tree):
 def test_reads_the_tree_the_parser_builds(value):
     grammar = _grammar(_RECORD)
     old = grammar.parse(b"R\x00\x03xyz")
-    tree = reread(grammar, old, value)
-    assert tree is not None and bytes(tree) == value
+    tree, certain = reread(grammar, old, value)
+    assert certain and tree is not None and bytes(tree) == value
     assert _shape(tree) == _shape(grammar.parse(value))
 
 
@@ -63,26 +63,66 @@ def test_reads_the_tree_the_parser_builds(value):
 def test_reads_no_value_the_grammar_does_not_derive(value):
     grammar = _grammar(_RECORD)
     old = grammar.parse(b"R\x00\x03xyz")
-    assert reread(grammar, old, value) is None
+    assert reread(grammar, old, value) == (None, True)
     assert not value or grammar.parse(value) is None
 
 
-def test_says_a_value_cannot_fit_only_if_no_other_way_was_left():
+def test_goes_back_where_the_first_way_does_not_get_through():
+    """The walk takes "ab" for an <a>, or an "a" too many, and must give it back."""
     grammar = _grammar('<start> ::= <a>{0,3} "ab"\n<a> ::= "a" | "ab"\n')
     old = grammar.parse("aab")
-    # The walk takes "ab" for an <a>, or an "a" too many, and finds no "ab" after it.
-    assert grammar.parse("aaab") is not None
-    assert not underivable(grammar, old, "aaab")
-    fixed = _grammar('<start> ::= <a> "b"\n<a> ::= "a" | "c"\n')
-    assert underivable(fixed, fixed.parse("ab"), "xb")
-    assert not underivable(fixed, fixed.parse("ab"), "cb")
+    for value in ("ab", "aab", "aaab", "ababab", "abaab"):
+        tree, _ = reread(grammar, old, value)
+        assert tree is not None and str(tree) == value
+    for value in ("a", "aa", "abababababab", "b"):
+        assert reread(grammar, old, value) == (None, True)
 
 
-def test_leaves_generators_and_bits_to_the_parser():
-    grammar = _grammar('<start> ::= <a>\n<a> ::= "a" | "b" := "a"\n')
-    assert reread(grammar, grammar.fuzz(), "a") is None
+def test_a_part_that_varies_in_length_ends_where_it_did():
+    """Nothing but the old tree and the bytes themselves tells the name from what follows it."""
+    grammar = _grammar(
+        r"""
+<start> ::= <size> <name> <pad> <data> <sum>
+<size> ::= rb"[\x00-\xff]"
+<name> ::= rb"[a-z]{1,40}"
+<pad> ::= rb"[a-z]{0,3}"
+<data> ::= <byte>{0,40}
+<byte> ::= rb"[a-z]"
+<sum> ::= rb"[\x00-\xff]{2}"
+"""
+    )
+    parts = [b"\x01", b"name", b"", b"thecontent", b"\x00\x01"]
+    old = grammar.parse(b"".join(parts))
+    for child, part in zip(old.children, parts, strict=True):
+        child.set_children(grammar.parse(part, start=child.symbol).children)
+    longer = [b"\x09", b"name", b"", b"thecontentandsomemore", b"\x07\x08"]
+    tree, _ = reread(grammar, old, b"".join(longer))
+    assert tree is not None
+    assert [bytes(child) for child in tree.children] == longer
+
+
+def test_reads_text_terminals_in_bytes():
+    grammar = _grammar(
+        '<start> ::= "07" <digits> <name> b"\\x00"\n'
+        "<digits> ::= r'[0-7]{3}'\n<name> ::= r'[a-z]{1,8}'\n"
+    )
+    old = grammar.parse(b"07123abc\x00")
+    tree, _ = reread(grammar, old, b"07777abcdef\x00")
+    assert tree is not None
+    assert _shape(tree) == _shape(grammar.parse(b"07777abcdef\x00"))
+
+
+def test_leaves_bits_to_the_parser():
     grammar = _grammar("<start> ::= <bit>{8}\n<bit> ::= 0 | 1\n")
-    assert reread(grammar, grammar.fuzz(), b"a") is None
+    assert reread(grammar, grammar.fuzz(), b"a") == (None, False)
+
+
+def test_gives_up_on_an_endless_search():
+    """Left recursion never moves on, and the steps are bounded."""
+    grammar = _grammar('<start> ::= <e>\n<e> ::= <e> "+" <e> | "1"\n')
+    old = grammar.parse("1+1")
+    tree, certain = reread(grammar, old, "1+1+1+1-")
+    assert tree is None and not certain
 
 
 def test_repairs_do_not_parse_the_whole_input(monkeypatch):
@@ -102,9 +142,9 @@ def test_repairs_do_not_parse_the_whole_input(monkeypatch):
     read = []
 
     def counted(*args):
-        tree = reread(*args)
+        tree, certain = reread(*args)
         read.append(tree is not None)
-        return tree
+        return tree, certain
 
     monkeypatch.setattr(producer, "reread", counted)
     random.seed(1)
