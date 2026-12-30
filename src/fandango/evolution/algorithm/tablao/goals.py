@@ -188,7 +188,7 @@ class Goals:
                     found = events if events <= self.all else events & self.all
                     break
         except _TooHard:
-            pass
+            pass  # too many ways to read the children: the node counts for no goal
         if keep and len(self._kept) < _KEPT:
             self._kept[tuple(key)] = found
         return found

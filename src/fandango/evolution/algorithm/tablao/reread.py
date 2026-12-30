@@ -80,7 +80,7 @@ def reread(
             if not reader.skipped:
                 return None, True
     except (_Unread, RecursionError):
-        pass
+        pass  # only a parser can tell
     return None, False
 
 

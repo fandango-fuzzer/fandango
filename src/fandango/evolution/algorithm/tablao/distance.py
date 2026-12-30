@@ -37,6 +37,7 @@ from __future__ import annotations
 import ast
 import math
 from collections.abc import Iterator
+from operator import eq
 from typing import Any
 
 from fandango.constraints.comparison import ComparisonConstraint
@@ -90,10 +91,11 @@ def value_distance(a: Any, b: Any) -> float:
     if isinstance(b, DerivationTree):
         b = b.to_bytes() if b.contains_bytes() else str(b)
     try:
-        if a == b:
-            return 0.0
+        equal = bool(eq(a, b))
     except Exception:
-        return _UNRELATED
+        return _UNRELATED  # a comparison may raise, as that of two NumPy arrays does
+    if equal:
+        return 0.0
     if a is None or b is None:
         return math.inf
     numbers = (bool, int, float)

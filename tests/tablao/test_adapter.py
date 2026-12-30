@@ -150,9 +150,10 @@ def test_every_class_has_an_output_before_any_has_a_second():
     algorithm = _algorithm(SPEC, 1, PLAIN)
     classes = algorithm.sampler.num_classes
     assert classes > 2
-    origins: list[Any] = []
-    for _tree in itertools.islice(algorithm.generate(), 2 * classes):
-        origins.append(algorithm.sampler.last_class)
+    origins: list[Any] = [
+        algorithm.sampler.last_class
+        for _ in itertools.islice(algorithm.generate(), 2 * classes)
+    ]
     assert (
         sorted(origins[:classes]) == sorted(origins[classes:]) == list(range(classes))
     )

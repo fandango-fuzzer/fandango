@@ -26,9 +26,17 @@ from collections.abc import Iterator
 # Allocations between two collections of the youngest generation (0: Python's own pace).
 YOUNG = int(os.environ.get("TABLAO_YOUNG", 100_000))
 
-# The thresholds to go back to when `paced` changed them, and how many of its blocks are open.
-_before: tuple[int, int, int] | None = None
-_open = 0
+
+class _Pace:
+    """What the open blocks of `paced` share."""
+
+    before: tuple[int, int, int] | None = (
+        None  # the thresholds to go back to, if changed
+    )
+    blocks = 0  # how many are open
+
+
+_pace = _Pace()
 
 
 @contextlib.contextmanager
@@ -40,18 +48,17 @@ def paced() -> Iterator[None]:
     close (two generators can be open at a time). A pace that is slower already, or one that
     was changed inside the block, is left alone.
     """
-    global _before, _open
-    if _open == 0:
+    if _pace.blocks == 0:
         now = gc.get_threshold()
         if 0 < now[0] < YOUNG:
-            _before = now
+            _pace.before = now
             gc.set_threshold(YOUNG, now[1], now[2])
-    _open += 1
+    _pace.blocks += 1
     try:
         yield
     finally:
-        _open -= 1
-        if _open == 0 and _before is not None:
+        _pace.blocks -= 1
+        if _pace.blocks == 0 and _pace.before is not None:
             if gc.get_threshold()[0] == YOUNG:
-                gc.set_threshold(*_before)
-            _before = None
+                gc.set_threshold(*_pace.before)
+            _pace.before = None

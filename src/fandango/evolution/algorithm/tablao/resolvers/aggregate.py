@@ -121,7 +121,7 @@ class UniquenessResolver(CollectionResolver):
         """Return `values` ordered to match the constraint's sort (numeric or lexical)."""
         if self._numeric:
             try:
-                return sorted(values, key=lambda v: float(v))
+                return sorted(values, key=float)
             except ValueError:
                 pass  # not all numeric after all -> lexical
         return sorted(values)

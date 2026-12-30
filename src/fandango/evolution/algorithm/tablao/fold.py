@@ -988,7 +988,7 @@ def fold_constraint(
                     _COMPARE[constraint._operator.value](left_value, right_value)
                 )
             except Exception:
-                pass
+                pass  # values that cannot be compared: not decided here
         if constraint._operator in (Comparison.EQUAL, Comparison.NOT_EQUAL):
             # Two byte strings of different, known lengths are never equal:
             # `b'' == b'\x01\x02' + bytes(<crc>) + ...` cannot hold whatever <crc> is.

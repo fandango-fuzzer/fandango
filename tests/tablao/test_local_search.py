@@ -81,6 +81,14 @@ def _valid_share(
     return sum(all(c.check(t) for c in hard) for t in trees) / count
 
 
+def test_values_whose_comparison_raises_are_unrelated():
+    class Raises:
+        def __eq__(self, other: object) -> bool:
+            raise ValueError("ambiguous")
+
+    assert value_distance(Raises(), 1) == value_distance("a", 1) == 1.0
+
+
 def test_value_distance_is_zero_only_for_equal_values():
     assert value_distance([3, 3], [3, 3]) == 0.0
     assert value_distance(5, 2) == 3.0

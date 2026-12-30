@@ -2238,7 +2238,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
         try:
             constraints = copy.deepcopy(constraints)
         except Exception:
-            pass
+            pass  # some hold what cannot be copied: share them
         shrink_caches(constraints)
 
         def population(seeds: list[DerivationTree] | None) -> tuple[Any, float]:
@@ -2825,7 +2825,7 @@ class TablaoAlgorithm(GeneticAlgorithm):
                     self.thickened[1] += 1
                     return variant
         except Exception:
-            pass
+            pass  # a variant that cannot be built counts as a failed try
         fails = self._thin_fails[goal] = self._thin_fails.get(goal, 0) + 1
         self._thin_due[goal] = (
             math.inf
